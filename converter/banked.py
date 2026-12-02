@@ -289,6 +289,35 @@ class Disassembler:
                 continue
             self.add_entry(dest, ptr, 'table')
 
+    def constant_pointer_targets(self, jmp):
+        """jmp (ptr) where the program stores constants into ptr and ptr+1
+        (lda #<x / sta ptr ... lda #>x / sta ptr+1, maybe in different
+        places): every valid combination is a possible target."""
+        ptr = jmp.operand
+        stores = {'sta': 'lda', 'stx': 'ldx', 'sty': 'ldy'}
+        values = {ptr: set(), ptr + 1: set()}
+        for ins in self.code.values():
+            if ins.name not in stores or ins.mode not in ('zp', 'abs') or ins.operand not in values:
+                continue
+            for prev in self.window(ins, 4):
+                if prev.name == stores[ins.name]:
+                    if prev.mode == 'imm':
+                        values[ins.operand].add(prev.lo)
+                    break
+        los, his = values[ptr], values[ptr + 1]
+        if not los or not his or len(los) * len(his) > 256:
+            return
+        rom = self.rom
+        for hi in his:
+            for lo in los:
+                target = (hi << 8) | lo
+                dest = rom.resolve(jmp.chunk, jmp.addr, target)
+                if dest is None:
+                    for c in self.traced_entries.get(target, ()):
+                        self.add_entry(c, target, 'pointer')
+                elif rom.addr_ok(dest, target) and rom.byte(dest, target) in OPCODES:
+                    self.add_entry(dest, target, 'pointer')
+
     def find_tables(self):
         self._ends = {}
         for (c, a), ins in self.code.items():
@@ -308,6 +337,7 @@ class Disassembler:
                     if lo and hi and lo.mode == hi.mode and lo.mode in ('abx', 'aby') \
                             and lo.operand >= 0x8000 and hi.operand >= 0x8000:
                         self.table_entries(ins, lo.operand, hi.operand)
+                self.constant_pointer_targets(ins)
             elif ins.name == 'pha':
                 # lda #>target-1 / pha / lda #<target-1 / pha  (... rts or jmp later)
                 before = self.window(ins, 6)
@@ -353,6 +383,11 @@ class Disassembler:
         if name == 'jsr':
             self.transfer(ins, ins.operand)
             ret = ins.next
+            dest = self.rom.resolve(ins.chunk, ins.addr, ins.operand)
+            if dest is not None and self.is_jump_engine(dest, ins.operand):
+                # jsr JumpEngine / .word handler0, handler1, ...
+                self.guess_pointer_table(ins.chunk, ret)
+                return False
             if (ins.chunk, ins.addr) in self.traced and (ins.chunk, ret) not in self.traced:
                 # Called, but never returned to: inline data follows (jump
                 # engine). Guess a table of code pointers.
@@ -365,6 +400,29 @@ class Disassembler:
         if self.ends_after_mapper_write(ins):
             self.entries[ins.chunk].add(ins.next)
         return True
+
+    def is_jump_engine(self, chunk, addr):
+        """A subroutine that pulls its own return address (pla, pla) and then
+        jumps indirectly: the bytes after a call to it are a pointer table."""
+        cache = self.__dict__.setdefault('_engines', {})
+        key = (chunk, addr)
+        if key in cache:
+            return cache[key]
+        rom, pulls, result = self.rom, 0, False
+        for _ in range(32):
+            if not rom.addr_ok(chunk, addr) or rom.byte(chunk, addr) not in OPCODES:
+                break
+            ins = Instruction(rom, chunk, addr)
+            if ins.name in ('pha', 'php', 'jsr', 'rts', 'rti', 'brk') or ins.name in BRANCHES:
+                break
+            if ins.name == 'pla':
+                pulls += 1
+            if ins.name == 'jmp':
+                result = ins.mode == 'ind' and pulls >= 2
+                break
+            addr = ins.next
+        cache[key] = result
+        return result
 
     def guess_pointer_table(self, chunk, addr):
         rom = self.rom
