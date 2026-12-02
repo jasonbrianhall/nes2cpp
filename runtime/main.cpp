@@ -16,6 +16,8 @@
 #include <SDL3/SDL_main.h>
 #include <crt0.h>
 #include "DOSVideo.hpp"
+// DJGPP's default stack is 256 KB; leave room for the generated code and SDL
+unsigned _stklen = 1024 * 1024;
 #endif
 
 #include <cstdio>
@@ -23,6 +25,7 @@
 #include <cctype>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -564,7 +567,10 @@ int main(int argc, char** argv)
 
     std::vector<uint8_t> rom = romPath ? readFile(romPath)
                                        : std::vector<uint8_t>(kEmbeddedRom, kEmbeddedRom + kEmbeddedRomSize);
-    Engine engine(rom);
+    // On the heap: the engine's frame buffers are far bigger than DJGPP's
+    // default 256 KB stack
+    std::unique_ptr<Engine> enginePtr(new Engine(rom));
+    Engine& engine = *enginePtr;
 
     if (headlessOut)
         return runHeadless(engine, headlessFrames, headlessOut, presses);
@@ -575,7 +581,8 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    FrontEnd fe(engine, configPath(argv[0]));
+    std::unique_ptr<FrontEnd> fePtr(new FrontEnd(engine, configPath(argv[0])));
+    FrontEnd& fe = *fePtr;
 
 #ifdef __DJGPP__
     (void)scale;
