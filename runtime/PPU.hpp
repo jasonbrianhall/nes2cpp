@@ -29,7 +29,9 @@ public:
     void oamDma(const uint8_t* page);
 
     void startVBlank();          // call at cycle 0 of each frame
-    void render(uint32_t* frameBuffer); // render the frame that just finished
+    // Render the frame that just finished, as ARGB8888 or (DOS) RGB565;
+    // pass nullptr for the one you don't want.
+    void render(uint32_t* frameBuffer, uint16_t* frameBuffer565 = nullptr);
     bool nmiEnabled() const { return (ctrl & 0x80) != 0; }
 
     // Mapper hooks

@@ -27,6 +27,9 @@ public:
     void run();                                   // does not return until Quit
     void setButtons(int pad, uint8_t buttons);    // bit order: A B Select Start Up Down Left Right
     const uint32_t* frameBuffer() const { return frame; }
+    // DOS: have the PPU draw RGB565 straight away (frameBuffer() is then not updated)
+    void useRgb565(bool on) { rgb565 = on; }
+    const uint16_t* frameBuffer565() const { return frame565; }
     std::vector<int16_t>& audio() { return audioSamples; }
     std::function<void()> onFrame;
     uint64_t frameCount() const { return frames; }
@@ -113,6 +116,8 @@ private:
     std::unique_ptr<PPU> ppu;
     APU apu;
     uint32_t frame[256 * 240] = {0};
+    uint16_t frame565[256 * 240] = {0};
+    bool rgb565 = false;
     std::vector<int16_t> audioSamples;
 
     int returnStack[1024];

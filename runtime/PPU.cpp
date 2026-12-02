@@ -26,6 +26,30 @@ PPU::PPU(const uint8_t* chrData, bool chrIsRam, Mirroring mirroring)
     std::memset(oam, 0xff, sizeof(oam));
 }
 
+// spread4[n]: the 4 bits of n (MSB first) as 4 bytes of 0/1, leftmost pixel
+// in the lowest byte, so background tiles decode 4 pixels per 32-bit operation.
+static uint32_t spread4[16];
+static bool spreadReady = false;
+
+static void initSpread()
+{
+    for (int n = 0; n < 16; n++)
+    {
+        uint8_t bytes[4];
+        for (int k = 0; k < 4; k++) bytes[k] = (n >> (3 - k)) & 1;
+        std::memcpy(&spread4[n], bytes, 4);
+    }
+    spreadReady = true;
+}
+
+// 4 background pixels: 2-bit colour, plus the palette bits where not 0
+static inline uint32_t fourPixels(uint8_t lo, uint8_t hi, uint32_t palBase4)
+{
+    uint32_t pix = spread4[lo] | (spread4[hi] << 1);
+    uint32_t opaque = (pix | (pix >> 1)) & 0x01010101u;
+    return pix | (opaque * palBase4);
+}
+
 void PPU::setChr(const uint8_t* data)
 {
     std::memcpy(chr, data, sizeof(chr));
@@ -199,7 +223,26 @@ void PPU::applyEvent(ScrollState& s, const Event& e)
     }
 }
 
-void PPU::render(uint32_t* fb)
+template <typename Pixel>
+static void composeRow(Pixel* row, const Pixel* lut, const uint8_t* bg,
+                       const uint8_t* sprPix, const bool* sprBehind, bool anySprite)
+{
+    if (anySprite)
+    {
+        for (int px = 0; px < 256; px++)
+        {
+            uint8_t sp = sprPix[px];
+            row[px] = (sp && !(sprBehind[px] && bg[px])) ? lut[sp & 0x1f] : lut[bg[px]];
+        }
+    }
+    else
+    {
+        for (int px = 0; px < 256; px++)
+            row[px] = lut[bg[px]];
+    }
+}
+
+void PPU::render(uint32_t* fb, uint16_t* fb565)
 {
     ScrollState s = frameStart;
     size_t ei = 0;
@@ -211,7 +254,16 @@ void PPU::render(uint32_t* fb)
     applyUntil(Timing::FIRST_VISIBLE - 20);
     if (s.mask & 0x18) s.v = s.t;
 
-    uint8_t bgPix[256];
+    if (!spreadReady) initSpread();
+
+    // Nametables as they are mirrored this frame
+    const uint8_t* nametable[4];
+    for (int k = 0; k < 4; k++)
+        nametable[k] = &vram[nametableIndex((uint16_t)(0x2000 + k * 0x400))];
+
+    uint8_t bgPix[256 + 16];
+    uint8_t sprPix[256];
+    bool sprBehind[256];
     for (int line = 0; line < 240; line++)
     {
         applyUntil(Timing::lineStart(line));
@@ -219,34 +271,49 @@ void PPU::render(uint32_t* fb)
         if (showBg || showSpr)
             s.v = (s.v & ~0x041f) | (s.t & 0x041f);
 
-        uint32_t* row = fb + line * 256;
-        uint8_t backdrop = paletteRef(0) & 0x3f;
-
-        // Background
-        uint16_t patternBase = (s.ctrl & 0x10) ? 0x1000 : 0;
-        int coarseY = (s.v >> 5) & 31, fineY = (s.v >> 12) & 7;
-        for (int px = 0; px < 256; px++)
+        // Palette for this line (index 0 = backdrop)
+        uint32_t lut[32];
+        uint16_t lut565[32];
+        for (int k = 0; k < 32; k++)
         {
-            bgPix[px] = 0;
-            if (!showBg || (px < 8 && !(s.mask & 0x02))) continue;
-            int xx = px + s.x;
-            int coarse = (s.v & 31) + (xx >> 3);
-            int nt = (s.v >> 10) & 3;
-            if (coarse >= 32) { coarse -= 32; nt ^= 1; }
-            uint16_t ntBase = 0x2000 | (nt << 10);
-            uint8_t tile = readVram(ntBase | (coarseY << 5) | coarse);
-            uint8_t attr = readVram(ntBase | 0x3c0 | ((coarseY >> 2) << 3) | (coarse >> 2));
-            int shift = ((coarseY & 2) << 1) | (coarse & 2);
-            uint8_t pal = (attr >> shift) & 3;
-            uint16_t addr = patternBase + tile * 16 + fineY;
-            int bit = 7 - (xx & 7);
-            uint8_t pix = ((chr[addr] >> bit) & 1) | (((chr[addr + 8] >> bit) & 1) << 1);
-            bgPix[px] = pix ? (uint8_t)(pal * 4 + pix) : 0;
+            uint8_t idx = (k & 3) ? paletteRef((uint16_t)k) : paletteRef(0);
+            if (s.mask & 0x01) idx &= 0x30;
+            uint32_t c = paletteRGB[idx & 0x3f];
+            lut[k] = 0xff000000 | c;
+            lut565[k] = (uint16_t)(((c >> 8) & 0xf800) | ((c >> 5) & 0x07e0) | ((c >> 3) & 0x001f));
         }
 
+        // Background, one tile (8 pixels) at a time
+        if (showBg)
+        {
+            uint16_t patternBase = (s.ctrl & 0x10) ? 0x1000 : 0;
+            int coarseY = (s.v >> 5) & 31, fineY = (s.v >> 12) & 7;
+            int coarseX = s.v & 31, nt = (s.v >> 10) & 3;
+            uint8_t* out = bgPix + 8 - s.x;      // bgPix[8] is screen x 0
+            for (int tileIndex = 0; tileIndex < 33; tileIndex++)
+            {
+                const uint8_t* table = nametable[nt];
+                uint8_t tile = table[(coarseY << 5) | coarseX];
+                uint8_t attr = table[0x3c0 | ((coarseY >> 2) << 3) | (coarseX >> 2)];
+                int shift = ((coarseY & 2) << 1) | (coarseX & 2);
+                uint8_t palBase = (uint8_t)(((attr >> shift) & 3) << 2);
+                const uint8_t* pattern = &chr[patternBase + tile * 16 + fineY];
+                uint8_t p0 = pattern[0], p1 = pattern[8];
+                uint32_t left = fourPixels(p0 >> 4, p1 >> 4, palBase);
+                uint32_t right = fourPixels(p0 & 15, p1 & 15, palBase);
+                std::memcpy(out, &left, 4);
+                std::memcpy(out + 4, &right, 4);
+                out += 8;
+                if (++coarseX == 32) { coarseX = 0; nt ^= 1; }
+            }
+            if (!(s.mask & 0x02)) std::memset(bgPix + 8, 0, 8);
+        }
+        else
+            std::memset(bgPix + 8, 0, 256);
+        const uint8_t* bg = bgPix + 8;
+
         // Sprites (lower OAM index wins)
-        uint8_t sprPix[256] = {0};
-        bool sprBehind[256] = {false};
+        bool anySprite = false;
         if (showSpr)
         {
             int height = (s.ctrl & 0x20) ? 16 : 8;
@@ -256,6 +323,11 @@ void PPU::render(uint32_t* fb)
                 int y = oam[i * 4] + 1;
                 int r = line - y;
                 if (r < 0 || r >= height) continue;
+                if (!anySprite)
+                {
+                    std::memset(sprPix, 0, sizeof(sprPix));
+                    anySprite = true;
+                }
                 count++;
                 uint8_t tile = oam[i * 4 + 1], attr = oam[i * 4 + 2], sx = oam[i * 4 + 3];
                 if (attr & 0x80) r = height - 1 - r;
@@ -264,13 +336,15 @@ void PPU::render(uint32_t* fb)
                     base = ((tile & 1) ? 0x1000 : 0) + ((tile & 0xfe) + (r >= 8 ? 1 : 0)) * 16 + (r & 7);
                 else
                     base = ((s.ctrl & 0x08) ? 0x1000 : 0) + tile * 16 + r;
+                uint8_t p0 = chr[base], p1 = chr[base + 8];
+                if (!(p0 | p1)) continue;
                 for (int col = 0; col < 8; col++)
                 {
                     int px = sx + col;
                     if (px > 255) break;
                     if (sprPix[px] || (px < 8 && !(s.mask & 0x04))) continue;
                     int b = (attr & 0x40) ? col : 7 - col;
-                    uint8_t pix = ((chr[base] >> b) & 1) | (((chr[base + 8] >> b) & 1) << 1);
+                    uint8_t pix = ((p0 >> b) & 1) | (((p1 >> b) & 1) << 1);
                     if (!pix) continue;
                     sprPix[px] = 0x10 + (attr & 3) * 4 + pix;
                     sprBehind[px] = (attr & 0x20) != 0;
@@ -278,15 +352,10 @@ void PPU::render(uint32_t* fb)
             }
         }
 
-        for (int px = 0; px < 256; px++)
-        {
-            uint8_t idx;
-            if (sprPix[px] && !(sprBehind[px] && bgPix[px])) idx = paletteRef(sprPix[px]);
-            else if (bgPix[px]) idx = paletteRef(bgPix[px]);
-            else idx = backdrop;
-            if (s.mask & 0x01) idx &= 0x30;
-            row[px] = 0xff000000 | paletteRGB[idx & 0x3f];
-        }
+        if (fb565)
+            composeRow(fb565 + line * 256, lut565, bg, sprPix, sprBehind, anySprite);
+        else
+            composeRow(fb + line * 256, lut, bg, sprPix, sprBehind, anySprite);
 
         // Advance vertical scroll
         if (showBg || showSpr)

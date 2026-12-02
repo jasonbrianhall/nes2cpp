@@ -191,7 +191,7 @@ int main(int argc, char** argv)
     (void)scale;
     SDL_Window* window = dos_create_window(kGameTitle, nullptr);
     if (!window) { std::printf("no video mode: %s\n", SDL_GetError()); return 1; }
-    static uint16_t frame565[256 * 240];
+    engine.useRgb565(true);   // the PPU draws the DOS screen format directly
 #else
     SDL_Window* window = SDL_CreateWindow(kGameTitle, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                           256 * scale, 240 * scale, SDL_WINDOW_RESIZABLE);
@@ -254,15 +254,10 @@ int main(int argc, char** argv)
         }
         engine.setButtons(0, b);
 
-        const uint32_t* fb = engine.frameBuffer();
 #ifdef __DJGPP__
-        for (int p = 0; p < 256 * 240; p++)
-        {
-            uint32_t c = fb[p];
-            frame565[p] = (uint16_t)(((c >> 8) & 0xf800) | ((c >> 5) & 0x07e0) | ((c >> 3) & 0x001f));
-        }
-        dos_present(window, frame565, 256, 240);
+        dos_present(window, engine.frameBuffer565(), 256, 240);
 #else
+        const uint32_t* fb = engine.frameBuffer();
         SDL_UpdateTexture(texture, nullptr, fb, 256 * sizeof(uint32_t));
         SDL_RenderClear(renderer);
         SDL_RenderCopy(renderer, texture, nullptr, nullptr);

@@ -106,7 +106,8 @@ void Engine::tick(int cycles)
 
 void Engine::endFrame()
 {
-    ppu->render(frame);
+    if (rgb565) ppu->render(nullptr, frame565);
+    else ppu->render(frame);
     ppu->startVBlank();
     apu.endFrame(audioSamples);
     frames++;
