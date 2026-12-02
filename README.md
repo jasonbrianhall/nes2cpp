@@ -38,12 +38,19 @@ Sound Blaster via `BLASTER`). Pick a video mode with `SET WARPNES_VIDEO=320x240x
 Controls: arrows, X = A, Z = B, Enter = Start, Right Shift = Select. Esc opens
 the menus (WarpNES style): change keys and joystick buttons for both players
 under Input, the window size or DOS video mode under Video, Reset/Pause/Exit
-under Game. Settings are saved in `<program>.cfg` next to the program.
+under Game. F5-F8 save the game state to slot 1-4, Ctrl+F5-F8 load it.
+
+Settings and save states live in `~/.config/nes2cpp/` (or `$XDG_CONFIG_HOME/nes2cpp`):
+`<program>.cfg` and `<program>1.sav` ... `<program>4.sav`. A `<program>.cfg` left
+next to the program by older builds is carried over. On DOS they stay next to
+the EXE: `GAME.CFG`, `GAME1.SAV` ... (8.3 names). Save states need the default
+(banked) converter; a state only loads in the same build of the same game.
 Game controllers and DOS gameport joysticks work too.
 
 Program options: `--scale N`, `--mute`, `--rom other.nes` (use a file instead
 of the embedded ROM), and for testing
-`--headless 300 shot.ppm --press 60-65:START --press 100-200:RIGHT+A`.
+`--headless 300 shot.ppm --press 60-65:START --press 100-200:RIGHT+A`
+(add `--save-state 150:s.sav` or `--load-state s.sav` to test save states).
 
 ## Bank-switched games (mappers 2, 3, 7)
 

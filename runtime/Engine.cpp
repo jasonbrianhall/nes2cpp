@@ -5,6 +5,9 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+
+#include "StateIO.hpp"
 
 Engine::Engine(const std::vector<uint8_t>& rom)
     : a(*this, &registerA), x(*this, &registerX), y(*this, &registerY), s(*this, &registerS)
@@ -31,6 +34,15 @@ Engine::Engine(const std::vector<uint8_t>& rom)
     if (mapper == 7) mirroring = Mirroring::SingleLower;
     const uint8_t* chr = chrSize ? chrRom.data() : nullptr;
     ppu.reset(new PPU(chr, chrSize == 0, mirroring));
+
+    // Identifies the game in save states (CRC-32 of PRG + CHR)
+    uint32_t crc = 0xffffffffu;
+    for (size_t k = offset; k < offset + prgSize + chrSize; k++)
+    {
+        crc ^= rom[k];
+        for (int b = 0; b < 8; b++) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1)));
+    }
+    romChecksum = ~crc;
 }
 
 void Engine::powerOnMapping()
@@ -111,17 +123,27 @@ void Engine::mapperWrite(uint16_t address, uint8_t value)
 void Engine::run()
 {
     loadConstantData();
+    int mode = 0;
     for (;;)
     {
         try
         {
-            code(0);                  // RESET; usually never returns
+            code(mode);               // RESET (or resume a loaded state); usually never returns
+            mode = 0;
             for (;;)                  // games whose reset handler returns (SuperMarioBros-C style)
                 tick(Timing::CYCLES_PER_FRAME);
         }
         catch (const Reset&)
         {
             reset();                  // unwound out of the game code: start it again
+            mode = 0;
+        }
+        catch (const Restore&)
+        {
+            std::string error;        // checked in loadState already
+            readState(stateToLoad, true, error);
+            stateToLoad.clear();
+            mode = 2;                 // continue at resumePc
         }
     }
 }
@@ -295,4 +317,119 @@ int Engine::popReturnIndex()
         std::exit(1);
     }
     return returnStack[returnTop--];
+}
+
+// ---------------------------------------------------------------- save states
+namespace
+{
+const char STATE_MAGIC[8] = {'N', '2', 'C', 'S', 'T', 'A', 'T', 'E'};
+const uint32_t STATE_VERSION = 1;
+}
+
+void Engine::checkpoint(int pc)
+{
+    // Inside NMI the main program's own position is somewhere further down
+    // the C++ stack and can't be resumed; wait for the handler to return.
+    if (inNmi || !suspend) return;
+    suspend = false;
+    savedState.clear();
+    writeState(savedState, pc);
+    savedStateReady = true;
+}
+
+bool Engine::takeSavedState(std::vector<uint8_t>& out)
+{
+    if (!savedStateReady) return false;
+    savedStateReady = false;
+    out.swap(savedState);
+    savedState.clear();
+    return true;
+}
+
+void Engine::writeState(std::vector<uint8_t>& out, int pc) const
+{
+    static_assert(std::is_trivially_copyable<APU>::value, "APU is saved as plain data");
+    StateWriter w(out);
+    w.bytes(STATE_MAGIC, sizeof(STATE_MAGIC));
+    w.pod(STATE_VERSION);
+    w.pod(romChecksum);
+    uint32_t sizes[3] = {(uint32_t)sizeof(APU), (uint32_t)sizeof(void*), (uint32_t)prgRom.size()};
+    w.pod(sizes);
+    int32_t pc32 = pc;
+    w.pod(pc32);
+    w.pod(registerA); w.pod(registerX); w.pod(registerY); w.pod(registerS);
+    w.pod(c); w.pod(z); w.pod(n); w.pod(v); w.pod(d); w.pod(i); w.pod(b);
+    w.bytes(ram, sizeof(ram));
+    w.bytes(wram, sizeof(wram));
+    w.bytes(prgMap, sizeof(prgMap));
+    w.pod(cycle);
+    w.pod(frames);
+    w.bytes(shiftRegister, sizeof(shiftRegister));
+    w.pod(strobe);
+    w.bytes(&apu, sizeof(APU));
+    ppu->saveState(w);
+}
+
+bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string& error)
+{
+    StateReader r(data.data(), data.size());
+    char magic[sizeof(STATE_MAGIC)];
+    uint32_t version = 0, checksum = 0, sizes[3] = {0, 0, 0};
+    r.bytes(magic, sizeof(magic));
+    r.pod(version);
+    if (!r.ok || std::memcmp(magic, STATE_MAGIC, sizeof(magic)) != 0) { error = "not a save state"; return false; }
+    if (version != STATE_VERSION) { error = "made by another version"; return false; }
+    r.pod(checksum);
+    if (checksum != romChecksum) { error = "from another game"; return false; }
+    r.pod(sizes);
+    if (sizes[0] != sizeof(APU) || sizes[1] != sizeof(void*) || sizes[2] != prgRom.size())
+    {
+        error = "made by another build";
+        return false;
+    }
+    int32_t pc32 = 0;
+    r.pod(pc32);
+    if (pc32 < 0x8000 || pc32 > 0xffff) { error = "damaged"; return false; }
+    if (!apply)
+    {
+        // Trial read of the rest: once the game code is left there's no way back
+        size_t fixed = 4 + 7 + sizeof(ram) + sizeof(wram) + sizeof(prgMap) + sizeof(cycle) +
+                       sizeof(frames) + sizeof(shiftRegister) + sizeof(strobe) + sizeof(APU);
+        if ((size_t)(r.end - r.p) < fixed) { error = "damaged"; return false; }
+        r.p += fixed;
+        std::unique_ptr<PPU> scratch(new PPU(nullptr, true, Mirroring::Horizontal));
+        scratch->loadState(r);
+        if (!r.ok || r.p != r.end) { error = "damaged"; return false; }
+        return true;
+    }
+
+    resumePc = pc32;
+    r.pod(registerA); r.pod(registerX); r.pod(registerY); r.pod(registerS);
+    r.pod(c); r.pod(z); r.pod(n); r.pod(v); r.pod(d); r.pod(i); r.pod(b);
+    r.bytes(ram, sizeof(ram));
+    r.bytes(wram, sizeof(wram));
+    r.bytes(prgMap, sizeof(prgMap));
+    for (uint32_t& m : prgMap) m %= prgRom.size();
+    r.pod(cycle);
+    r.pod(frames);
+    r.bytes(shiftRegister, sizeof(shiftRegister));
+    r.pod(strobe);
+    r.bytes(&apu, sizeof(APU));
+    ppu->loadState(r);
+    if (cycle < 0 || cycle >= Timing::CYCLES_PER_FRAME) cycle = 0;
+    inNmi = false;
+    returnTop = -1;
+    suspend = false;
+    savedStateReady = false;
+    audioSamples.clear();
+    if (!r.ok) { error = "damaged"; return false; }
+    return true;
+}
+
+bool Engine::loadState(const std::vector<uint8_t>& data, std::string& error)
+{
+    if (!resumable) { error = "save states need a game built with the banked converter"; return false; }
+    if (!readState(data, false, error)) return false;
+    stateToLoad = data;
+    throw Restore{};
 }

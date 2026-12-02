@@ -1,4 +1,5 @@
 #include "PPU.hpp"
+#include "StateIO.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -429,4 +430,46 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
             }
         }
     }
+}
+
+// ---------------------------------------------------------------- save states
+void PPU::saveState(StateWriter& out) const
+{
+    out.bytes(chr, sizeof(chr));
+    out.pod(chrIsRam);
+    out.pod(mirroring);
+    out.bytes(vram, sizeof(vram));
+    out.bytes(palette, sizeof(palette));
+    out.bytes(oam, sizeof(oam));
+    out.pod(oamAddr);
+    out.pod(ctrl); out.pod(mask); out.pod(vblank);
+    out.pod(v); out.pod(t); out.pod(fineX); out.pod(w);
+    out.pod(readBuffer);
+    out.pod(frameStart);
+    out.pod(frameCounter);
+    uint32_t count = (uint32_t)events.size();   // register writes so far this frame
+    out.pod(count);
+    if (count) out.bytes(events.data(), count * sizeof(Event));
+}
+
+void PPU::loadState(StateReader& in)
+{
+    in.bytes(chr, sizeof(chr));
+    in.pod(chrIsRam);
+    in.pod(mirroring);
+    in.bytes(vram, sizeof(vram));
+    in.bytes(palette, sizeof(palette));
+    in.bytes(oam, sizeof(oam));
+    in.pod(oamAddr);
+    in.pod(ctrl); in.pod(mask); in.pod(vblank);
+    in.pod(v); in.pod(t); in.pod(fineX); in.pod(w);
+    in.pod(readBuffer);
+    in.pod(frameStart);
+    in.pod(frameCounter);
+    uint32_t count = 0;
+    in.pod(count);
+    if (!in.ok || count > (uint32_t)((in.end - in.p) / sizeof(Event))) { in.ok = false; return; }
+    events.resize(count);
+    if (count) in.bytes(events.data(), count * sizeof(Event));
+    zapperFrame = 0xffffffffu;   // the Zapper redraws this frame when it looks
 }

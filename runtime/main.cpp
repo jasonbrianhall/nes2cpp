@@ -7,8 +7,13 @@
 // Menus as in WarpNES (SDLGui): Esc opens them and pauses the game. Key and
 // joystick bindings and the display mode are kept in <program>.cfg.
 //
+// Save states: F5-F8 save to slot 1-4, Ctrl+F5-F8 load. Settings and states
+// go in ~/.config/nes2cpp/ (<program>.cfg, <program>1.sav ... 4.sav); on DOS
+// they stay next to the EXE (GAME.CFG, GAME1.SAV ...).
+//
 //   GAME [--scale N] [--mute]
 //   GAME --headless FRAMES out.ppm [--press F1-F2:BUTTONS ...]
+//        [--save-state FRAME:file] [--load-state file]
 //   GAME --rom other.nes ...      (use a ROM file instead of the embedded one)
 
 #include <SDL2/SDL.h>
@@ -23,12 +28,17 @@ unsigned _stklen = 1024 * 1024;
 #include <cstdio>
 #include <cstdlib>
 #include <cctype>
+#include <cerrno>
 #include <cstring>
 #include <fstream>
 #include <memory>
 #include <iterator>
 #include <string>
 #include <vector>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 
 #include "Engine.hpp"
 #include "SDLGui.hpp"
@@ -50,6 +60,109 @@ static std::vector<uint8_t> readFile(const char* path)
     std::ifstream f(path, std::ios::binary);
     if (!f) { std::fprintf(stderr, "cannot open %s\n", path); std::exit(1); }
     return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
+}
+
+static bool tryReadFile(const std::string& path, std::vector<uint8_t>& out)
+{
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    out.assign(std::istreambuf_iterator<char>(f), {});
+    return true;
+}
+
+static bool writeFile(const std::string& path, const std::vector<uint8_t>& data)
+{
+    // write a temporary file first, so a failed write keeps the old state
+    std::string tmp = path + "~";
+#ifdef __DJGPP__
+    tmp = path.substr(0, path.size() - 1) + "_";   // GAME1.SAV -> GAME1.SA_
+#endif
+    FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
+    ok = (std::fclose(f) == 0) && ok;
+    if (ok)
+    {
+        std::remove(path.c_str());     // rename() won't replace a file on DOS/Windows
+        ok = std::rename(tmp.c_str(), path.c_str()) == 0;
+    }
+    if (!ok) std::remove(tmp.c_str());
+    return ok;
+}
+
+// ---------------------------------------------------------------- file places
+// The program's name without directory or extension ("build/popeye/popeye" -> "popeye")
+static std::string programName(const char* argv0)
+{
+    std::string p = argv0 && *argv0 ? argv0 : "game";
+    size_t slash = p.find_last_of("/\\");
+    if (slash != std::string::npos) p = p.substr(slash + 1);
+    size_t dot = p.find_last_of('.');
+    if (dot != std::string::npos && dot > 0) p = p.substr(0, dot);
+    return p.empty() ? "game" : p;
+}
+
+// The program's path without extension (old place of the settings file)
+static std::string programStem(const char* argv0)
+{
+    std::string p = argv0 && *argv0 ? argv0 : "game";
+    size_t slash = p.find_last_of("/\\"), dot = p.find_last_of('.');
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) p = p.substr(0, dot);
+    return p;
+}
+
+static bool makeDir(const std::string& path)
+{
+#ifdef _WIN32
+    return _mkdir(path.c_str()) == 0 || errno == EEXIST;
+#else
+    return mkdir(path.c_str(), 0755) == 0 || errno == EEXIST;
+#endif
+}
+
+// Where settings and save states go, ending in a separator.
+// DOS: next to the program. Elsewhere: $XDG_CONFIG_HOME/nes2cpp or
+// ~/.config/nes2cpp (%APPDATA%\nes2cpp on Windows without HOME), made if missing.
+static std::string dataDirectory(const char* argv0)
+{
+#ifdef __DJGPP__
+    std::string stem = programStem(argv0);
+    size_t slash = stem.find_last_of("/\\");
+    return slash == std::string::npos ? std::string() : stem.substr(0, slash + 1);
+#else
+    std::string base;
+    const char* xdg = std::getenv("XDG_CONFIG_HOME");
+    const char* home = std::getenv("HOME");
+    if (xdg && *xdg) base = xdg;
+    else if (home && *home) base = std::string(home) + "/.config";
+#ifdef _WIN32
+    else if (const char* appData = std::getenv("APPDATA")) base = appData;
+#endif
+    if (base.empty())
+    {
+        // nowhere better: next to the program, as before
+        std::string stem = programStem(argv0);
+        size_t slash = stem.find_last_of("/\\");
+        return slash == std::string::npos ? std::string() : stem.substr(0, slash + 1);
+    }
+    makeDir(base);
+    std::string dir = base + "/nes2cpp";
+    if (!makeDir(dir)) return std::string();
+    return dir + "/";
+#endif
+}
+
+// Save state file for slot 1-4: <dir><program><slot>.sav; DOS keeps it 8.3
+// (GAME1.SAV, POPEYE_A -> POPEYE_1.SAV)
+static std::string statePath(const std::string& dir, const std::string& name, int slot)
+{
+#ifdef __DJGPP__
+    std::string base = name.substr(0, 7);
+    for (auto& ch : base) ch = (char)std::toupper((unsigned char)ch);
+    return dir + base + std::to_string(slot) + ".SAV";
+#else
+    return dir + name + std::to_string(slot) + ".sav";
+#endif
 }
 
 static void writePPM(const char* path, const uint32_t* fb)
@@ -90,9 +203,39 @@ static uint8_t parseButtons(const std::string& s)
 
 struct Press { unsigned long long from, to; uint8_t buttons; };
 
-static int runHeadless(Engine& engine, unsigned long long frames, const char* out, const std::vector<Press>& presses)
+static int runHeadless(Engine& engine, unsigned long long frames, const char* out, const std::vector<Press>& presses,
+                       unsigned long long saveAt, const char* saveFile, const char* loadFile)
 {
+    bool loaded = !loadFile, saveAsked = false;
     engine.onFrame = [&]() {
+        if (!loaded)
+        {
+            loaded = true;
+            std::vector<uint8_t> data;
+            std::string error;
+            if (!tryReadFile(loadFile, data)) { std::fprintf(stderr, "cannot open %s\n", loadFile); std::exit(1); }
+            if (!engine.loadState(data, error))
+            {
+                std::fprintf(stderr, "%s: %s\n", loadFile, error.c_str());
+                std::exit(1);
+            }
+        }
+        if (saveFile)
+        {
+            std::vector<uint8_t> data;
+            if (engine.takeSavedState(data))
+            {
+                if (!writeFile(saveFile, data)) { std::fprintf(stderr, "cannot write %s\n", saveFile); std::exit(1); }
+                std::printf("saved state to %s (%zu bytes) during frame %llu\n", saveFile, data.size(),
+                            (unsigned long long)engine.frameCount());
+            }
+            else if (!saveAsked && engine.frameCount() >= saveAt)
+            {
+                saveAsked = true;
+                if (!engine.saveStatesSupported()) { std::fprintf(stderr, "this build has no save states\n"); std::exit(1); }
+                engine.requestSaveState();
+            }
+        }
         uint8_t b = 0;
         for (const Press& p : presses)
             if (engine.frameCount() >= p.from && engine.frameCount() <= p.to) b |= p.buttons;
@@ -151,16 +294,23 @@ static void pushAudio(std::vector<int16_t>& samples, bool enabled)
 // ---------------------------------------------------------------- front end
 namespace
 {
-// <program>.cfg next to the program (GAME.EXE -> GAME.CFG)
-std::string configPath(const char* argv0)
+// Settings file: <dir><program>.cfg (DOS: GAME.CFG next to GAME.EXE)
+std::string configPath(const std::string& dir, const std::string& name)
 {
-    std::string p = argv0 && *argv0 ? argv0 : "game";
-    size_t slash = p.find_last_of("/\\"), dot = p.find_last_of('.');
-    if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) p = p.substr(0, dot);
 #ifdef __DJGPP__
-    return p + ".CFG";
+    return dir + name + ".CFG";
 #else
-    return p + ".cfg";
+    return dir + name + ".cfg";
+#endif
+}
+
+// Where the settings were kept before ~/.config/nes2cpp: next to the program
+std::string oldConfigPath(const char* argv0)
+{
+#ifdef __DJGPP__
+    return programStem(argv0) + ".CFG";
+#else
+    return programStem(argv0) + ".cfg";
 #endif
 }
 
@@ -186,6 +336,8 @@ public:
     InputConfig inputConfig;
     SimpleINI settings;
     std::string cfgPath;
+    std::string dataDir, name;            // save states: dataDir + name + slot
+    int pendingSaveSlot = 0;              // waiting for the engine to make the state
     SDL_Window* window = nullptr;
     bool quitRequested = false, resetRequested = false, isPaused = false;
     // Zapper: aimed with the mouse, left button fires
@@ -205,9 +357,13 @@ public:
     bool fullscreen = false;
 #endif
 
-    FrontEnd(Engine& e, const std::string& cfg) : engine(e), gui(*this), cfgPath(cfg)
+    FrontEnd(Engine& e, const std::string& cfg, const std::string& oldCfg,
+             const std::string& dir, const std::string& programName)
+        : engine(e), gui(*this), cfgPath(cfg), dataDir(dir), name(programName)
     {
-        settings.loadFromFile(cfgPath);
+        // settings used to be kept next to the program: carry them over
+        if (!settings.loadFromFile(cfgPath) && oldCfg != cfgPath && settings.loadFromFile(oldCfg))
+            save();
         inputConfig.load(settings);
         zapper = settings.getInt("input", "zapper", 0);
         if (zapper < 0 || zapper > 2) zapper = 0;
@@ -338,9 +494,60 @@ public:
     std::string videoError() override { const char* e = SDL_GetError(); return e ? e : ""; }
 #endif
 
+    // ---- save states
+    void saveState(int slot)
+    {
+        uint32_t now = SDL_GetTicks();
+        if (!engine.saveStatesSupported())
+        {
+            gui.showToast("No save states in this build", Gui::TOAST_ERROR, now);
+            return;
+        }
+        pendingSaveSlot = slot;           // finished in finishSave() once the game reaches a safe point
+        engine.requestSaveState();
+    }
+
+    void finishSave()
+    {
+        std::vector<uint8_t> data;
+        if (!pendingSaveSlot || !engine.takeSavedState(data)) return;
+        int slot = pendingSaveSlot;
+        pendingSaveSlot = 0;
+        std::string path = statePath(dataDir, name, slot);
+        uint32_t now = SDL_GetTicks();
+        if (writeFile(path, data))
+            gui.showToast("State " + std::to_string(slot) + " saved", Gui::TOAST_SAVE, now);
+        else
+            gui.showToast("Can't write " + path, Gui::TOAST_ERROR, now);
+    }
+
+    void loadState(int slot)
+    {
+        uint32_t now = SDL_GetTicks();
+        std::vector<uint8_t> data;
+        std::string error;
+        if (!tryReadFile(statePath(dataDir, name, slot), data))
+        {
+            gui.showToast("State " + std::to_string(slot) + " is empty", Gui::TOAST_ERROR, now);
+            return;
+        }
+        pendingSaveSlot = 0;
+        isPaused = false;
+        gui.showToast("State " + std::to_string(slot) + " loaded", Gui::TOAST_LOAD, now);
+        if (!engine.loadState(data, error))     // doesn't return when it works
+            gui.showToast("State " + std::to_string(slot) + ": " + error, Gui::TOAST_ERROR, now);
+    }
+
     // ---- events
     void hotkey(int sc, bool ctrl, bool alt)
     {
+        if (sc >= SDL_SCANCODE_F5 && sc <= SDL_SCANCODE_F8 && !alt)
+        {
+            int slot = sc - SDL_SCANCODE_F5 + 1;
+            if (ctrl) loadState(slot);
+            else saveState(slot);
+            return;
+        }
         if (alt && sc == SDL_SCANCODE_X) { quitRequested = true; return; }
         if (sc == SDL_SCANCODE_ESCAPE) { gui.open(); return; }
         if (ctrl && sc == SDL_SCANCODE_R) { resetGame(); return; }
@@ -542,6 +749,9 @@ int main(int argc, char** argv)
     const char* headlessOut = nullptr;
     const char* romPath = nullptr;
     std::vector<Press> presses;
+    unsigned long long saveAt = 0;
+    std::string saveFile;
+    const char* loadFile = nullptr;
     for (int k = 1; k < argc; k++)
     {
         std::string arg = argv[k];
@@ -549,6 +759,13 @@ int main(int argc, char** argv)
         else if (arg == "--mute") mute = true;
         else if (arg == "--rom" && k + 1 < argc) romPath = argv[++k];
         else if (arg == "--headless" && k + 2 < argc) { headlessFrames = std::strtoull(argv[++k], nullptr, 10); headlessOut = argv[++k]; }
+        else if (arg == "--save-state" && k + 1 < argc)
+        {
+            std::string p = argv[++k];
+            size_t colon = p.find(':');
+            if (colon != std::string::npos) { saveAt = std::strtoull(p.c_str(), nullptr, 10); saveFile = p.substr(colon + 1); }
+        }
+        else if (arg == "--load-state" && k + 1 < argc) loadFile = argv[++k];
         else if (arg == "--press" && k + 1 < argc)
         {
             std::string p = argv[++k];
@@ -560,7 +777,9 @@ int main(int argc, char** argv)
         else if (arg == "--help" || arg == "-h")
         {
             std::printf("%s [--scale N] [--mute] [--rom file.nes]\n"
-                        "%s --headless FRAMES out.ppm [--press F1-F2:START+A ...]\n", argv[0], argv[0]);
+                        "%s --headless FRAMES out.ppm [--press F1-F2:START+A ...]\n"
+                        "    [--save-state FRAME:file] [--load-state file]\n"
+                        "Keys: F5-F8 save state 1-4, Ctrl+F5-F8 load it, Esc menus\n", argv[0], argv[0]);
             return 0;
         }
     }
@@ -573,7 +792,8 @@ int main(int argc, char** argv)
     Engine& engine = *enginePtr;
 
     if (headlessOut)
-        return runHeadless(engine, headlessFrames, headlessOut, presses);
+        return runHeadless(engine, headlessFrames, headlessOut, presses, saveAt,
+                           saveFile.empty() ? nullptr : saveFile.c_str(), loadFile);
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK) < 0)
     {
@@ -581,7 +801,9 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::unique_ptr<FrontEnd> fePtr(new FrontEnd(engine, configPath(argv[0])));
+    std::string dataDir = dataDirectory(argv[0]), name = programName(argv[0]);
+    std::unique_ptr<FrontEnd> fePtr(new FrontEnd(engine, configPath(dataDir, name), oldConfigPath(argv[0]),
+                                                 dataDir, name));
     FrontEnd& fe = *fePtr;
 
 #ifdef __DJGPP__
@@ -626,6 +848,7 @@ int main(int argc, char** argv)
     double nextFrame = SDL_GetPerformanceCounter() / frequency;
 
     engine.onFrame = [&]() {
+        fe.finishSave();
         fe.pumpEvents();
         fe.checkRequests();
 

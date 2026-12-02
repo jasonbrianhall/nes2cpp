@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "APU.hpp"
@@ -41,6 +42,20 @@ public:
     std::function<void()> onFrame;
     uint64_t frameCount() const { return frames; }
 
+    // ---- Save states (games made by converter/banked.py)
+    // The game is native code, so its "program counter" is only known at
+    // instruction boundaries: requestSaveState() asks the generated code to
+    // stop at the next one (in the main program, not inside NMI), which is
+    // usually within the same frame. Poll takeSavedState() from onFrame.
+    bool saveStatesSupported() const { return resumable; }
+    void requestSaveState() { if (resumable) suspend = true; }
+    bool saveStatePending() const { return suspend; }
+    bool takeSavedState(std::vector<uint8_t>& out);
+    // Call from onFrame. On success it does not return: the game code is
+    // left (like Reset) and continues from the state. On failure it returns
+    // false with the reason.
+    bool loadState(const std::vector<uint8_t>& data, std::string& error);
+
     // ---- Everything below is used by the generated code ----
     bool c = false, z = false, n = false, v = false, d = false, i = true, b = false;
     uint8_t registerA = 0, registerX = 0, registerY = 0, registerS = 0xfd;
@@ -75,6 +90,14 @@ public:
     template <int N> int chunk(int pc);           // generated: GameChunk<N>.cpp
     int unknownCode(int chunk, int pc);           // reports and exits
     bool interruptUsesStack = false;              // NMI pushes PC/P like a real 6502
+
+    // Save states: generated code checks `suspend` at every jump and calls
+    // checkpoint(pc) with the address it is about to run. code(2) resumes at
+    // resumePc after a state was loaded.
+    bool resumable = false;                       // set by code() when it supports code(2)
+    bool suspend = false;
+    int resumePc = 0;
+    void checkpoint(int pc);
 
     void push(uint8_t value) { ram[0x100 | registerS] = value; registerS--; }
     uint8_t pull() { registerS++; return ram[0x100 | registerS]; }
@@ -143,6 +166,13 @@ private:
     void endFrame();
     void powerOnMapping();
     void reset();
+
+    struct Restore {};                            // thrown by loadState, caught in run()
+    std::vector<uint8_t> savedState, stateToLoad;
+    bool savedStateReady = false;
+    uint32_t romChecksum = 0;
+    void writeState(std::vector<uint8_t>& out, int pc) const;
+    bool readState(const std::vector<uint8_t>& data, bool apply, std::string& error);
 };
 
 #endif

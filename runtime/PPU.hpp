@@ -4,6 +4,9 @@
 #include <cstdint>
 #include <vector>
 
+struct StateWriter;
+struct StateReader;
+
 // Frame timing in CPU cycles. Cycle 0 of a frame is the start of VBlank.
 namespace Timing
 {
@@ -41,6 +44,10 @@ public:
     // Zapper light sensor aimed at picture pixel (x, y), at this CPU cycle
     // of the frame
     bool lightAt(int x, int y, int cycle);
+
+    // Save states
+    void saveState(StateWriter& out) const;
+    void loadState(StateReader& in);
 
 private:
     struct Event { int cycle; uint16_t reg; uint8_t value; };

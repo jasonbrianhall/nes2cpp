@@ -490,7 +490,8 @@ class Emitter:
         """Jump to target: local goto if it's in this function, else via the dispatcher."""
         dest = self.rom.resolve(ins.chunk, ins.addr, target)
         if dest == ins.chunk and (dest, target) in self.dis.code:
-            return f"goto L_{target:04X};"
+            # save states: an instruction boundary with a known address
+            return f"JUMP(0x{target:04x}, L_{target:04X});"
         return f"return 0x{target:04x};"
 
     # ---------------------------------------------------------------- chunks
@@ -640,7 +641,8 @@ class Emitter:
         game += [f"{TAB}default: return unknownCode(chunkIndex, pc);", f"{TAB}}}", "}", "",
                  "void Engine::code(int mode)", "{",
                  f"{TAB}interruptUsesStack = true;",
-                 f"{TAB}int pc = readWord(mode == 0 ? 0xfffc : 0xfffa);",
+                 f"{TAB}resumable = true;   // mode 2: continue a loaded save state",
+                 f"{TAB}int pc = mode == 2 ? resumePc : readWord(mode == 0 ? 0xfffc : 0xfffa);",
                  f"{TAB}for (;;)", f"{TAB}{{",
                  f"{TAB}{TAB}if (pc == {RTI_RESULT}) return;",
                  f"{TAB}{TAB}if (pc == {BRK_RESULT}) {{ std::fprintf(stderr, \"fatal: BRK\\n\"); std::exit(1); }}",
@@ -649,6 +651,7 @@ class Emitter:
                  f"{TAB}{TAB}{TAB}std::fprintf(stderr, \"fatal: jump to $%04X (code in RAM can't be translated)\\n\", pc);",
                  f"{TAB}{TAB}{TAB}std::exit(1);",
                  f"{TAB}{TAB}}}",
+                 f"{TAB}{TAB}if (suspend) checkpoint(pc);",
                  f"{TAB}{TAB}pc = runChunk(chunkFor((uint16_t)pc), pc);",
                  f"{TAB}}}", "}", ""]
         with open(os.path.join(outdir, "Game.cpp"), 'w') as f:

@@ -13,6 +13,7 @@ public:
     void write(uint16_t address, uint8_t value);
     uint8_t readStatus();
     void endFrame(std::vector<int16_t>& out);
+    // Save states: the APU is plain data, saved as a whole (Engine.cpp)
 
 private:
     struct Envelope
