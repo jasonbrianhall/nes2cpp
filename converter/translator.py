@@ -1093,6 +1093,7 @@ class Translator:
         defaults = f"{TAB}GameDataPointers()\n{TAB}{{\n"
         defines = "// Defines for quick access of the addresses within GameDataPointers\n//\n\n"
         highest = 0x8000
+        self.data_pointer_names = set()
 
         for node in self.root.children:
             if node.type != AstType.AST_LABEL:
@@ -1102,6 +1103,7 @@ class Translator:
                 and label_name in self.label_addresses
             if is_data:
                 addr = self.label_addresses[label_name]
+                self.data_pointer_names.add(label_name)
                 addresses += f"{TAB}uint16_t {label_name}_ptr;\n"
                 defaults += f"{TAB}{TAB}this->{label_name}_ptr = 0x{addr:04x};\n"
                 defines += f"#define {label_name} (dataPointers.{label_name}_ptr)\n"
@@ -1190,12 +1192,29 @@ class Translator:
             f"{TAB}{TAB}goto {destination};"
         )
     
+    def translate_address(self, expr: AstNode) -> str:
+        """Translate an operand used as data/address (not as a goto target).
+
+        Labels that did not get a data pointer (code labels, or short/mixed data
+        blocks classified as code) are replaced by their original ROM address,
+        e.g. self-modifying code or tables retrodisasm placed inside code.
+        """
+        self._resolve_names = True
+        try:
+            return self.translate_expression(expr)
+        finally:
+            self._resolve_names = False
+
     def translate_expression(self, expr: AstNode) -> str:
         """Translate an expression to C++"""
         if expr is None:
             return ""
         
         if expr.type == AstType.AST_NAME:
+            if (getattr(self, '_resolve_names', False) and self.address_mode
+                    and expr.value in self.label_addresses
+                    and expr.value not in getattr(self, 'data_pointer_names', ())):
+                return f"0x{self.label_addresses[expr.value]:04x}"
             return expr.value
         elif expr.type == AstType.AST_CONST:
             const_val = expr.value
@@ -1242,11 +1261,11 @@ class Translator:
         
         # Store instructions
         elif code == TokenType.STA.value:
-            return f"writeData({self.translate_expression(inst.value)}, a);"
+            return f"writeData({self.translate_address(inst.value)}, a);"
         elif code == TokenType.STX.value:
-            return f"writeData({self.translate_expression(inst.value)}, x);"
+            return f"writeData({self.translate_address(inst.value)}, x);"
         elif code == TokenType.STY.value:
-            return f"writeData({self.translate_expression(inst.value)}, y);"
+            return f"writeData({self.translate_address(inst.value)}, y);"
         
         # Transfer instructions
         elif code == TokenType.TAX.value:
@@ -1452,9 +1471,9 @@ class Translator:
         
         # If not immediate addressing, read from memory
         if operand.type != AstType.AST_IMMEDIATE:
-            return f"M({self.translate_expression(operand)})"
+            return f"M({self.translate_address(operand)})"
         else:
-            return self.translate_expression(operand)
+            return self.translate_address(operand)
     
     def translate_ppu_read(self, operand: AstNode) -> str:
         """Handle special PPU status register reads"""
