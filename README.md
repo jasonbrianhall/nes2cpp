@@ -1,6 +1,6 @@
 # nes2cpp
 
-Turns an NES ROM (mapper 0 NROM, 2 UxROM, 3 CNROM, 7 AxROM) into a
+Turns an NES ROM (mapper 0 NROM, 2 UxROM, 3 CNROM, 7 AxROM, 9 MMC2) into a
 standalone native program, for desktop (SDL2) or MS-DOS (DJGPP + SDL3's DOS port):
 
 ```
@@ -52,7 +52,7 @@ of the embedded ROM), and for testing
 `--headless 300 shot.ppm --press 60-65:START --press 100-200:RIGHT+A`
 (add `--save-state 150:s.sav` or `--load-state s.sav` to test save states).
 
-## Bank-switched games (mappers 2, 3, 7)
+## Bank-switched games (mappers 2, 3, 7, 9)
 
 These skip retrodisasm and go through `converter/banked.py`, which
 disassembles the ROM itself and emits one C++ function per PRG bank
@@ -95,7 +95,9 @@ the converter's 3rd argument (`*_targets.txt`, `data_labels.txt`, ...).
 
 ## Limits
 
-- NROM only (no bank switching yet).
+- MMC2 (mapper 9, Punch-Out!!): running code from one of the last three PRG
+  banks while it's switched into $8000 isn't supported, and a mirroring change
+  applies to the whole frame.
 - Timing is approximate: cycles are counted per loop, not per instruction. NMI
   fires at frame boundaries inside game loops. Raster tricks that need exact
   cycle timing won't be exact; sprite-0 splits and mid-frame scroll writes work.

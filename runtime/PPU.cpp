@@ -57,6 +57,39 @@ void PPU::setChr(const uint8_t* data)
     std::memcpy(chr, data, sizeof(chr));
 }
 
+void PPU::setMmc2(const uint8_t* chrRomData, size_t size)
+{
+    chrRom = size ? chrRomData : nullptr;
+    chrRomSize = size;
+    mmc2 = Mmc2{};
+    mmc2.latch[0] = mmc2.latch[1] = 1;   // $FE after power-on
+    frameStart.mmc2 = mmc2;
+}
+
+void PPU::mmc2Write(int reg, uint8_t bank, int cycle)
+{
+    mmc2.bank[reg & 3] = bank;
+    events.push_back({cycle, (uint16_t)(0xb000 + (reg & 3) * 0x1000), bank});
+}
+
+// The 4 KB of CHR that pattern table `half` (0: $0000, 1: $1000) shows
+const uint8_t* PPU::chrHalf(const Mmc2& m, int half) const
+{
+    if (!chrRom) return chr + half * 0x1000;
+    size_t bank = m.bank[half * 2 + m.latch[half]];
+    return chrRom + (bank * 0x1000) % chrRomSize;
+}
+
+// MMC2 latches: set after the PPU reads the high plane of tile $FD/$FE.
+// Left table: exactly $0FD8/$0FE8; right table: $1FD8-$1FDF / $1FE8-$1FEF.
+void PPU::mmc2Fetched(Mmc2& m, uint16_t address)
+{
+    if (address == 0x0fd8) m.latch[0] = 0;
+    else if (address == 0x0fe8) m.latch[0] = 1;
+    else if ((address & 0xfff8) == 0x1fd8) m.latch[1] = 0;
+    else if ((address & 0xfff8) == 0x1fe8) m.latch[1] = 1;
+}
+
 uint16_t PPU::nametableIndex(uint16_t address) const
 {
     address &= 0x0fff;
@@ -84,7 +117,7 @@ uint8_t& PPU::paletteRef(uint16_t address)
 uint8_t PPU::readVram(uint16_t address)
 {
     address &= 0x3fff;
-    if (address < 0x2000) return chr[address];
+    if (address < 0x2000) return chrRom ? chrByte(address) : chr[address];
     if (address < 0x3f00) return vram[nametableIndex(address)];
     return paletteRef(address);
 }
@@ -111,7 +144,7 @@ int PPU::sprite0HitCycle() const
             base = ((tile & 1) ? 0x1000 : 0) + ((tile & 0xfe) + (r >= 8 ? 1 : 0)) * 16 + (r & 7);
         else
             base = ((ctrl & 0x08) ? 0x1000 : 0) + tile * 16 + r;
-        uint8_t bits = chr[base] | chr[base + 8];
+        uint8_t bits = chrRom ? (uint8_t)(chrByte(base) | chrByte(base + 8)) : (uint8_t)(chr[base] | chr[base + 8]);
         if (bits)
         {
             int col = 0;
@@ -197,7 +230,7 @@ void PPU::oamDma(const uint8_t* page)
 
 void PPU::startVBlank()
 {
-    frameStart = {v, t, fineX, w, ctrl, mask};
+    frameStart = {v, t, fineX, w, ctrl, mask, mmc2};
     events.clear();
     frameCounter++;
     vblank = true;
@@ -222,6 +255,9 @@ void PPU::applyEvent(ScrollState& s, const Event& e)
         break;
     case 0x2007:
         s.v += (s.ctrl & 0x04) ? 32 : 1;
+        break;
+    case 0xb000: case 0xc000: case 0xd000: case 0xe000:   // MMC2 CHR bank
+        s.mmc2.bank[(e.reg - 0xb000) >> 12] = e.value;
         break;
     }
 }
@@ -288,6 +324,12 @@ void PPU::render(uint32_t* fb, uint16_t* fb565)
     RenderCursor cursor;
     beginRender(cursor);
     renderLines(cursor, 240, fb, fb565);
+    if (chrRom)
+    {
+        // banks written after the last line was drawn still count
+        while (cursor.ei < events.size()) applyEvent(cursor.s, events[cursor.ei++]);
+        std::memcpy(mmc2.latch, cursor.s.mmc2.latch, sizeof(mmc2.latch));   // where drawing left them
+    }
 }
 
 void PPU::beginRender(RenderCursor& cur) const
@@ -318,7 +360,7 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
     for (int k = 0; k < 4; k++)
         nametable[k] = &vram[nametableIndex((uint16_t)(0x2000 + k * 0x400))];
 
-    uint8_t bgPix[256 + 16];
+    uint8_t bgPix[256 + 24];
     uint8_t sprPix[256];
     bool sprBehind[256];
     for (; cur.line < endLine && cur.line < 240; cur.line++)
@@ -340,35 +382,6 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
             lut[k] = 0xff000000 | c;
             lut565[k] = (uint16_t)(((c >> 8) & 0xf800) | ((c >> 5) & 0x07e0) | ((c >> 3) & 0x001f));
         }
-
-        // Background, one tile (8 pixels) at a time
-        if (showBg)
-        {
-            uint16_t patternBase = (s.ctrl & 0x10) ? 0x1000 : 0;
-            int coarseY = (s.v >> 5) & 31, fineY = (s.v >> 12) & 7;
-            int coarseX = s.v & 31, nt = (s.v >> 10) & 3;
-            uint8_t* out = bgPix + 8 - s.x;      // bgPix[8] is screen x 0
-            for (int tileIndex = 0; tileIndex < 33; tileIndex++)
-            {
-                const uint8_t* table = nametable[nt];
-                uint8_t tile = table[(coarseY << 5) | coarseX];
-                uint8_t attr = table[0x3c0 | ((coarseY >> 2) << 3) | (coarseX >> 2)];
-                int shift = ((coarseY & 2) << 1) | (coarseX & 2);
-                uint8_t palBase = (uint8_t)(((attr >> shift) & 3) << 2);
-                const uint8_t* pattern = &chr[patternBase + tile * 16 + fineY];
-                uint8_t p0 = pattern[0], p1 = pattern[8];
-                uint32_t left = fourPixels(p0 >> 4, p1 >> 4, palBase);
-                uint32_t right = fourPixels(p0 & 15, p1 & 15, palBase);
-                std::memcpy(out, &left, 4);
-                std::memcpy(out + 4, &right, 4);
-                out += 8;
-                if (++coarseX == 32) { coarseX = 0; nt ^= 1; }
-            }
-            if (!(s.mask & 0x02)) std::memset(bgPix + 8, 0, 8);
-        }
-        else
-            std::memset(bgPix + 8, 0, 256);
-        const uint8_t* bg = bgPix + 8;
 
         // Sprites (lower OAM index wins)
         bool anySprite = false;
@@ -394,7 +407,14 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
                     base = ((tile & 1) ? 0x1000 : 0) + ((tile & 0xfe) + (r >= 8 ? 1 : 0)) * 16 + (r & 7);
                 else
                     base = ((s.ctrl & 0x08) ? 0x1000 : 0) + tile * 16 + r;
-                uint8_t p0 = chr[base], p1 = chr[base + 8];
+                uint8_t p0, p1;
+                if (chrRom)
+                {
+                    const uint8_t* h = chrHalf(s.mmc2, base >> 12);
+                    p0 = h[base & 0x0fff]; p1 = h[(base & 0x0fff) + 8];
+                    mmc2Fetched(s.mmc2, (uint16_t)(base + 8));
+                }
+                else { p0 = chr[base]; p1 = chr[base + 8]; }
                 if (!(p0 | p1)) continue;
                 for (int col = 0; col < 8; col++)
                 {
@@ -409,6 +429,46 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
                 }
             }
         }
+
+        // Background, one tile (8 pixels) at a time. 34 tiles are fetched
+        // (the last one only matters for MMC2's latches).
+        if (showBg)
+        {
+            uint16_t patternBase = (s.ctrl & 0x10) ? 0x1000 : 0;
+            int half = patternBase >> 12;
+            const uint8_t* chrBg = chrHalf(s.mmc2, half);
+            int coarseY = (s.v >> 5) & 31, fineY = (s.v >> 12) & 7;
+            int coarseX = s.v & 31, nt = (s.v >> 10) & 3;
+            uint8_t* out = bgPix + 8 - s.x;      // bgPix[8] is screen x 0
+            for (int tileIndex = 0; tileIndex < 34; tileIndex++)
+            {
+                const uint8_t* table = nametable[nt];
+                uint8_t tile = table[(coarseY << 5) | coarseX];
+                if (tileIndex < 33)
+                {
+                    uint8_t attr = table[0x3c0 | ((coarseY >> 2) << 3) | (coarseX >> 2)];
+                    int shift = ((coarseY & 2) << 1) | (coarseX & 2);
+                    uint8_t palBase = (uint8_t)(((attr >> shift) & 3) << 2);
+                    const uint8_t* pattern = &chrBg[tile * 16 + fineY];
+                    uint8_t p0 = pattern[0], p1 = pattern[8];
+                    uint32_t left = fourPixels(p0 >> 4, p1 >> 4, palBase);
+                    uint32_t right = fourPixels(p0 & 15, p1 & 15, palBase);
+                    std::memcpy(out, &left, 4);
+                    std::memcpy(out + 4, &right, 4);
+                    out += 8;
+                }
+                if (chrRom && (tile == 0xfd || tile == 0xfe))
+                {
+                    mmc2Fetched(s.mmc2, (uint16_t)(patternBase + tile * 16 + fineY + 8));
+                    chrBg = chrHalf(s.mmc2, half);
+                }
+                if (++coarseX == 32) { coarseX = 0; nt ^= 1; }
+            }
+            if (!(s.mask & 0x02)) std::memset(bgPix + 8, 0, 8);
+        }
+        else
+            std::memset(bgPix + 8, 0, 256);
+        const uint8_t* bg = bgPix + 8;
 
         if (fb565)
             composeRow(fb565 + line * 256, lut565, bg, sprPix, sprBehind, anySprite);
@@ -447,6 +507,7 @@ void PPU::saveState(StateWriter& out) const
     out.pod(readBuffer);
     out.pod(frameStart);
     out.pod(frameCounter);
+    out.pod(mmc2);
     uint32_t count = (uint32_t)events.size();   // register writes so far this frame
     out.pod(count);
     if (count) out.bytes(events.data(), count * sizeof(Event));
@@ -466,6 +527,7 @@ void PPU::loadState(StateReader& in)
     in.pod(readBuffer);
     in.pod(frameStart);
     in.pod(frameCounter);
+    in.pod(mmc2);
     uint32_t count = 0;
     in.pod(count);
     if (!in.ok || count > (uint32_t)((in.end - in.p) / sizeof(Event))) { in.ok = false; return; }

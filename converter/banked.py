@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-nes2cpp static converter for bank-switched ROMs (mappers 0, 2, 3, 7).
+nes2cpp static converter for bank-switched ROMs (mappers 0, 2, 3, 7, 9).
 
 Usage: python3 banked.py game.nes OUTPUT_DIR [--trace game.trace] [--ini game.ini]
 
@@ -50,20 +50,33 @@ class Rom:
         self.mapper = (data[6] >> 4) | (data[7] & 0xf0)
         offset = 16 + (512 if data[6] & 0x04 else 0)
         self.prg = data[offset:offset + self.prg_size]
-        if self.mapper not in (0, 2, 3, 7):
-            sys.exit(f"mapper {self.mapper} is not supported (0 NROM, 2 UxROM, 3 CNROM, 7 AxROM)")
-        # Must match Engine's chunkSize
+        if self.mapper not in (0, 2, 3, 7, 9):
+            sys.exit(f"mapper {self.mapper} is not supported (0 NROM, 2 UxROM, 3 CNROM, 7 AxROM, 9 MMC2)")
+        # Must match Engine's chunkSize / chunkFor
         if self.mapper == 2:
             self.chunk_size = 0x4000
+        elif self.mapper == 9:
+            self.chunk_size = 0x2000
         else:
             self.chunk_size = min(self.prg_size, 0x8000)
         self.chunks = max(1, self.prg_size // self.chunk_size)
         self.fixed = self.chunks - 1 if self.mapper == 2 else None
+        if self.mapper == 9:
+            # 8 KB banks switch at $8000; the last three, fixed at $A000-$FFFF,
+            # are one chunk so code can run on from one into the next
+            if self.prg_size < 0x8000:
+                sys.exit("MMC2 ROM with less than 32 KB PRG")
+            self.chunks = self.prg_size // 0x2000 - 2
+            self.fixed = self.chunks - 1
         # PRG can change while code in a chunk runs (so the chunk must hand
         # back to the dispatcher after a mapper write)?
-        self.prg_switchable = self.mapper in (2, 7)
+        self.prg_switchable = self.mapper in (2, 7, 9)
 
     def byte(self, chunk, addr):
+        if self.mapper == 9:
+            if chunk == self.fixed:
+                return self.prg[self.prg_size - 0x6000 + ((addr - 0xa000) % 0x6000)]
+            return self.prg[chunk * 0x2000 + (addr & 0x1fff)]
         return self.prg[chunk * self.chunk_size + (addr % self.chunk_size)]
 
     def addr_ok(self, chunk, addr):
@@ -72,6 +85,8 @@ class Rom:
             return False
         if self.mapper == 2:
             return addr >= 0xc000 if chunk == self.fixed else addr < 0xc000
+        if self.mapper == 9:
+            return addr >= 0xa000 if chunk == self.fixed else addr < 0xa000
         return True
 
     def resolve(self, src_chunk, src_addr, target):
@@ -79,16 +94,17 @@ class Rom:
         bank selected at run time (fixed bank calling into $8000-$BFFF)."""
         if target < 0x8000:
             return None
-        if self.mapper == 2:
-            if target >= 0xc000:
+        if self.mapper in (2, 9):
+            split = 0xc000 if self.mapper == 2 else 0xa000
+            if target >= split:
                 return self.fixed
-            if src_addr < 0xc000:
+            if src_addr < split:
                 return src_chunk
             return None
         return src_chunk
 
     def power_on_chunk(self):
-        return self.fixed if self.mapper == 2 else 0
+        return self.fixed if self.mapper in (2, 9) else 0
 
 
 class Instruction:
@@ -176,7 +192,7 @@ class Disassembler:
                 chunks = [int(m.group(1))]
             else:
                 chunks = [c for c in range(self.rom.chunks) if self.rom.addr_ok(c, addr)]
-                if self.rom.mapper == 2 and addr >= 0xc000:
+                if (self.rom.mapper == 2 and addr >= 0xc000) or (self.rom.mapper == 9 and addr >= 0xa000):
                     chunks = [self.rom.fixed]
             for c in chunks:
                 self.add_entry(c, addr, 'ini')
@@ -446,8 +462,12 @@ class Disassembler:
             return False
         if ins.operand < 0x8000:
             return False
-        if self.rom.mapper == 2 and ins.chunk == self.rom.fixed:
+        if self.rom.mapper in (2, 9) and ins.chunk == self.rom.fixed:
             return False      # the fixed bank doesn't move
+        if self.rom.mapper == 9:
+            # only $A000-$AFFF switches PRG; the rest are CHR / mirroring
+            reach = 0 if ins.mode == 'abs' else 0xff
+            return ins.operand <= 0xafff and ins.operand + reach >= 0xa000
         return True
 
 

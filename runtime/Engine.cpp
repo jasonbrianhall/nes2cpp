@@ -18,9 +18,9 @@ Engine::Engine(const std::vector<uint8_t>& rom)
     size_t prgSize = rom[4] * 0x4000, chrSize = rom[5] * 0x2000;
     mapper = (rom[6] >> 4) | (rom[7] & 0xf0);
     size_t offset = 16 + ((rom[6] & 0x04) ? 512 : 0);
-    if (mapper != 0 && mapper != 2 && mapper != 3 && mapper != 7)
+    if (mapper != 0 && mapper != 2 && mapper != 3 && mapper != 7 && mapper != 9)
         throw std::runtime_error("unsupported mapper " + std::to_string(mapper) +
-                                 " (supported: 0 NROM, 2 UxROM, 3 CNROM, 7 AxROM)");
+                                 " (supported: 0 NROM, 2 UxROM, 3 CNROM, 7 AxROM, 9 MMC2)");
     if (prgSize == 0 || rom.size() < offset + prgSize + chrSize)
         throw std::runtime_error("unsupported or truncated PRG/CHR layout");
 
@@ -34,6 +34,7 @@ Engine::Engine(const std::vector<uint8_t>& rom)
     if (mapper == 7) mirroring = Mirroring::SingleLower;
     const uint8_t* chr = chrSize ? chrRom.data() : nullptr;
     ppu.reset(new PPU(chr, chrSize == 0, mirroring));
+    if (mapper == 9) ppu->setMmc2(chrRom.data(), chrRom.size());
 
     // Identifies the game in save states (CRC-32 of PRG + CHR)
     uint32_t crc = 0xffffffffu;
@@ -60,6 +61,11 @@ void Engine::powerOnMapping()
         chunkSize = 0x8000;
         for (int w = 0; w < 4; w++) mapPrg(w, w * 0x2000);
         break;
+    case 9:   // MMC2: 8 KB switchable at $8000, the last three banks fixed at $A000-$FFFF
+        chunkSize = 0x2000;
+        mapPrg(0, 0);
+        mapPrg(1, prgSize - 0x6000); mapPrg(2, prgSize - 0x4000); mapPrg(3, prgSize - 0x2000);
+        break;
     default:  // NROM, CNROM: fixed
         chunkSize = prgSize < 0x8000 ? (int)prgSize : 0x8000;
         for (int w = 0; w < 4; w++) mapPrg(w, w * 0x2000);
@@ -85,6 +91,9 @@ void Engine::reset()
 
 int Engine::chunkFor(uint16_t address) const
 {
+    // MMC2: the fixed 24 KB at $A000-$FFFF is one chunk (code runs on
+    // across the 8 KB banks), numbered after the switchable banks
+    if (mapper == 9 && address >= 0xa000) return (int)(prgRom.size() / 0x2000) - 3;
     return (int)(prgMap[(address >> 13) & 3] / chunkSize);
 }
 
@@ -100,9 +109,19 @@ int Engine::unknownCode(int chunkIndex, int pc)
 
 void Engine::mapperWrite(uint16_t address, uint8_t value)
 {
-    (void)address;
     switch (mapper)
     {
+    case 9:
+        switch (address & 0xf000)
+        {
+        case 0xa000: mapPrg(0, (value & 0x0f) * 0x2000u); break;
+        case 0xb000: case 0xc000: case 0xd000: case 0xe000:
+            ppu->mmc2Write((address >> 12) - 0xb, value & 0x1f, cycle);
+            break;
+        case 0xf000: ppu->setMirroring((value & 1) ? Mirroring::Horizontal : Mirroring::Vertical); break;
+        default: break;
+        }
+        break;
     case 2:
         mapPrg(0, value * 0x4000u);
         mapPrg(1, value * 0x4000u + 0x2000);
@@ -323,7 +342,7 @@ int Engine::popReturnIndex()
 namespace
 {
 const char STATE_MAGIC[8] = {'N', '2', 'C', 'S', 'T', 'A', 'T', 'E'};
-const uint32_t STATE_VERSION = 1;
+const uint32_t STATE_VERSION = 2;
 }
 
 void Engine::checkpoint(int pc)

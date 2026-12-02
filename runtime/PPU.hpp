@@ -40,6 +40,11 @@ public:
     // Mapper hooks
     void setMirroring(Mirroring m) { mirroring = m; }
     void setChr(const uint8_t* data);   // copy in an 8 KB CHR-ROM bank (CNROM)
+    // MMC2 (mapper 9): CHR is two 4 KB halves; each has an $FD and an $FE
+    // bank, picked by a latch that flips when the PPU fetches tile $FD/$FE.
+    void setMmc2(const uint8_t* chrRomData, size_t chrRomSize);
+    // reg 0 = $B000 (left, FD), 1 = $C000 (left, FE), 2 = $D000 (right, FD), 3 = $E000 (right, FE)
+    void mmc2Write(int reg, uint8_t bank, int cycle);
 
     // Zapper light sensor aimed at picture pixel (x, y), at this CPU cycle
     // of the frame
@@ -51,10 +56,18 @@ public:
 
 private:
     struct Event { int cycle; uint16_t reg; uint8_t value; };
-    struct ScrollState { uint16_t v, t; uint8_t x; bool w; uint8_t ctrl, mask; };
+    // MMC2 CHR banks: bank[half * 2 + latch], latch 0 = $FD, 1 = $FE
+    struct Mmc2 { uint8_t bank[4]; uint8_t latch[2]; };
+    struct ScrollState { uint16_t v, t; uint8_t x; bool w; uint8_t ctrl, mask; Mmc2 mmc2; };
 
     uint8_t chr[0x2000];
     bool chrIsRam;
+    const uint8_t* chrRom = nullptr;     // MMC2: the whole CHR ROM (else nullptr)
+    size_t chrRomSize = 0;
+    Mmc2 mmc2{};                         // MMC2 now (CPU side; latches as of the last frame drawn)
+    const uint8_t* chrHalf(const Mmc2& m, int half) const;
+    uint8_t chrByte(uint16_t address) const { return chrHalf(mmc2, address >> 12)[address & 0x0fff]; }
+    static void mmc2Fetched(Mmc2& m, uint16_t address);
     Mirroring mirroring;
     uint8_t vram[0x1000];
     uint8_t palette[32];
