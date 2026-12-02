@@ -1,0 +1,652 @@
+#!/usr/bin/env python3
+"""
+nes2cpp static converter for bank-switched ROMs (mappers 0, 2, 3, 7).
+
+Usage: python3 banked.py game.nes OUTPUT_DIR [--trace game.trace] [--ini game.ini]
+
+Unlike main.py this does its own disassembly straight from the ROM, because a
+bank-switched game has several pieces of code at the same CPU address.
+
+Code is grouped by PRG "chunk" (a slice the size of the mapper's switchable
+window: 16 KB for UxROM, 32 KB otherwise) and each chunk becomes one C++
+function, Engine::chunk<N>(pc), whose labels are the chunk's addresses. A
+small dispatcher in Game.cpp picks the chunk that is mapped at pc *now*, so a
+jump into the switchable window lands in whichever bank the game selected.
+
+JSR/RTS use the real 6502 stack (return addresses are pushed as bytes), so
+code that pulls return addresses or pushes its own and does RTS still works,
+as long as every place it lands on was found during disassembly.
+
+Where the code is:
+  * the RESET/NMI vectors,
+  * a code record from `make trace` (tools/tracer): every instruction that ran
+    while the game was played, and which bank calls into $8000-$BFFF went to,
+  * [code] lines in the .ini:   3:$8A40   (chunk 3)   or   $C123   (fixed bank)
+  * everything reachable from those by following branches, jumps and calls.
+Any address that is jumped to at run time but wasn't found stops the program
+with a message naming the chunk and address.
+"""
+
+import argparse
+import os
+import re
+import sys
+from collections import defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from opcodes6502 import OPCODES, SIZES, BRANCHES  # noqa: E402
+
+TAB = "    "
+RTI_RESULT = -1
+BRK_RESULT = -2
+
+
+class Rom:
+    def __init__(self, path):
+        data = open(path, 'rb').read()
+        if data[:4] != b'NES\x1a':
+            sys.exit(f"{path}: not an iNES ROM")
+        self.prg_size = data[4] * 0x4000
+        self.mapper = (data[6] >> 4) | (data[7] & 0xf0)
+        offset = 16 + (512 if data[6] & 0x04 else 0)
+        self.prg = data[offset:offset + self.prg_size]
+        if self.mapper not in (0, 2, 3, 7):
+            sys.exit(f"mapper {self.mapper} is not supported (0 NROM, 2 UxROM, 3 CNROM, 7 AxROM)")
+        # Must match Engine's chunkSize
+        if self.mapper == 2:
+            self.chunk_size = 0x4000
+        else:
+            self.chunk_size = min(self.prg_size, 0x8000)
+        self.chunks = max(1, self.prg_size // self.chunk_size)
+        self.fixed = self.chunks - 1 if self.mapper == 2 else None
+        # PRG can change while code in a chunk runs (so the chunk must hand
+        # back to the dispatcher after a mapper write)?
+        self.prg_switchable = self.mapper in (2, 7)
+
+    def byte(self, chunk, addr):
+        return self.prg[chunk * self.chunk_size + (addr % self.chunk_size)]
+
+    def addr_ok(self, chunk, addr):
+        """Can code of this chunk sit at this CPU address?"""
+        if addr < 0x8000 or addr > 0xffff:
+            return False
+        if self.mapper == 2:
+            return addr >= 0xc000 if chunk == self.fixed else addr < 0xc000
+        return True
+
+    def resolve(self, src_chunk, src_addr, target):
+        """Chunk a direct jump/call lands in, or None when it depends on the
+        bank selected at run time (fixed bank calling into $8000-$BFFF)."""
+        if target < 0x8000:
+            return None
+        if self.mapper == 2:
+            if target >= 0xc000:
+                return self.fixed
+            if src_addr < 0xc000:
+                return src_chunk
+            return None
+        return src_chunk
+
+    def power_on_chunk(self):
+        return self.fixed if self.mapper == 2 else 0
+
+
+class Instruction:
+    __slots__ = ('chunk', 'addr', 'opcode', 'name', 'mode', 'cycles', 'size', 'lo', 'hi', 'operand')
+
+    def __init__(self, rom, chunk, addr):
+        self.chunk, self.addr = chunk, addr
+        self.opcode = rom.byte(chunk, addr)
+        self.name, self.mode, self.cycles = OPCODES[self.opcode]
+        self.size = 1 + SIZES[self.mode]
+        self.lo = rom.byte(chunk, (addr + 1) & 0xffff) if self.size > 1 else 0
+        self.hi = rom.byte(chunk, (addr + 2) & 0xffff) if self.size > 2 else 0
+        self.operand = self.lo | (self.hi << 8)
+
+    @property
+    def next(self):
+        return self.addr + self.size
+
+    @property
+    def branch_target(self):
+        return (self.addr + 2 + (self.lo - 256 if self.lo >= 128 else self.lo)) & 0xffff
+
+    def text(self):
+        b = ' '.join(f"{(self.opcode if k == 0 else (self.lo if k == 1 else self.hi)):02X}"
+                     for k in range(self.size))
+        m, lo, w = self.mode, self.lo, self.operand
+        arg = {'imp': '', 'acc': 'a', 'imm': f'#${lo:02X}', 'zp': f'${lo:02X}', 'zpx': f'${lo:02X},x',
+               'zpy': f'${lo:02X},y', 'rel': f'${self.branch_target:04X}', 'abs': f'${w:04X}',
+               'abx': f'${w:04X},x', 'aby': f'${w:04X},y', 'ind': f'(${w:04X})',
+               'izx': f'(${lo:02X},x)', 'izy': f'(${lo:02X}),y'}[m]
+        return f"${self.addr:04X}  {b:<8}  {self.name} {arg}".rstrip()
+
+
+class Disassembler:
+    def __init__(self, rom):
+        self.rom = rom
+        self.code = {}                         # (chunk, addr) -> Instruction
+        self.entries = defaultdict(set)        # chunk -> addresses entered from outside
+        self.targets = defaultdict(set)        # chunk -> local jump/branch targets
+        self.traced = set()                    # (chunk, addr) that ran in the recorder
+        self.traced_entries = defaultdict(set)  # addr -> chunks it was entered in
+        self.unresolved = defaultdict(set)     # target addr -> {(chunk, addr) of callers}
+        self.notes = []
+        self.work = []
+
+    # ---------------------------------------------------------------- inputs
+    def load_trace(self, path):
+        n = 0
+        for line in open(path):
+            f = line.split()
+            if len(f) != 3 or f[0] not in ('C', 'E'):
+                continue
+            chunk, addr = int(f[1]), int(f[2], 16)
+            if chunk >= self.rom.chunks:
+                continue
+            n += 1
+            if f[0] == 'C':
+                self.traced.add((chunk, addr))
+            else:
+                self.traced_entries[addr].add(chunk)
+                self.add_entry(chunk, addr, 'trace')
+        for chunk, addr in self.traced:
+            self.seed(chunk, addr, 'trace')
+        print(f"code record {path}: {len(self.traced)} instructions, "
+              f"{sum(len(v) for v in self.traced_entries.values())} entry points")
+
+    def load_ini(self, path):
+        section = None
+        for raw in open(path):
+            line = raw.split(';')[0].split('#')[0].strip()
+            if not line:
+                continue
+            m = re.match(r'^\[(\w+)\]$', line)
+            if m:
+                section = m.group(1).lower()
+                continue
+            if section != 'code':
+                continue
+            # "3:$8A40", "$C123", or a retrodisasm-style range "$C090 = $C0A6" (start used)
+            m = re.match(r'^(?:(\d+)\s*:\s*)?\$?([0-9A-Fa-f]{4})', line)
+            if not m:
+                continue
+            addr = int(m.group(2), 16)
+            if m.group(1) is not None:
+                chunks = [int(m.group(1))]
+            else:
+                chunks = [c for c in range(self.rom.chunks) if self.rom.addr_ok(c, addr)]
+                if self.rom.mapper == 2 and addr >= 0xc000:
+                    chunks = [self.rom.fixed]
+            for c in chunks:
+                self.add_entry(c, addr, 'ini')
+
+    def add_vectors(self):
+        rom = self.rom
+        chunks = range(rom.chunks) if rom.mapper == 7 else [rom.power_on_chunk()]
+        for c in chunks:
+            for vec in (0xfffa, 0xfffc):
+                addr = rom.byte(c, vec) | (rom.byte(c, vec + 1) << 8)
+                if rom.addr_ok(c, addr):
+                    self.add_entry(c, addr, 'vector')
+
+    # ---------------------------------------------------------------- tracing
+    def add_entry(self, chunk, addr, why):
+        if self.rom.addr_ok(chunk, addr):
+            self.entries[chunk].add(addr)
+            self.seed(chunk, addr, why)
+
+    def seed(self, chunk, addr, why):
+        if (chunk, addr) not in self.code and self.rom.addr_ok(chunk, addr):
+            self.work.append((chunk, addr, why))
+
+    def run(self):
+        while self.work:
+            chunk, addr, why = self.work.pop()
+            while True:
+                if (chunk, addr) in self.code or not self.rom.addr_ok(chunk, addr):
+                    break
+                if self.rom.byte(chunk, addr) not in OPCODES:
+                    if (chunk, addr) in self.traced:
+                        self.notes.append(f"chunk {chunk} ${addr:04X}: undocumented opcode "
+                                          f"${self.rom.byte(chunk, addr):02X} ran in the recorder")
+                    break
+                ins = Instruction(self.rom, chunk, addr)
+                if ins.next > 0x10000 or not self.rom.addr_ok(chunk, ins.next - 1):
+                    break
+                self.code[(chunk, addr)] = ins
+                if not self.follow(ins):
+                    break
+                addr = ins.next
+
+    # ---------------------------------------------------------------- tables
+    def run_to_fixpoint(self):
+        """Disassemble, then look for jump tables in what was found; repeat."""
+        while True:
+            self.run()
+            before = len(self.code)
+            self.find_tables()
+            self.run()
+            if len(self.code) == before:
+                return
+
+    def window(self, ins, count=16):
+        """Up to count instructions that run straight before ins (same block)."""
+        ends = self._ends
+        out = []
+        at = ins
+        for _ in range(count):
+            prev = ends.get((at.chunk, at.addr))
+            if prev is None or prev.name in BRANCHES or prev.name in ('jmp', 'jsr', 'rts', 'rti', 'brk'):
+                break
+            out.append(prev)
+            at = prev
+        return out          # nearest first
+
+    @staticmethod
+    def loader_of(store, before):
+        """The 'lda ...' that set A for this store (nearest, A not changed since)."""
+        for ins in before:
+            if ins is store:
+                continue
+            if ins.name == 'lda':
+                return ins
+            if ins.name in ('pla', 'txa', 'tya', 'adc', 'sbc', 'and', 'ora', 'eor',
+                            'asl', 'lsr', 'rol', 'ror') and ins.mode in ('imp', 'acc', 'imm', 'zp', 'abs',
+                                                                         'abx', 'aby', 'zpx', 'izy', 'izx'):
+                if ins.name not in ('asl', 'lsr', 'rol', 'ror') or ins.mode == 'acc':
+                    return None
+        return None
+
+    def table_entries(self, ins, lo_base, hi_base, adjust=0):
+        """Enumerate code pointers from a lo/hi (split or interleaved) table."""
+        rom, chunk = self.rom, ins.chunk
+        lo_chunk = rom.resolve(chunk, ins.addr, lo_base)
+        hi_chunk = rom.resolve(chunk, ins.addr, hi_base)
+        if lo_chunk is None or hi_chunk is None:
+            return
+        if hi_base == lo_base + 1:
+            step, limit = 2, 128
+        elif 0 < hi_base - lo_base <= 128:
+            step, limit = 1, hi_base - lo_base
+        elif 0 < lo_base - hi_base <= 128:
+            step, limit = 1, lo_base - hi_base
+        else:
+            step, limit = 1, 64
+        for k in range(limit):
+            la, ha = lo_base + k * step, hi_base + k * step
+            if not (rom.addr_ok(lo_chunk, la) and rom.addr_ok(hi_chunk, ha)):
+                break
+            ptr = (rom.byte(lo_chunk, la) | (rom.byte(hi_chunk, ha) << 8)) + adjust
+            dest = rom.resolve(chunk, ins.addr, ptr)
+            if dest is None:
+                for c in self.traced_entries.get(ptr, ()):
+                    self.add_entry(c, ptr, 'table')
+                continue
+            if not rom.addr_ok(dest, ptr) or rom.byte(dest, ptr) not in OPCODES:
+                if step == 2:
+                    break
+                continue
+            self.add_entry(dest, ptr, 'table')
+
+    def find_tables(self):
+        self._ends = {}
+        for (c, a), ins in self.code.items():
+            self._ends[(c, ins.next)] = ins
+        for ins in list(self.code.values()):
+            if ins.name == 'jmp' and ins.mode == 'ind' and ins.operand < 0x8000:
+                before = self.window(ins)
+                stores = {}
+                for b in before:
+                    if b.name == 'sta' and b.mode in ('zp', 'abs') and b.operand in (ins.operand, ins.operand + 1):
+                        stores.setdefault(b.operand, b)
+                if len(stores) == 2:
+                    k = before.index(stores[ins.operand])
+                    lo = self.loader_of(stores[ins.operand], before[k:])
+                    k = before.index(stores[ins.operand + 1])
+                    hi = self.loader_of(stores[ins.operand + 1], before[k:])
+                    if lo and hi and lo.mode == hi.mode and lo.mode in ('abx', 'aby') \
+                            and lo.operand >= 0x8000 and hi.operand >= 0x8000:
+                        self.table_entries(ins, lo.operand, hi.operand)
+            elif ins.name == 'pha':
+                # lda #>target-1 / pha / lda #<target-1 / pha  (... rts or jmp later)
+                before = self.window(ins, 6)
+                lda_lo = before[0] if before and before[0].name == 'lda' else None
+                if not lda_lo or len(before) < 3 or before[1].name != 'pha' or before[2].name != 'lda':
+                    continue
+                lda_hi = before[2]
+                if lda_lo.mode == 'imm' and lda_hi.mode == 'imm':
+                    ptr = ((lda_hi.lo << 8) | lda_lo.lo) + 1
+                    dest = self.rom.resolve(ins.chunk, ins.addr, ptr)
+                    if dest is not None:
+                        self.add_entry(dest, ptr, 'pushed')
+                elif lda_lo.mode == lda_hi.mode and lda_lo.mode in ('abx', 'aby') \
+                        and lda_lo.operand >= 0x8000 and lda_hi.operand >= 0x8000:
+                    self.table_entries(ins, lda_lo.operand, lda_hi.operand, adjust=1)
+
+    def transfer(self, ins, target):
+        """Record a direct jump/call target and queue it for disassembly."""
+        dest = self.rom.resolve(ins.chunk, ins.addr, target)
+        if dest is not None:
+            if dest == ins.chunk:
+                self.targets[dest].add(target)
+            else:
+                self.entries[dest].add(target)
+            self.seed(dest, target, 'jump')
+        elif target >= 0x8000:
+            # Bank chosen at run time: use the banks the recorder saw
+            self.unresolved[target].add((ins.chunk, ins.addr))
+            for c in self.traced_entries.get(target, ()):
+                self.add_entry(c, target, 'trace')
+
+    def follow(self, ins):
+        """Queue successors; return True if execution falls through."""
+        name = ins.name
+        if name in BRANCHES:
+            self.targets[ins.chunk].add(ins.branch_target)
+            self.seed(ins.chunk, ins.branch_target, 'branch')
+            return True
+        if name == 'jmp':
+            if ins.mode == 'abs':
+                self.transfer(ins, ins.operand)
+            return False
+        if name == 'jsr':
+            self.transfer(ins, ins.operand)
+            ret = ins.next
+            if (ins.chunk, ins.addr) in self.traced and (ins.chunk, ret) not in self.traced:
+                # Called, but never returned to: inline data follows (jump
+                # engine). Guess a table of code pointers.
+                self.guess_pointer_table(ins.chunk, ret)
+                return False
+            self.entries[ins.chunk].add(ret)       # RTS comes back through the dispatcher
+            return True
+        if name in ('rts', 'rti', 'brk'):
+            return False
+        if self.ends_after_mapper_write(ins):
+            self.entries[ins.chunk].add(ins.next)
+        return True
+
+    def guess_pointer_table(self, chunk, addr):
+        rom = self.rom
+        for k in range(128):
+            at = addr + 2 * k
+            if (chunk, at) in self.traced or not rom.addr_ok(chunk, at + 1):
+                break
+            ptr = rom.byte(chunk, at) | (rom.byte(chunk, at + 1) << 8)
+            dest = rom.resolve(chunk, addr, ptr)
+            if dest is None or not rom.addr_ok(dest, ptr) or rom.byte(dest, ptr) not in OPCODES:
+                break
+            self.entries[dest].add(ptr)
+            self.seed(dest, ptr, 'table')
+
+    def ends_after_mapper_write(self, ins):
+        """A store that can switch the PRG bank this code runs from."""
+        if not self.rom.prg_switchable or ins.name not in ('sta', 'stx', 'sty', 'inc', 'dec',
+                                                            'asl', 'lsr', 'rol', 'ror'):
+            return False
+        if ins.mode not in ('abs', 'abx', 'aby'):
+            return False
+        if ins.operand < 0x8000:
+            return False
+        if self.rom.mapper == 2 and ins.chunk == self.rom.fixed:
+            return False      # the fixed bank doesn't move
+        return True
+
+
+class Emitter:
+    IO_LO, IO_HI = 0x2000, 0x4017
+
+    def __init__(self, dis):
+        self.dis = dis
+        self.rom = dis.rom
+
+    # ---------------------------------------------------------------- helpers
+    @staticmethod
+    def ea(ins):
+        lo, w = ins.lo, ins.operand
+        return {
+            'zp': f"0x{lo:02x}",
+            'zpx': f"(uint8_t)(0x{lo:02x} + registerX)",
+            'zpy': f"(uint8_t)(0x{lo:02x} + registerY)",
+            'abs': f"0x{w:04x}",
+            'abx': f"(uint16_t)(0x{w:04x} + registerX)",
+            'aby': f"(uint16_t)(0x{w:04x} + registerY)",
+            'izx': f"getMemoryWord((uint8_t)(0x{lo:02x} + registerX))",
+            'izy': f"(uint16_t)(getMemoryWord(0x{lo:02x}) + registerY)",
+        }[ins.mode]
+
+    def read(self, ins):
+        if ins.mode == 'imm':
+            return f"0x{ins.lo:02x}"
+        if ins.mode in ('zp', 'zpx', 'zpy'):
+            return f"M({self.ea(ins)})"       # RAM fast path
+        return f"readData({self.ea(ins)})"
+
+    def touches_io(self, ins):
+        if ins.mode in ('abs', 'abx', 'aby'):
+            base = ins.operand
+            return self.IO_LO <= base <= self.IO_HI or (base < self.IO_LO and base + 255 >= self.IO_LO)
+        return ins.mode in ('izx', 'izy')
+
+    def goto(self, ins, target):
+        """Jump to target: local goto if it's in this function, else via the dispatcher."""
+        dest = self.rom.resolve(ins.chunk, ins.addr, target)
+        if dest == ins.chunk and (dest, target) in self.dis.code:
+            return f"goto L_{target:04X};"
+        return f"return 0x{target:04x};"
+
+    # ---------------------------------------------------------------- chunks
+    def chunk_source(self, chunk):
+        dis, rom = self.dis, self.rom
+        instructions = sorted((ins for (c, _), ins in dis.code.items() if c == chunk), key=lambda i: i.addr)
+        addrs = {ins.addr for ins in instructions}
+        entries = sorted(a for a in (dis.entries[chunk] | dis.targets[chunk]) if a in addrs)
+        labels = set(entries)
+        for ins in instructions:
+            if ins.name in BRANCHES:
+                labels.add(ins.branch_target)
+            elif ins.name in ('jmp', 'jsr') and ins.mode == 'abs':
+                labels.add(ins.operand)
+        # falling through into an instruction that isn't the next one emitted
+        for k, ins in enumerate(instructions):
+            nxt = instructions[k + 1].addr if k + 1 < len(instructions) else None
+            if ins.next != nxt and ins.next in addrs:
+                labels.add(ins.next)
+
+        out = [f"// PRG chunk {chunk}: {len(instructions)} instructions", "",
+               "#include \"Game.hpp\"", "",
+               f"template <> int Engine::chunk<{chunk}>(int pc)", "{",
+               f"{TAB}switch (pc)", f"{TAB}{{"]
+        for a in entries:
+            out.append(f"{TAB}case 0x{a:04x}: goto L_{a:04X};")
+        out += [f"{TAB}default: return unknownCode({chunk}, pc);", f"{TAB}}}", ""]
+
+        pending = 0
+
+        def flush(extra=0):
+            nonlocal pending
+            total = pending + extra
+            pending = 0
+            return [f"{TAB}tick({total});"] if total else []
+
+        for k, ins in enumerate(instructions):
+            if ins.addr in labels:
+                out += flush()
+                out.append(f"L_{ins.addr:04X}:")
+            if self.touches_io(ins) and ins.name not in ('jmp', 'jsr'):
+                out += flush()
+            body, falls = self.instruction(ins, pending)
+            out += [f"{TAB}{line}" for line in body[:-1]]
+            out.append(f"{TAB}{body[-1]:<48} // {ins.text()}")
+            if ins.name in BRANCHES:
+                pending += ins.cycles          # not taken; the taken path ticked already
+            elif ins.name in ('jmp', 'jsr', 'rts', 'rti', 'brk'):
+                pending = 0                    # ticked in the instruction
+            else:
+                pending += ins.cycles
+            if falls and self.dis.ends_after_mapper_write(ins):
+                out += flush()
+                out.append(f"{TAB}return 0x{ins.next:04x};   // bank may have changed")
+                continue
+            if falls:
+                nxt = instructions[k + 1].addr if k + 1 < len(instructions) else None
+                if ins.next != nxt:
+                    out += flush()
+                    out.append(f"{TAB}{self.goto(ins, ins.next)}")
+        out += ["}", ""]
+        return "\n".join(out), len(instructions)
+
+    def instruction(self, ins, pending):
+        """C++ lines for one instruction, and whether it falls through."""
+        n, m = ins.name, ins.mode
+        simple = {
+            'lda': lambda: f"a = {self.read(ins)};",
+            'ldx': lambda: f"x = {self.read(ins)};",
+            'ldy': lambda: f"y = {self.read(ins)};",
+            'sta': lambda: f"writeData({self.ea(ins)}, registerA);",
+            'stx': lambda: f"writeData({self.ea(ins)}, registerX);",
+            'sty': lambda: f"writeData({self.ea(ins)}, registerY);",
+            'adc': lambda: f"a += {self.read(ins)};",
+            'sbc': lambda: f"a -= {self.read(ins)};",
+            'and': lambda: f"a &= {self.read(ins)};",
+            'ora': lambda: f"a |= {self.read(ins)};",
+            'eor': lambda: f"a ^= {self.read(ins)};",
+            'cmp': lambda: f"compare(registerA, {self.read(ins)});",
+            'cpx': lambda: f"compare(registerX, {self.read(ins)});",
+            'cpy': lambda: f"compare(registerY, {self.read(ins)});",
+            'bit': lambda: f"bit({self.read(ins)});",
+            'inc': lambda: f"incMem({self.ea(ins)});",
+            'dec': lambda: f"decMem({self.ea(ins)});",
+            'inx': lambda: "++x;", 'iny': lambda: "++y;", 'dex': lambda: "--x;", 'dey': lambda: "--y;",
+            'asl': lambda: "a <<= 1;" if m == 'acc' else f"aslMem({self.ea(ins)});",
+            'lsr': lambda: "a >>= 1;" if m == 'acc' else f"lsrMem({self.ea(ins)});",
+            'rol': lambda: "a.rol();" if m == 'acc' else f"rolMem({self.ea(ins)});",
+            'ror': lambda: "a.ror();" if m == 'acc' else f"rorMem({self.ea(ins)});",
+            'tax': lambda: "x = registerA;", 'tay': lambda: "y = registerA;",
+            'txa': lambda: "a = registerX;", 'tya': lambda: "a = registerY;",
+            'tsx': lambda: "x = registerS;", 'txs': lambda: "registerS = registerX;",
+            'pha': lambda: "push(registerA);", 'pla': lambda: "a = pull();",
+            'php': lambda: "push(getP());", 'plp': lambda: "setP(pull());",
+            'clc': lambda: "c = false;", 'sec': lambda: "c = true;",
+            'cli': lambda: "i = false;", 'sei': lambda: "i = true;",
+            'clv': lambda: "v = false;", 'cld': lambda: "d = false;", 'sed': lambda: "d = true;",
+            'nop': lambda: ";",
+        }
+        if n in simple:
+            return [simple[n]()], True
+        conds = {'bpl': '!n', 'bmi': 'n', 'bvc': '!v', 'bvs': 'v',
+                 'bcc': '!c', 'bcs': 'c', 'bne': '!z', 'beq': 'z'}
+        if n in conds:
+            t = ins.branch_target
+            return [f"if ({conds[n]}) {{ tick({pending + 3}); {self.goto(ins, t)} }}"], True
+        if n == 'jmp':
+            if m == 'abs':
+                return [f"tick({pending + 3});", self.goto(ins, ins.operand)], False
+            return [f"tick({pending + 5});", f"return readWordBug(0x{ins.operand:04x});"], False
+        if n == 'jsr':
+            return [f"tick({pending + 6});", f"push16(0x{(ins.addr + 2) & 0xffff:04x});",
+                    self.goto(ins, ins.operand)], False
+        if n == 'rts':
+            return [f"tick({pending + 6});", "return (uint16_t)(pull16() + 1);"], False
+        if n == 'rti':
+            return [f"tick({pending + 6});", "setP(pull());", "pull16();",
+                    f"return {RTI_RESULT};"], False
+        if n == 'brk':
+            return [f"tick({pending + 7});", f"return {BRK_RESULT};"], False
+        raise ValueError(n)
+
+    # ---------------------------------------------------------------- files
+    def write(self, outdir):
+        os.makedirs(outdir, exist_ok=True)
+        for old in os.listdir(outdir):
+            if re.match(r'GameChunk\d+\.cpp$', old):
+                os.remove(os.path.join(outdir, old))
+        used = []
+        total = 0
+        for chunk in range(self.rom.chunks):
+            src, count = self.chunk_source(chunk)
+            if count == 0:
+                continue
+            used.append(chunk)
+            total += count
+            with open(os.path.join(outdir, f"GameChunk{chunk}.cpp"), 'w') as f:
+                f.write("// This is an automatically generated file (converter/banked.py).\n" + src)
+
+        game = ["// This is an automatically generated file (converter/banked.py).",
+                f"// Mapper {self.rom.mapper}, {self.rom.prg_size // 1024} KB PRG in "
+                f"{self.rom.chunks} chunk(s) of {self.rom.chunk_size // 1024} KB.",
+                "", "#include <cstdio>", "#include <cstdlib>", "", "#include \"Game.hpp\"", ""]
+        game += [f"template <> int Engine::chunk<{c}>(int pc);" for c in used]
+        game += ["", "int Engine::runChunk(int chunkIndex, int pc)", "{", f"{TAB}switch (chunkIndex)", f"{TAB}{{"]
+        game += [f"{TAB}case {c}: return chunk<{c}>(pc);" for c in used]
+        game += [f"{TAB}default: return unknownCode(chunkIndex, pc);", f"{TAB}}}", "}", "",
+                 "void Engine::code(int mode)", "{",
+                 f"{TAB}interruptUsesStack = true;",
+                 f"{TAB}int pc = readWord(mode == 0 ? 0xfffc : 0xfffa);",
+                 f"{TAB}for (;;)", f"{TAB}{{",
+                 f"{TAB}{TAB}if (pc == {RTI_RESULT}) return;",
+                 f"{TAB}{TAB}if (pc == {BRK_RESULT}) {{ std::fprintf(stderr, \"fatal: BRK\\n\"); std::exit(1); }}",
+                 f"{TAB}{TAB}if (pc < 0x8000)",
+                 f"{TAB}{TAB}{{",
+                 f"{TAB}{TAB}{TAB}std::fprintf(stderr, \"fatal: jump to $%04X (code in RAM can't be translated)\\n\", pc);",
+                 f"{TAB}{TAB}{TAB}std::exit(1);",
+                 f"{TAB}{TAB}}}",
+                 f"{TAB}{TAB}pc = runChunk(chunkFor((uint16_t)pc), pc);",
+                 f"{TAB}}}", "}", ""]
+        with open(os.path.join(outdir, "Game.cpp"), 'w') as f:
+            f.write("\n".join(game))
+        with open(os.path.join(outdir, "GameData.cpp"), 'w') as f:
+            f.write("// Banked ROMs read their data straight from the mapped PRG banks.\n"
+                    "#include \"Game.hpp\"\n\nvoid Engine::loadConstantData() {}\n")
+        with open(os.path.join(outdir, "GameDataPointers.hpp"), 'w') as f:
+            f.write("#ifndef GAMEDATAPOINTERS_HPP\n#define GAMEDATAPOINTERS_HPP\n"
+                    "struct GameDataPointers {};\n#endif\n")
+        with open(os.path.join(outdir, "GameConstants.hpp"), 'w') as f:
+            f.write("#ifndef GAMECONSTANTS_HPP\n#define GAMECONSTANTS_HPP\n#endif\n")
+        return used, total
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('rom')
+    ap.add_argument('outdir')
+    ap.add_argument('--trace', action='append', default=[], help='code record from make trace (repeatable)')
+    ap.add_argument('--ini', help='annotations ([code] entries)')
+    args = ap.parse_args()
+
+    rom = Rom(args.rom)
+    print(f"mapper {rom.mapper}: {rom.prg_size // 1024} KB PRG, {rom.chunks} chunk(s) of "
+          f"{rom.chunk_size // 1024} KB")
+    dis = Disassembler(rom)
+    for t in args.trace:
+        if os.path.exists(t):
+            dis.load_trace(t)
+    if args.ini and os.path.exists(args.ini):
+        dis.load_ini(args.ini)
+    dis.add_vectors()
+    dis.run_to_fixpoint()
+
+    used, total = Emitter(dis).write(args.outdir)
+    for c in range(rom.chunks):
+        n = sum(1 for (cc, _) in dis.code if cc == c)
+        t = sum(1 for (cc, _) in dis.traced if cc == c)
+        print(f"  chunk {c}: {n:6d} instructions ({t} seen in the code record)")
+    print(f"wrote {total} instructions in {len(used)} chunk function(s) to {args.outdir}")
+
+    unresolved = {t: callers for t, callers in dis.unresolved.items() if not dis.traced_entries.get(t)}
+    if unresolved:
+        print(f"\n{len(unresolved)} call/jump target(s) in the switchable window whose bank depends on "
+              f"run time and that the code record never reached. If the game stops at one, "
+              f"run make trace and play that part, or add  bank:$addr  under [code] in the .ini (list in convert.log):")
+        for t in sorted(unresolved):
+            callers = ', '.join(f"${a:04X}" for _, a in sorted(unresolved[t])[:4])
+            print(f"  ${t:04X}  (from {callers})")
+    for note in dis.notes:
+        print("WARNING:", note)
+    if not dis.traced:
+        print("\nNo code record: only code reachable from the vectors was found. "
+              "Run  make trace ROM=...  and play the game for a much better result.")
+
+
+if __name__ == '__main__':
+    main()

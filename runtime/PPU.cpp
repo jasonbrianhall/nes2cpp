@@ -26,6 +26,11 @@ PPU::PPU(const uint8_t* chrData, bool chrIsRam, Mirroring mirroring)
     std::memset(oam, 0xff, sizeof(oam));
 }
 
+void PPU::setChr(const uint8_t* data)
+{
+    std::memcpy(chr, data, sizeof(chr));
+}
+
 uint16_t PPU::nametableIndex(uint16_t address) const
 {
     address &= 0x0fff;
@@ -35,6 +40,8 @@ uint16_t PPU::nametableIndex(uint16_t address) const
     {
     case Mirroring::Vertical:   mapped = table & 1; break;
     case Mirroring::Horizontal: mapped = table >> 1; break;
+    case Mirroring::SingleLower: mapped = 0; break;
+    case Mirroring::SingleUpper: mapped = 1; break;
     default:                    mapped = table; break;
     }
     return (uint16_t)(mapped * 0x400 + (address & 0x3ff));

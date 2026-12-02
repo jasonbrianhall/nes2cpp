@@ -267,7 +267,7 @@ CFLAGS    = -std=gnu99 $(OPT) -w -I$(SDL)/include
 RUNTIME   = APU Engine MemoryAccess PPU main
 OBJS = $(addprefix $(OUT)/obj/,$(addsuffix .o,$(RUNTIME))) \
        $(OUT)/obj/DOSVideo.o $(OUT)/obj/sdl2_compat.o \
-       $(OUT)/obj/Game.o $(OUT)/obj/GameData.o $(OUT)/obj/rom_data.o
+       $(patsubst $(GEN)/%.cpp,$(OUT)/obj/%.o,$(wildcard $(GEN)/*.cpp)) $(OUT)/obj/rom_data.o
 
 .PHONY: all sdl3 FORCE
 
@@ -294,7 +294,7 @@ $(SDL3_LIB): $(SDL_OBJS)
 
 sdl3: $(SDL3_LIB)
 
-$(OUT)/obj/%.o: ../runtime/%.cpp
+$(OUT)/obj/%.o: ../runtime/%.cpp $(wildcard ../runtime/*.hpp)
 	@mkdir -p $(dir $@)
 	$(CXX_DOS) $(CXXFLAGS) -c $< -o $@
 
@@ -306,11 +306,8 @@ $(OUT)/obj/sdl2_compat.o: sdl2_compat.c compat/SDL2/SDL.h
 	@mkdir -p $(dir $@)
 	$(CC_DOS) $(CFLAGS) -c $< -o $@
 
-$(OUT)/obj/Game.o: $(GEN)/Game.cpp
-	@mkdir -p $(dir $@)
-	$(CXX_DOS) $(CXXFLAGS) -c $< -o $@
-
-$(OUT)/obj/GameData.o: $(GEN)/GameData.cpp
+# Generated game code: Game.cpp, GameData.cpp, and GameChunk<N>.cpp for banked ROMs
+$(OUT)/obj/%.o: $(GEN)/%.cpp $(wildcard ../runtime/*.hpp)
 	@mkdir -p $(dir $@)
 	$(CXX_DOS) $(CXXFLAGS) -c $< -o $@
 

@@ -8,6 +8,13 @@
 #   make example / make example-dos   the bundled homebrew demo
 #   make ROM=game.nes ASM=fixed.asm   translate your own disassembly instead
 #   game.ini next to game.nes is passed to retrodisasm as -annotations
+#
+# Bank-switched ROMs (mapper 2 UxROM, 3 CNROM, 7 AxROM) go through
+# converter/banked.py instead of retrodisasm. It finds the code statically,
+# helped by a code record you make by playing the game once:
+#   make trace ROM=game.nes           play; the record is saved to game.trace
+#   make ROM=game.nes                 converts using game.ini + game.trace
+#   CONVERTER=banked                  use banked.py for an NROM game too
 
 ROM         ?=
 ASM         ?=
@@ -42,11 +49,15 @@ BIN      := $(OUT)/$(BIN_NAME)
 DOS_EXE  := $(OUT)/dos/$(DOS_NAME).EXE
 DISASM   := $(if $(ASM),$(ASM),$(OUT)/$(GAME).asm)
 ANNOTATIONS ?= $(wildcard $(basename $(ROM)).ini)
+TRACE    ?= $(basename $(ROM)).trace
+MAPPER   := $(if $(ROM),$(shell $(PYTHON) tools/rominfo.py $(ROM) 2>/dev/null))
+CONVERTER ?= $(if $(filter 0,$(MAPPER)),asm,banked)
+RECORDER := $(OUT)/recorder
 
 RUNTIME_SRC := $(filter-out runtime/main.cpp,$(wildcard runtime/*.cpp)) runtime/main.cpp
 RUNTIME_HDR := $(wildcard runtime/*.hpp)
 
-.PHONY: all dos dos-run run clean distclean example example-dos check-rom tools
+.PHONY: all dos dos-run run clean distclean example example-dos check-rom tools trace
 
 all: check-rom $(BIN)
 
@@ -71,10 +82,18 @@ $(TOOLS)/retrodisasm:
 tools: $(DISASSEMBLER)
 
 # ---------------------------------------------------------------- translate + embed
+ifeq ($(CONVERTER),banked)
+$(GEN)/Game.cpp: $(ROM) $(ANNOTATIONS) $(wildcard $(TRACE)) $(wildcard converter/*.py)
+	@mkdir -p $(GEN)
+	$(PYTHON) converter/banked.py $(ROM) $(GEN) $(if $(wildcard $(TRACE)),--trace $(TRACE)) \
+	    $(if $(ANNOTATIONS),--ini $(ANNOTATIONS)) > $(OUT)/convert.log
+	@grep -vE "^  [$$]" $(OUT)/convert.log
+else
 $(GEN)/Game.cpp: $(DISASM) $(wildcard converter/*.py)
 	@mkdir -p $(GEN)
 	$(PYTHON) converter/main.py $(DISASM) $(GEN) -ca65 > $(OUT)/convert.log
 	@grep -E "need attention|line [0-9]+:" $(OUT)/convert.log || true
+endif
 
 $(ROMDATA): $(ROM) tools/bin2cpp.py
 	@mkdir -p $(OUT)
@@ -84,11 +103,23 @@ $(ROMDATA): $(ROM) tools/bin2cpp.py
 $(BIN): $(GEN)/Game.cpp $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR)
 	@test -n "$(SDL_LIBS)" || (echo "SDL2 not found (sdl2-config). Install libsdl2-dev / brew install sdl2." && exit 1)
 	$(CXX) $(CXXFLAGS) $(SDL_CFLAGS) -Iruntime -I$(GEN) $(RUNTIME_SRC) \
-	    $(GEN)/Game.cpp $(GEN)/GameData.cpp $(ROMDATA) $(SDL_LIBS) -o $@
+	    $(GEN)/*.cpp $(ROMDATA) $(SDL_LIBS) -o $@
 	@echo "built $@ (ROM embedded; run it directly)"
 
 run: all
 	$(BIN)
+
+# ---------------------------------------------------------------- code recorder
+# Interprets the ROM on the normal runtime and records which code runs (build
+# tool only; converted games don't contain it). Play, then quit with Esc: the
+# record is merged into $(TRACE). ARGS="--headless N x.ppm --press ..." works too.
+$(RECORDER): $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) tools/tracer/Recorder.cpp tools/tracer/opcodes.inc
+	@test -n "$(SDL_LIBS)" || (echo "SDL2 not found (sdl2-config). Install libsdl2-dev / brew install sdl2." && exit 1)
+	$(CXX) $(CXXFLAGS) $(SDL_CFLAGS) -Iruntime -Itools/tracer/stub -Itools/tracer $(RUNTIME_SRC) \
+	    tools/tracer/Recorder.cpp $(ROMDATA) $(SDL_LIBS) -o $@
+
+trace: check-rom $(RECORDER)
+	NES2CPP_TRACE=$(abspath $(TRACE)) $(RECORDER) $(ARGS)
 
 # ---------------------------------------------------------------- MS-DOS (DJGPP + SDL3)
 dos: check-rom $(GEN)/Game.cpp $(ROMDATA)

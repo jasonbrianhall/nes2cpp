@@ -1,7 +1,7 @@
 # nes2cpp
 
-Turns an NROM (mapper 0) NES ROM into a standalone native program, for
-desktop (SDL2) or MS-DOS (DJGPP + SDL3's DOS port):
+Turns an NES ROM (mapper 0 NROM, 2 UxROM, 3 CNROM, 7 AxROM) into a
+standalone native program, for desktop (SDL2) or MS-DOS (DJGPP + SDL3's DOS port):
 
 ```
 game.nes ──retrodisasm──► game.asm ──converter──► Game.cpp ──+ runtime + embedded ROM──► game / GAME.EXE
@@ -41,6 +41,24 @@ Game controllers and DOS gameport joysticks work too.
 Program options: `--scale N`, `--mute`, `--rom other.nes` (use a file instead
 of the embedded ROM), and for testing
 `--headless 300 shot.ppm --press 60-65:START --press 100-200:RIGHT+A`.
+
+## Bank-switched games (mappers 2, 3, 7)
+
+These skip retrodisasm and go through `converter/banked.py`, which
+disassembles the ROM itself and emits one C++ function per PRG bank
+(`gen/GameChunk<N>.cpp`). Everything is still static C++. To find the code,
+play the game once in the recorder (a build tool; it is not part of the
+converted game):
+
+```sh
+make trace ROM=ducktales.nes     # play, Esc to quit; saved/merged into ducktales.trace
+make ROM=ducktales.nes           # convert using the record
+```
+
+Play every level you can; record more sessions any time, they add up. If the
+converted game stops with `no translated code for $8792 in PRG chunk 6`, record
+that part of the game again, or add `6:$8792` under `[code]` in the `.ini`.
+`CONVERTER=banked` uses this path for NROM games too.
 
 ## When the converter flags something
 

@@ -1,0 +1,3 @@
+#ifndef GAMECONSTANTS_HPP
+#define GAMECONSTANTS_HPP
+#endif

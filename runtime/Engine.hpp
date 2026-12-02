@@ -56,9 +56,60 @@ public:
     void code(int mode);          // generated: Game.cpp
     void loadConstantData();      // generated: GameData.cpp
 
+    // ---- Used by code generated for banked ROMs (converter/banked.py) ----
+    // A "chunk" is one PRG slice the size of the mapper's switchable window
+    // (16 KB for UxROM, 32 KB for NROM/CNROM/AxROM). Generated code has one
+    // function per chunk; chunkFor() says which chunk an address runs from now.
+    int chunkFor(uint16_t address) const;
+    int runChunk(int chunk, int pc);              // generated: Game.cpp
+    template <int N> int chunk(int pc);           // generated: GameChunk<N>.cpp
+    int unknownCode(int chunk, int pc);           // reports and exits
+    bool interruptUsesStack = false;              // NMI pushes PC/P like a real 6502
+
+    void push(uint8_t value) { ram[0x100 | registerS] = value; registerS--; }
+    uint8_t pull() { registerS++; return ram[0x100 | registerS]; }
+    void push16(uint16_t value) { push(value >> 8); push(value & 0xff); }
+    uint16_t pull16() { uint8_t lo = pull(); return lo | (pull() << 8); }
+    uint16_t readWord(uint16_t address) { return readData(address) | (readData((uint16_t)(address + 1)) << 8); }
+    uint16_t readWordBug(uint16_t address)        // JMP ($xxFF) page-wrap bug
+    {
+        return readData(address) | (readData((address & 0xff00) | ((address + 1) & 0xff)) << 8);
+    }
+    void setP(uint8_t p) { c = p & 0x01; z = p & 0x02; i = p & 0x04; d = p & 0x08; v = p & 0x40; n = p & 0x80; }
+    uint8_t getP() const
+    {
+        return (c ? 0x01 : 0) | (z ? 0x02 : 0) | (i ? 0x04 : 0) | (d ? 0x08 : 0) |
+               0x30 | (v ? 0x40 : 0) | (n ? 0x80 : 0);
+    }
+    // Read-modify-write on memory (writes go through writeData, so I/O and
+    // mapper registers see them)
+    void incMem(uint16_t address) { uint8_t t = readData(address) + 1; setZN(t); writeData(address, t); }
+    void decMem(uint16_t address) { uint8_t t = readData(address) - 1; setZN(t); writeData(address, t); }
+    void aslMem(uint16_t address) { uint8_t t = readData(address); c = t & 0x80; t <<= 1; setZN(t); writeData(address, t); }
+    void lsrMem(uint16_t address) { uint8_t t = readData(address); c = t & 0x01; t >>= 1; setZN(t); writeData(address, t); }
+    void rolMem(uint16_t address)
+    {
+        uint8_t t = readData(address); bool o = c; c = t & 0x80;
+        t = (t << 1) | (o ? 1 : 0); setZN(t); writeData(address, t);
+    }
+    void rorMem(uint16_t address)
+    {
+        uint8_t t = readData(address); bool o = c; c = t & 0x01;
+        t = (t >> 1) | (o ? 0x80 : 0); setZN(t); writeData(address, t);
+    }
+
+    int mapperNumber() const { return mapper; }
+
 private:
     uint8_t ram[0x800] = {0};
-    uint8_t prg[0x8000] = {0};
+    uint8_t wram[0x2000] = {0};                   // $6000-$7FFF cartridge RAM
+    std::vector<uint8_t> prgRom, chrRom;
+    uint32_t prgMap[4] = {0, 0, 0, 0};            // PRG offset of $8000/$A000/$C000/$E000
+    int mapper = 0;
+    int chunkSize = 0x8000;
+    void mapPrg(int window8k, uint32_t offset) { prgMap[window8k] = offset % prgRom.size(); }
+    void mapperWrite(uint16_t address, uint8_t value);
+    uint8_t prgByte(uint16_t address) const { return prgRom[prgMap[(address >> 13) & 3] + (address & 0x1fff)]; }
     std::unique_ptr<PPU> ppu;
     APU apu;
     uint32_t frame[256 * 240] = {0};

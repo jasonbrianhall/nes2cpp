@@ -14,7 +14,7 @@ namespace Timing
     inline int lineStart(int line) { return FIRST_VISIBLE + (int)(line * CYCLES_PER_LINE); }
 }
 
-enum class Mirroring { Horizontal, Vertical, FourScreen };
+enum class Mirroring { Horizontal, Vertical, FourScreen, SingleLower, SingleUpper };
 
 // Whole-frame PPU: register writes are logged with a cycle timestamp and
 // replayed scanline by scanline at render time, so mid-frame scroll splits
@@ -31,6 +31,10 @@ public:
     void startVBlank();          // call at cycle 0 of each frame
     void render(uint32_t* frameBuffer); // render the frame that just finished
     bool nmiEnabled() const { return (ctrl & 0x80) != 0; }
+
+    // Mapper hooks
+    void setMirroring(Mirroring m) { mirroring = m; }
+    void setChr(const uint8_t* data);   // copy in an 8 KB CHR-ROM bank (CNROM)
 
 private:
     struct Event { int cycle; uint16_t reg; uint8_t value; };

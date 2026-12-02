@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <string>
 
 Engine::Engine(const std::vector<uint8_t>& rom)
     : a(*this, &registerA), x(*this, &registerX), y(*this, &registerY), s(*this, &registerS)
@@ -12,22 +13,77 @@ Engine::Engine(const std::vector<uint8_t>& rom)
         throw std::runtime_error("not an iNES ROM");
 
     size_t prgSize = rom[4] * 0x4000, chrSize = rom[5] * 0x2000;
-    int mapper = (rom[6] >> 4) | (rom[7] & 0xf0);
+    mapper = (rom[6] >> 4) | (rom[7] & 0xf0);
     size_t offset = 16 + ((rom[6] & 0x04) ? 512 : 0);
-    if (mapper != 0)
-        std::fprintf(stderr, "warning: mapper %d; only NROM (mapper 0) is supported\n", mapper);
-    if (prgSize == 0 || prgSize > 0x8000 || rom.size() < offset + prgSize + chrSize)
+    if (mapper != 0 && mapper != 2 && mapper != 3 && mapper != 7)
+        throw std::runtime_error("unsupported mapper " + std::to_string(mapper) +
+                                 " (supported: 0 NROM, 2 UxROM, 3 CNROM, 7 AxROM)");
+    if (prgSize == 0 || rom.size() < offset + prgSize + chrSize)
         throw std::runtime_error("unsupported or truncated PRG/CHR layout");
 
-    // PRG-ROM at $8000 (16 KB images are mirrored at $C000)
-    std::memcpy(prg, &rom[offset], prgSize);
-    if (prgSize == 0x4000)
-        std::memcpy(prg + 0x4000, &rom[offset], 0x4000);
+    prgRom.assign(rom.begin() + offset, rom.begin() + offset + prgSize);
+    chrRom.assign(rom.begin() + offset + prgSize, rom.begin() + offset + prgSize + chrSize);
+
+    // Power-on PRG layout. NROM-128 images are mirrored at $C000.
+    switch (mapper)
+    {
+    case 2:   // UxROM: 16 KB switchable at $8000, last bank fixed at $C000
+        chunkSize = 0x4000;
+        mapPrg(0, 0); mapPrg(1, 0x2000);
+        mapPrg(2, prgSize - 0x4000); mapPrg(3, prgSize - 0x2000);
+        break;
+    case 7:   // AxROM: 32 KB switchable, bank 0 at power-on
+        chunkSize = 0x8000;
+        for (int w = 0; w < 4; w++) mapPrg(w, w * 0x2000);
+        break;
+    default:  // NROM, CNROM: fixed
+        chunkSize = prgSize < 0x8000 ? (int)prgSize : 0x8000;
+        for (int w = 0; w < 4; w++) mapPrg(w, w * 0x2000);
+        break;
+    }
 
     Mirroring mirroring = (rom[6] & 0x08) ? Mirroring::FourScreen
                         : (rom[6] & 0x01) ? Mirroring::Vertical : Mirroring::Horizontal;
-    const uint8_t* chr = chrSize ? &rom[offset + prgSize] : nullptr;
+    if (mapper == 7) mirroring = Mirroring::SingleLower;
+    const uint8_t* chr = chrSize ? chrRom.data() : nullptr;
     ppu.reset(new PPU(chr, chrSize == 0, mirroring));
+}
+
+int Engine::chunkFor(uint16_t address) const
+{
+    return (int)(prgMap[(address >> 13) & 3] / chunkSize);
+}
+
+int Engine::unknownCode(int chunkIndex, int pc)
+{
+    std::fprintf(stderr,
+        "fatal: no translated code for $%04X in PRG chunk %d (bank switched to it at run time).\n"
+        "Record it with 'make trace ROM=...' (play the part of the game that crashed),\n"
+        "or add it to the game's .ini under [code] as  %d:$%04X\n",
+        pc & 0xffff, chunkIndex, chunkIndex, pc & 0xffff);
+    std::exit(1);
+}
+
+void Engine::mapperWrite(uint16_t address, uint8_t value)
+{
+    (void)address;
+    switch (mapper)
+    {
+    case 2:
+        mapPrg(0, value * 0x4000u);
+        mapPrg(1, value * 0x4000u + 0x2000);
+        break;
+    case 3:
+        if (!chrRom.empty())
+            ppu->setChr(&chrRom[(value * 0x2000u) % chrRom.size()]);
+        break;
+    case 7:
+        for (int w = 0; w < 4; w++) mapPrg(w, (value & 0x0f) * 0x8000u + w * 0x2000);
+        ppu->setMirroring((value & 0x10) ? Mirroring::SingleUpper : Mirroring::SingleLower);
+        break;
+    default:
+        break;
+    }
 }
 
 void Engine::run()
@@ -60,6 +116,13 @@ void Engine::endFrame()
     {
         // An interrupt pushes P; the handler saves A/X/Y itself.
         bool sc = c, sz = z, sn = n, sv = v, sd = d, si = i;
+        if (interruptUsesStack)
+        {
+            // Return address is not meaningful here (the interrupted C++ code
+            // resumes by itself), but games that look at the stack see the
+            // usual three bytes; RTI pulls them again.
+            push(0); push(0); push(getP() & ~0x10);
+        }
         inNmi = true;
         code(1);
         inNmi = false;
@@ -88,7 +151,8 @@ void Engine::bit(uint8_t value)
 MemoryAccess Engine::getMemory(uint16_t address)
 {
     if (address < 0x2000) return MemoryAccess(*this, &ram[address & 0x7ff]);
-    if (address >= 0x8000) return MemoryAccess(*this, &prg[address - 0x8000]);
+    if (address >= 0x8000) return MemoryAccess(*this, &prgRom[prgMap[(address >> 13) & 3] + (address & 0x1fff)]);
+    if (address >= 0x6000) return MemoryAccess(*this, &wram[address & 0x1fff]);
     return MemoryAccess(*this, readData(address));
 }
 
@@ -110,7 +174,8 @@ uint8_t Engine::readData(uint16_t address)
         shiftRegister[pad] = (shiftRegister[pad] << 1) | 1;
         return 0x40 | bitValue;
     }
-    if (address >= 0x8000) return prg[address - 0x8000];
+    if (address >= 0x8000) return prgByte(address);
+    if (address >= 0x6000) return wram[address & 0x1fff];
     return 0;
 }
 
@@ -131,8 +196,8 @@ void Engine::writeData(uint16_t address, uint8_t value)
         if (strobe) { shiftRegister[0] = buttons[0]; shiftRegister[1] = buttons[1]; }
     }
     else if (address < 0x4018) apu.write(address, value);
-    else if (address >= 0x8000)
-        ; // writes to ROM are mapper registers on bigger carts; ignored for NROM
+    else if (address >= 0x8000) mapperWrite(address, value);
+    else if (address >= 0x6000) wram[address & 0x1fff] = value;
 }
 
 void Engine::writeData(uint16_t address, const uint8_t* data, std::size_t length)
@@ -142,7 +207,7 @@ void Engine::writeData(uint16_t address, const uint8_t* data, std::size_t length
     for (std::size_t k = 0; k < length && address + k <= 0xffff; k++)
     {
         uint16_t at = (uint16_t)(address + k);
-        if (at >= 0x8000) prg[at - 0x8000] = data[k];
+        if (at >= 0x8000) prgRom[prgMap[(at >> 13) & 3] + (at & 0x1fff)] = data[k];
     }
 }
 
