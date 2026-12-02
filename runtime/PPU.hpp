@@ -1,0 +1,65 @@
+#ifndef NES2CPP_PPU_HPP
+#define NES2CPP_PPU_HPP
+
+#include <cstdint>
+#include <vector>
+
+// Frame timing in CPU cycles. Cycle 0 of a frame is the start of VBlank.
+namespace Timing
+{
+    constexpr int CYCLES_PER_FRAME = 29781;
+    constexpr double CYCLES_PER_LINE = 113.667;
+    constexpr int PRERENDER = 2273;               // end of VBlank (20 lines)
+    constexpr int FIRST_VISIBLE = 2387;           // pre-render line done
+    inline int lineStart(int line) { return FIRST_VISIBLE + (int)(line * CYCLES_PER_LINE); }
+}
+
+enum class Mirroring { Horizontal, Vertical, FourScreen };
+
+// Whole-frame PPU: register writes are logged with a cycle timestamp and
+// replayed scanline by scanline at render time, so mid-frame scroll splits
+// (status bars, sprite-0 tricks) come out right.
+class PPU
+{
+public:
+    PPU(const uint8_t* chrData, bool chrIsRam, Mirroring mirroring);
+
+    uint8_t readRegister(uint16_t address, int cycle);
+    void writeRegister(uint16_t address, uint8_t value, int cycle);
+    void oamDma(const uint8_t* page);
+
+    void startVBlank();          // call at cycle 0 of each frame
+    void render(uint32_t* frameBuffer); // render the frame that just finished
+    bool nmiEnabled() const { return (ctrl & 0x80) != 0; }
+
+private:
+    struct Event { int cycle; uint16_t reg; uint8_t value; };
+    struct ScrollState { uint16_t v, t; uint8_t x; bool w; uint8_t ctrl, mask; };
+
+    uint8_t chr[0x2000];
+    bool chrIsRam;
+    Mirroring mirroring;
+    uint8_t vram[0x1000];
+    uint8_t palette[32];
+    uint8_t oam[256];
+    uint8_t oamAddr = 0;
+
+    uint8_t ctrl = 0, mask = 0;
+    bool vblank = false;
+    uint16_t v = 0, t = 0;
+    uint8_t fineX = 0;
+    bool w = false;
+    uint8_t readBuffer = 0;
+
+    ScrollState frameStart{};
+    std::vector<Event> events;
+
+    uint8_t readVram(uint16_t address);
+    void writeVram(uint16_t address, uint8_t value);
+    uint16_t nametableIndex(uint16_t address) const;
+    uint8_t& paletteRef(uint16_t address);
+    int sprite0HitCycle() const;
+    static void applyEvent(ScrollState& s, const Event& e);
+};
+
+#endif

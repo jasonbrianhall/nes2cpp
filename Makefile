@@ -1,0 +1,114 @@
+# nes2cpp: NROM .nes -> disassembly -> C++ -> native program with the ROM embedded
+#
+#   make ROM=game.nes                 Linux/macOS/Windows (SDL2)   -> build/game/game
+#   make dos ROM=game.nes             MS-DOS (DJGPP + SDL3 DOS)    -> build/game/dos/GAME.EXE
+#   make dos-run ROM=game.nes         ...and start it in DOSBox
+#   make ROM=game.nes NAME=mygame     choose the program name (DOS: first 8 chars, upper case)
+#   make run ROM=game.nes
+#   make example / make example-dos   the bundled homebrew demo
+#   make ROM=game.nes ASM=fixed.asm   translate your own disassembly instead
+#   game.ini next to game.nes is passed to retrodisasm as -annotations
+
+ROM         ?=
+ASM         ?=
+BUILD       ?= build
+PYTHON      ?= python3
+
+# Disassembler: retrodisasm (formerly nesgodisasm). Uses one already on PATH
+# or in ~/go/bin; otherwise `make` builds a pinned version into .tools/
+# (needs Go; any Go >= 1.21 fetches the 1.25 toolchain it requires).
+RETRODISASM_VERSION ?= 255d6c22eafade3d70c28da0c125750db775d160
+TOOLS       := $(CURDIR)/.tools
+GOBIN_DIR   := $(shell go env GOPATH 2>/dev/null)/bin
+DISASSEMBLER ?= $(firstword $(shell command -v retrodisasm nesgodisasm 2>/dev/null) \
+                  $(wildcard $(GOBIN_DIR)/retrodisasm $(GOBIN_DIR)/nesgodisasm) \
+                  $(TOOLS)/retrodisasm)
+
+CXX         ?= g++
+CXXFLAGS    ?= -O1 -std=c++17 -Wall -Wno-unused-label -Wno-unused-variable
+SDL_CFLAGS  := $(shell sdl2-config --cflags 2>/dev/null)
+SDL_LIBS    := $(shell sdl2-config --libs 2>/dev/null)
+
+GAME     := $(basename $(notdir $(ROM)))
+NAME     ?= $(GAME)
+# File-safe version of NAME (the window title keeps NAME as given)
+BIN_NAME := $(shell echo '$(NAME)' | tr ' ' '_' | tr -cd 'A-Za-z0-9_.-')
+# DOS 8.3 name: letters/digits/_/- only, upper case, max 8 characters
+DOS_NAME ?= $(shell echo '$(NAME)' | tr -cd 'A-Za-z0-9_-' | tr a-z A-Z | cut -c1-8)
+OUT      := $(BUILD)/$(GAME)
+GEN      := $(OUT)/gen
+ROMDATA  := $(OUT)/rom_data_$(BIN_NAME).cpp
+BIN      := $(OUT)/$(BIN_NAME)
+DOS_EXE  := $(OUT)/dos/$(DOS_NAME).EXE
+DISASM   := $(if $(ASM),$(ASM),$(OUT)/$(GAME).asm)
+ANNOTATIONS ?= $(wildcard $(basename $(ROM)).ini)
+
+RUNTIME_SRC := $(filter-out runtime/main.cpp,$(wildcard runtime/*.cpp)) runtime/main.cpp
+RUNTIME_HDR := $(wildcard runtime/*.hpp)
+
+.PHONY: all dos dos-run run clean distclean example example-dos check-rom tools
+
+all: check-rom $(BIN)
+
+check-rom:
+	@test -n "$(ROM)" || (echo "usage: make ROM=path/to/game.nes [NAME=name]   (or: make dos ROM=...)" && exit 1)
+
+# ---------------------------------------------------------------- disassemble
+$(OUT)/$(GAME).asm: $(ROM) $(ANNOTATIONS) | $(DISASSEMBLER)
+	@mkdir -p $(OUT)
+	$(DISASSEMBLER) $(if $(ANNOTATIONS),-annotations $(ANNOTATIONS)) -o $@ $(ROM)
+
+$(TOOLS)/retrodisasm:
+	@command -v go >/dev/null 2>&1 || { \
+	    echo "retrodisasm isn't installed and Go isn't available to build it."; \
+	    echo "Install Go (https://go.dev/dl, or your package manager) and re-run make,"; \
+	    echo "or download retrodisasm from https://github.com/retroenv/retrodisasm/releases"; \
+	    echo "and run: make ROM=... DISASSEMBLER=/path/to/retrodisasm"; exit 1; }
+	@mkdir -p $(TOOLS)
+	@echo "building retrodisasm into .tools/ (one time)"
+	GOBIN=$(TOOLS) GOTOOLCHAIN=auto go install github.com/retroenv/retrodisasm@$(RETRODISASM_VERSION)
+
+tools: $(DISASSEMBLER)
+
+# ---------------------------------------------------------------- translate + embed
+$(GEN)/Game.cpp: $(DISASM) $(wildcard converter/*.py)
+	@mkdir -p $(GEN)
+	$(PYTHON) converter/main.py $(DISASM) $(GEN) -ca65 > $(OUT)/convert.log
+	@grep -E "need attention|line [0-9]+:" $(OUT)/convert.log || true
+
+$(ROMDATA): $(ROM) tools/bin2cpp.py
+	@mkdir -p $(OUT)
+	$(PYTHON) tools/bin2cpp.py $(ROM) "$(NAME)" $@
+
+# ---------------------------------------------------------------- desktop (SDL2)
+$(BIN): $(GEN)/Game.cpp $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR)
+	@test -n "$(SDL_LIBS)" || (echo "SDL2 not found (sdl2-config). Install libsdl2-dev / brew install sdl2." && exit 1)
+	$(CXX) $(CXXFLAGS) $(SDL_CFLAGS) -Iruntime -I$(GEN) $(RUNTIME_SRC) \
+	    $(GEN)/Game.cpp $(GEN)/GameData.cpp $(ROMDATA) $(SDL_LIBS) -o $@
+	@echo "built $@ (ROM embedded; run it directly)"
+
+run: all
+	$(BIN)
+
+# ---------------------------------------------------------------- MS-DOS (DJGPP + SDL3)
+dos: check-rom $(GEN)/Game.cpp $(ROMDATA)
+	$(MAKE) -C msdos GEN=$(abspath $(GEN)) ROMDATA=$(abspath $(ROMDATA)) \
+	    OUT=$(abspath $(OUT)/dos) EXE=$(DOS_NAME).EXE
+
+# Try it in DOSBox (Sound Blaster 16, VESA)
+dos-run: dos
+	printf '[cpu]\ncore=dynamic\ncycles=max\n[dosbox]\nmachine=svga_s3\nmemsize=64\n[sblaster]\nsbtype=sb16\n[autoexec]\nmount c "$(abspath $(OUT)/dos)"\nc:\nSET BLASTER=A220 I7 D1 H5 T6\n$(DOS_NAME).EXE\n' > $(OUT)/dos/dosbox.conf
+	dosbox -conf $(OUT)/dos/dosbox.conf
+
+# ---------------------------------------------------------------- misc
+example:
+	$(MAKE) ROM=examples/hello/hello.nes run
+
+example-dos:
+	$(MAKE) dos ROM=examples/hello/hello.nes
+
+clean:
+	rm -rf $(BUILD)
+
+distclean: clean
+	rm -rf $(TOOLS)

@@ -1,0 +1,186 @@
+#include "APU.hpp"
+
+static const double CPU_HZ = 1789773.0;
+static const uint8_t lengthTable[32] = {
+    10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
+    12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30};
+static const uint8_t dutyTable[4][8] = {
+    {0, 1, 0, 0, 0, 0, 0, 0}, {0, 1, 1, 0, 0, 0, 0, 0},
+    {0, 1, 1, 1, 1, 0, 0, 0}, {1, 0, 0, 1, 1, 1, 1, 1}};
+static const uint16_t noisePeriods[16] = {
+    4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068};
+static const uint8_t triangleSeq[32] = {
+    15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+
+void APU::Envelope::clock()
+{
+    if (start) { start = false; decay = 15; divider = period; return; }
+    if (divider) { divider--; return; }
+    divider = period;
+    if (decay) decay--;
+    else if (loop) decay = 15;
+}
+
+uint16_t APU::Pulse::sweepTarget() const
+{
+    uint16_t change = timer >> sweepShift;
+    if (!sweepNegate) return timer + change;
+    return timer - change - (negateOnesComplement ? 1 : 0);
+}
+
+void APU::Pulse::clockSweep()
+{
+    if (sweepDivider == 0 && sweepEnabled && sweepShift && timer >= 8 && sweepTarget() <= 0x7ff)
+        timer = sweepTarget();
+    if (sweepDivider == 0 || sweepReload) { sweepDivider = sweepPeriod; sweepReload = false; }
+    else sweepDivider--;
+}
+
+double APU::Pulse::sample(double rate)
+{
+    if (!enabled || length == 0 || timer < 8 || sweepTarget() > 0x7ff) return 0;
+    phase += CPU_HZ / (16.0 * (timer + 1)) / rate;
+    phase -= (int)phase;
+    return dutyTable[duty][(int)(phase * 8) & 7] * env.volume();
+}
+
+double APU::Triangle::sample(double rate)
+{
+    if (enabled && length && linear && timer >= 2)
+    {
+        phase += CPU_HZ / (32.0 * (timer + 1)) / rate;
+        phase -= (int)phase;
+    }
+    if (!enabled || length == 0) return 0;  // avoid a constant DC offset when idle
+    return triangleSeq[(int)(phase * 32) & 31];
+}
+
+double APU::Noise::sample(double rate)
+{
+    clockAcc += CPU_HZ / noisePeriods[periodIndex] / rate;
+    while (clockAcc >= 1)
+    {
+        clockAcc -= 1;
+        uint16_t bit = (shift & 1) ^ ((shift >> (mode ? 6 : 1)) & 1);
+        shift = (shift >> 1) | (bit << 14);
+    }
+    if (!enabled || length == 0 || (shift & 1)) return 0;
+    return env.volume();
+}
+
+APU::APU(int sampleRate) : sampleRate(sampleRate)
+{
+    pulse[1].negateOnesComplement = false;
+    pulse[0].negateOnesComplement = true;
+}
+
+void APU::write(uint16_t address, uint8_t value)
+{
+    if (address <= 0x4007)
+    {
+        Pulse& p = pulse[(address - 0x4000) / 4];
+        switch (address & 3)
+        {
+        case 0:
+            p.duty = value >> 6;
+            p.env.loop = (value & 0x20) != 0;
+            p.env.constant = (value & 0x10) != 0;
+            p.env.period = value & 0x0f;
+            break;
+        case 1:
+            p.sweepEnabled = (value & 0x80) != 0;
+            p.sweepPeriod = (value >> 4) & 7;
+            p.sweepNegate = (value & 0x08) != 0;
+            p.sweepShift = value & 7;
+            p.sweepReload = true;
+            break;
+        case 2: p.timer = (p.timer & 0x700) | value; break;
+        case 3:
+            p.timer = (p.timer & 0xff) | ((value & 7) << 8);
+            if (p.enabled) p.length = lengthTable[value >> 3];
+            p.env.start = true;
+            p.phase = 0;
+            break;
+        }
+    }
+    else switch (address)
+    {
+    case 0x4008:
+        triangle.control = (value & 0x80) != 0;
+        triangle.linearLoad = value & 0x7f;
+        break;
+    case 0x400a: triangle.timer = (triangle.timer & 0x700) | value; break;
+    case 0x400b:
+        triangle.timer = (triangle.timer & 0xff) | ((value & 7) << 8);
+        if (triangle.enabled) triangle.length = lengthTable[value >> 3];
+        triangle.reload = true;
+        break;
+    case 0x400c:
+        noise.env.loop = (value & 0x20) != 0;
+        noise.env.constant = (value & 0x10) != 0;
+        noise.env.period = value & 0x0f;
+        break;
+    case 0x400e:
+        noise.mode = (value & 0x80) != 0;
+        noise.periodIndex = value & 0x0f;
+        break;
+    case 0x400f:
+        if (noise.enabled) noise.length = lengthTable[value >> 3];
+        noise.env.start = true;
+        break;
+    case 0x4015:
+        pulse[0].enabled = value & 1;  if (!pulse[0].enabled) pulse[0].length = 0;
+        pulse[1].enabled = value & 2;  if (!pulse[1].enabled) pulse[1].length = 0;
+        triangle.enabled = value & 4;  if (!triangle.enabled) triangle.length = 0;
+        noise.enabled = value & 8;     if (!noise.enabled) noise.length = 0;
+        break;
+    }
+}
+
+uint8_t APU::readStatus()
+{
+    return (pulse[0].length ? 1 : 0) | (pulse[1].length ? 2 : 0) |
+           (triangle.length ? 4 : 0) | (noise.length ? 8 : 0);
+}
+
+void APU::quarterFrame()
+{
+    pulse[0].env.clock();
+    pulse[1].env.clock();
+    noise.env.clock();
+    if (triangle.reload) triangle.linear = triangle.linearLoad;
+    else if (triangle.linear) triangle.linear--;
+    if (!triangle.control) triangle.reload = false;
+}
+
+void APU::halfFrame()
+{
+    for (Pulse& p : pulse)
+    {
+        if (p.length && !p.env.loop) p.length--;
+        p.clockSweep();
+    }
+    if (triangle.length && !triangle.control) triangle.length--;
+    if (noise.length && !noise.env.loop) noise.length--;
+}
+
+void APU::endFrame(std::vector<int16_t>& out)
+{
+    int total = sampleRate / 60;
+    for (int step = 0; step < 4; step++)
+    {
+        quarterFrame();
+        if (step & 1) halfFrame();
+        int n = total / 4 + (step == 3 ? total % 4 : 0);
+        for (int i = 0; i < n; i++)
+        {
+            double p = pulse[0].sample(sampleRate) + pulse[1].sample(sampleRate);
+            double t = triangle.sample(sampleRate), no = noise.sample(sampleRate);
+            double pulseOut = p > 0 ? 95.88 / (8128.0 / p + 100.0) : 0;
+            double tndIn = t / 8227.0 + no / 12241.0;
+            double tndOut = tndIn > 0 ? 159.79 / (1.0 / tndIn + 100.0) : 0;
+            out.push_back((int16_t)((pulseOut + tndOut) * 30000.0));
+        }
+    }
+}

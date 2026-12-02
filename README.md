@@ -1,0 +1,89 @@
+# nes2cpp
+
+Turns an NROM (mapper 0) NES ROM into a standalone native program, for
+desktop (SDL2) or MS-DOS (DJGPP + SDL3's DOS port):
+
+```
+game.nes ──retrodisasm──► game.asm ──converter──► Game.cpp ──+ runtime + embedded ROM──► game / GAME.EXE
+```
+
+The game logic is static C++ (one `goto`-based function, SuperMarioBros-C
+style). The runtime supplies RAM, a scanline PPU, an APU, input and the
+screen. The ROM's graphics and data tables are embedded in the program, so
+it runs with no files next to it.
+
+## Requirements
+
+- Python 3, make
+- Go ≥ 1.21: the first build compiles a pinned [retrodisasm](https://github.com/retroenv/retrodisasm) (formerly nesgodisasm) into `.tools/`. If you already have `retrodisasm` on `PATH` or in `~/go/bin`, that one is used. Override with `DISASSEMBLER=/path/to/retrodisasm`.
+- Desktop: a C++17 compiler and SDL2 (`libsdl2-dev`, `brew install sdl2`, MSYS2 `mingw-w64-x86_64-SDL2`)
+- DOS: a DJGPP cross compiler (`i586-pc-msdosdjgpp-g++` on PATH; prebuilt at https://github.com/andrewwutw/build-djgpp/releases) **or** Docker (uses `djfdyuruiry/djgpp`). Everything else for DOS (SDL3, CWSDPMI) is in `msdos/`.
+
+## Usage
+
+```sh
+make ROM=popeye.nes                  # -> build/popeye/popeye
+make ROM=popeye.nes NAME=Popeye      # -> build/popeye/Popeye (also the window title)
+make run ROM=popeye.nes
+make dos ROM=popeye.nes              # -> build/popeye/dos/POPEYE.EXE
+make dos-run ROM=popeye.nes          # ...and start it in DOSBox
+make example / make example-dos      # the bundled homebrew demo
+```
+
+DOS names are cut to 8.3: `NAME=popeye_arcade` gives `POPEYE_A.EXE`. The EXE
+has CWSDPMI built in, so it runs on plain DOS (486+, VESA or VGA, optional
+Sound Blaster via `BLASTER`). Pick a video mode with `SET WARPNES_VIDEO=320x240x16`
+(see `msdos/DOSVideo.cpp`).
+
+Controls: arrows, X = A, Z = B, Enter = Start, Right Shift = Select, Esc quits.
+Game controllers and DOS gameport joysticks work too.
+
+Program options: `--scale N`, `--mute`, `--rom other.nes` (use a file instead
+of the embedded ROM), and for testing
+`--headless 300 shot.ppm --press 60-65:START --press 100-200:RIGHT+A`.
+
+## When the converter flags something
+
+`build/<game>/convert.log` lists anything it could not translate. Search
+`Game.cpp` for `UNTRANSLATED` or `WARNING`. Usually it's
+**code that retrodisasm emitted as `.byte`**, most often right after a
+`jsr` to a routine it marked "jump engine". Put a `game.ini` next to the ROM
+(the Makefile passes it as `-annotations`) and mark the range as code:
+
+```ini
+[code]
+$C090 = $C0A6
+```
+
+The same file can name labels and variables, so `Game.cpp` stays readable. See
+`examples/hello/hello.ini` and retrodisasm's `docs/annotations.md`.
+
+Indirect jumps (`jmp (ptr)`) and `jsr` + `.word` jump tables are resolved
+automatically. You can override them with an optional config dir passed as
+the converter's 3rd argument (`*_targets.txt`, `data_labels.txt`, ...).
+
+## Limits
+
+- NROM only (no bank switching yet).
+- Timing is approximate: cycles are counted per loop, not per instruction. NMI
+  fires at frame boundaries inside game loops. Raster tricks that need exact
+  cycle timing won't be exact; sprite-0 splits and mid-frame scroll writes work.
+- Code that pushes return addresses or reads the stack to find its caller
+  (some jump engines) can't run as-is. Use the `jsr` + `.word` table form or
+  annotate it.
+- BVC/BVS use the `v` flag (ADC/SBC/BIT/PLP set it). Decimal mode is ignored, as on the NES.
+
+## Layout
+
+```
+converter/   Python: lexer, parser, translator (ca65 / retrodisasm input)
+runtime/     Engine (memory map, CPU flags, frame timing), PPU, APU, SDL host
+tools/       bin2cpp.py: embeds the ROM
+msdos/       DOS build: SDL3 DOS port (trimmed to what's compiled), SDL2 compat
+             layer, DOSVideo, CWSDPMI. From WarpNES's msdos/ (via SDLPoP-DOS).
+examples/    hello: tiny original demo (source, ROM, annotations)
+```
+
+Third-party code in `msdos/` keeps its own licences: SDL3 (zlib,
+`msdos/SDL3/LICENSE.txt`), CWSDPMI (`msdos/cwsdpmi/`). `DOSVideo.*`,
+`compat/` and `sdl2_compat.c` come from WarpNES, adapted from SDLPoP-DOS.
