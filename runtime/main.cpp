@@ -4,6 +4,9 @@
 // MS-DOS (DJGPP): SDL3's DOS port through WarpNES's SDL2 compat header; the
 // frame goes straight to the VESA/VGA screen via DOSVideo.cpp.
 //
+// Menus as in WarpNES (SDLGui): Esc opens them and pauses the game. Key and
+// joystick bindings and the display mode are kept in <program>.cfg.
+//
 //   GAME [--scale N] [--mute]
 //   GAME --headless FRAMES out.ppm [--press F1-F2:BUTTONS ...]
 //   GAME --rom other.nes ...      (use a ROM file instead of the embedded one)
@@ -24,6 +27,9 @@
 #include <vector>
 
 #include "Engine.hpp"
+#include "SDLGui.hpp"
+#include "SDLInput.hpp"
+#include "SimpleINI.hpp"
 
 // rom_data.cpp (generated from the ROM at build time)
 extern const unsigned char kEmbeddedRom[];
@@ -138,6 +144,294 @@ static void pushAudio(std::vector<int16_t>& samples, bool enabled)
     samples.clear();
 }
 
+// ---------------------------------------------------------------- front end
+namespace
+{
+// <program>.cfg next to the program (GAME.EXE -> GAME.CFG)
+std::string configPath(const char* argv0)
+{
+    std::string p = argv0 && *argv0 ? argv0 : "game";
+    size_t slash = p.find_last_of("/\\"), dot = p.find_last_of('.');
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) p = p.substr(0, dot);
+#ifdef __DJGPP__
+    return p + ".CFG";
+#else
+    return p + ".cfg";
+#endif
+}
+
+class FrontEnd : public GuiHost
+{
+public:
+    Engine& engine;
+    Gui gui;
+    InputConfig inputConfig;
+    SimpleINI settings;
+    std::string cfgPath;
+    SDL_Window* window = nullptr;
+    bool quitRequested = false, resetRequested = false, isPaused = false;
+#ifdef __DJGPP__
+    uint16_t guiBuffer[256 * 240];
+#else
+    SDL_Renderer* renderer = nullptr;
+    SDL_Texture* texture = nullptr;      // the game picture (ARGB8888)
+    SDL_Texture* texture565 = nullptr;   // the picture with the menus over it
+    uint16_t guiBuffer[256 * 240];
+    int windowScale = 3;
+    bool fullscreen = false;
+#endif
+
+    FrontEnd(Engine& e, const std::string& cfg) : engine(e), gui(*this), cfgPath(cfg)
+    {
+        settings.loadFromFile(cfgPath);
+        inputConfig.load(settings);
+    }
+
+    // ---- GuiHost
+    std::string gameTitle() override { return kGameTitle; }
+    void resetGame() override { resetRequested = true; isPaused = false; }
+    bool paused() override { return isPaused; }
+    void setPaused(bool on) override { isPaused = on; }
+    void quit() override { quitRequested = true; }
+    InputConfig& input() override { return inputConfig; }
+    void inputChanged() override
+    {
+        inputConfig.save(settings);
+        save();
+        inputConfig.openJoysticks();
+    }
+    void save() { settings.saveToFile(cfgPath); }
+
+#ifdef __DJGPP__
+    int videoModeCount() override { return dos_mode_count(); }
+    std::string videoModeName(int index) override
+    {
+        char buf[64];
+        dos_mode_name(index, buf, sizeof(buf));
+        return buf;
+    }
+    int currentVideoMode() override { return dos_current_mode(window); }
+    bool setVideoMode(int index) override
+    {
+        if (!dos_set_mode(window, index)) return false;
+        char id[32];
+        dos_mode_id(index, id, sizeof(id));
+        settings.setString("video", "dos_mode", id);
+        save();
+        return true;
+    }
+    std::string videoError() override { const char* e = SDL_GetError(); return e ? e : ""; }
+#else
+    int videoModeCount() override { return 5; }
+    std::string videoModeName(int index) override
+    {
+        return index < 4 ? "Window " + std::to_string(index + 1) + "x" : "Full screen";
+    }
+    int currentVideoMode() override { return fullscreen ? 4 : windowScale - 1; }
+    bool setVideoMode(int index) override
+    {
+        if (index == 4)
+        {
+            if (SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP) != 0) return false;
+            fullscreen = true;
+        }
+        else
+        {
+            if (fullscreen) SDL_SetWindowFullscreen(window, 0);
+            fullscreen = false;
+            windowScale = index + 1;
+            SDL_SetWindowSize(window, 256 * windowScale, 240 * windowScale);
+            SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        }
+        settings.setInt("video", "window_scale", windowScale);
+        settings.setInt("video", "fullscreen", fullscreen ? 1 : 0);
+        save();
+        return true;
+    }
+    std::string videoError() override { const char* e = SDL_GetError(); return e ? e : ""; }
+#endif
+
+    // ---- events
+    void hotkey(int sc, bool ctrl, bool alt)
+    {
+        if (alt && sc == SDL_SCANCODE_X) { quitRequested = true; return; }
+        if (sc == SDL_SCANCODE_ESCAPE) { gui.open(); return; }
+        if (ctrl && sc == SDL_SCANCODE_R) { resetGame(); return; }
+        if (ctrl && sc == SDL_SCANCODE_P) { isPaused = !isPaused; return; }
+#ifndef __DJGPP__
+        if (sc == SDL_SCANCODE_F11) { setVideoMode(fullscreen ? windowScale - 1 : 4); return; }
+#endif
+    }
+
+    void mouseToPicture(float x, float y, int* px, int* py)
+    {
+#ifdef __DJGPP__
+        dos_screen_to_picture(x, y, px, py);
+#else
+        // SDL_RenderSetLogicalSize already turned window positions into
+        // picture positions
+        *px = (int)x;
+        *py = (int)y;
+#endif
+    }
+
+    void handleEvent(const SDL_Event& event, uint32_t now)
+    {
+        GuiEvent ge;
+        switch (event.type)
+        {
+        case SDL_QUIT:
+            quitRequested = true;
+            break;
+        case SDL_KEYDOWN:
+        {
+#if SDL_MAJOR_VERSION >= 3
+            int sc = event.key.scancode;
+            int mod = event.key.mod;
+#else
+            int sc = event.key.keysym.scancode;
+            int mod = event.key.keysym.mod;
+#endif
+            ge.type = GuiEvent::KeyDown;
+            ge.scancode = sc;
+            ge.ctrl = (mod & KMOD_CTRL) != 0;
+            ge.shift = (mod & KMOD_SHIFT) != 0;
+            bool alt = (mod & KMOD_ALT) != 0;
+            if (alt && sc == SDL_SCANCODE_X) { quitRequested = true; break; }
+            if (gui.active()) gui.handle(ge, now);
+            else if (!event.key.repeat) hotkey(sc, ge.ctrl, alt);
+            break;
+        }
+#if SDL_MAJOR_VERSION >= 3
+        case SDL_EVENT_MOUSE_MOTION:
+            ge.type = GuiEvent::MouseMove;
+            mouseToPicture(event.motion.x, event.motion.y, &ge.x, &ge.y);
+            gui.handle(ge, now);
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            ge.type = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? GuiEvent::MouseDown : GuiEvent::MouseUp;
+            ge.button = event.button.button;
+            mouseToPicture(event.button.x, event.button.y, &ge.x, &ge.y);
+            gui.handle(ge, now);
+            break;
+        case SDL_EVENT_MOUSE_WHEEL:
+        {
+            float mx, my;
+            SDL_GetMouseState(&mx, &my);
+            ge.type = GuiEvent::MouseWheel;
+            ge.wheel = event.wheel.y > 0 ? 1 : (event.wheel.y < 0 ? -1 : 0);
+            mouseToPicture(mx, my, &ge.x, &ge.y);
+            gui.handle(ge, now);
+            break;
+        }
+        case SDL_EVENT_JOYSTICK_ADDED:
+        case SDL_EVENT_JOYSTICK_REMOVED:
+            inputConfig.openJoysticks();
+            break;
+#else
+        case SDL_MOUSEMOTION:
+            ge.type = GuiEvent::MouseMove;
+            mouseToPicture((float)event.motion.x, (float)event.motion.y, &ge.x, &ge.y);
+            gui.handle(ge, now);
+            break;
+        case SDL_MOUSEBUTTONDOWN:
+        case SDL_MOUSEBUTTONUP:
+            ge.type = event.type == SDL_MOUSEBUTTONDOWN ? GuiEvent::MouseDown : GuiEvent::MouseUp;
+            ge.button = event.button.button;
+            mouseToPicture((float)event.button.x, (float)event.button.y, &ge.x, &ge.y);
+            gui.handle(ge, now);
+            break;
+        case SDL_MOUSEWHEEL:
+            ge.type = GuiEvent::MouseWheel;
+            ge.wheel = event.wheel.y > 0 ? 1 : (event.wheel.y < 0 ? -1 : 0);
+            ge.x = -1;   // keep the last position
+            gui.handle(ge, now);
+            break;
+        case SDL_JOYDEVICEADDED:
+        case SDL_JOYDEVICEREMOVED:
+            inputConfig.openJoysticks();
+            break;
+#endif
+        case SDL_JOYBUTTONDOWN:
+            // "Press button" in the Input dialog
+            if (gui.active())
+            {
+                ge.type = GuiEvent::JoyButton;
+                ge.joystick = inputConfig.joystickIndexFromID(event.jbutton.which);
+                ge.button = event.jbutton.button;
+                if (ge.joystick >= 0) gui.handle(ge, now);
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
+    void pumpEvents()
+    {
+        uint32_t now = SDL_GetTicks();
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) handleEvent(e, now);
+    }
+
+    // Leave the game code if a menu choice asked for it
+    void checkRequests()
+    {
+        if (quitRequested) throw Engine::Quit{};
+        if (resetRequested) { resetRequested = false; throw Engine::Reset{}; }
+    }
+
+    // ---- drawing
+    void present()
+    {
+        uint32_t now = SDL_GetTicks();
+        gui.setPausedLabel(isPaused && !gui.active());
+        bool overlay = gui.visible(now);
+#ifdef __DJGPP__
+        const uint16_t* fb = engine.frameBuffer565();
+        if (overlay)
+        {
+            int y0 = 0, y1 = 240;
+            dos_visible_lines(240, &y0, &y1);
+            std::memcpy(guiBuffer, fb, sizeof(guiBuffer));
+            gui.draw(guiBuffer, 256, 240, y0, y1, now);
+            fb = guiBuffer;
+        }
+        dos_present(window, fb, 256, 240);
+#else
+        const uint32_t* fb = engine.frameBuffer();
+        if (overlay)
+        {
+            for (int p = 0; p < 256 * 240; p++)
+            {
+                uint32_t c = fb[p];
+                guiBuffer[p] = (uint16_t)(((c >> 8) & 0xf800) | ((c >> 5) & 0x07e0) | ((c >> 3) & 0x001f));
+            }
+            gui.draw(guiBuffer, 256, 240, 0, 240, now);
+            SDL_UpdateTexture(texture565, nullptr, guiBuffer, 256 * sizeof(uint16_t));
+        }
+        else
+            SDL_UpdateTexture(texture, nullptr, fb, 256 * sizeof(uint32_t));
+        SDL_RenderClear(renderer);
+        SDL_RenderCopy(renderer, overlay ? texture565 : texture, nullptr, nullptr);
+        SDL_RenderPresent(renderer);
+#endif
+    }
+
+    // Player p's buttons in the engine's bit order (A B Select Start Up Down Left Right)
+    uint8_t buttons(int p)
+    {
+        bool on[NES_BUTTONS];
+        inputConfig.read(p, SDL_GetKeyboardState(nullptr), on);
+        uint8_t b = 0;
+        for (int k = 0; k < NES_BUTTONS; k++)
+            if (on[k]) b |= (uint8_t)(0x80 >> k);
+        return b;
+    }
+};
+} // namespace
+
 int main(int argc, char** argv)
 {
 #ifdef __DJGPP__
@@ -146,6 +440,7 @@ int main(int argc, char** argv)
 #endif
 
     int scale = 3;
+    bool scaleGiven = false;
     bool mute = false;
     unsigned long long headlessFrames = 0;
     const char* headlessOut = nullptr;
@@ -154,7 +449,7 @@ int main(int argc, char** argv)
     for (int k = 1; k < argc; k++)
     {
         std::string arg = argv[k];
-        if (arg == "--scale" && k + 1 < argc) scale = std::atoi(argv[++k]);
+        if (arg == "--scale" && k + 1 < argc) { scale = std::atoi(argv[++k]); scaleGiven = true; }
         else if (arg == "--mute") mute = true;
         else if (arg == "--rom" && k + 1 < argc) romPath = argv[++k];
         else if (arg == "--headless" && k + 2 < argc) { headlessFrames = std::strtoull(argv[++k], nullptr, 10); headlessOut = argv[++k]; }
@@ -181,24 +476,31 @@ int main(int argc, char** argv)
     if (headlessOut)
         return runHeadless(engine, headlessFrames, headlessOut, presses);
 
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) < 0)
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK) < 0)
     {
         std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
 
+    FrontEnd fe(engine, configPath(argv[0]));
+
 #ifdef __DJGPP__
     (void)scale;
-    SDL_Window* window = dos_create_window(kGameTitle, nullptr);
-    if (!window) { std::printf("no video mode: %s\n", SDL_GetError()); return 1; }
+    std::string mode = fe.settings.getString("video", "dos_mode", "");
+    fe.window = dos_create_window(kGameTitle, mode.empty() ? nullptr : mode.c_str());
+    if (!fe.window) { std::printf("no video mode: %s\n", SDL_GetError()); return 1; }
     engine.useRgb565(true);   // the PPU draws the DOS screen format directly
 #else
-    SDL_Window* window = SDL_CreateWindow(kGameTitle, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                          256 * scale, 240 * scale, SDL_WINDOW_RESIZABLE);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    SDL_RenderSetLogicalSize(renderer, 256, 240);
-    SDL_Texture* texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
-                                             SDL_TEXTUREACCESS_STREAMING, 256, 240);
+    if (!scaleGiven) fe.windowScale = fe.settings.getInt("video", "window_scale", 3);
+    else fe.windowScale = scale;
+    if (fe.windowScale < 1 || fe.windowScale > 4) fe.windowScale = 3;
+    fe.window = SDL_CreateWindow(kGameTitle, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                 256 * fe.windowScale, 240 * fe.windowScale, SDL_WINDOW_RESIZABLE);
+    fe.renderer = SDL_CreateRenderer(fe.window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    SDL_RenderSetLogicalSize(fe.renderer, 256, 240);
+    fe.texture = SDL_CreateTexture(fe.renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 256, 240);
+    fe.texture565 = SDL_CreateTexture(fe.renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, 256, 240);
+    if (fe.settings.getInt("video", "fullscreen", 0)) fe.setVideoMode(4);
 #endif
 
     bool audioOn = false;
@@ -216,54 +518,33 @@ int main(int argc, char** argv)
         else std::printf("no sound: %s\n", SDL_GetError());
     }
 
-    SDL_GameController* pad = nullptr;
-    for (int k = 0; k < SDL_NumJoysticks() && !pad; k++)
-        if (SDL_IsGameController(k)) pad = SDL_GameControllerOpen(k);
+    SDL_JoystickEventState(SDL_ENABLE);
+    fe.inputConfig.openJoysticks();
 
     const double frequency = (double)SDL_GetPerformanceFrequency();
     const double frameSeconds = 1.0 / 60.0988;
     double nextFrame = SDL_GetPerformanceCounter() / frequency;
 
     engine.onFrame = [&]() {
-        SDL_Event e;
-        while (SDL_PollEvent(&e))
-            if (e.type == SDL_QUIT) throw Engine::Quit{};
+        fe.pumpEvents();
+        fe.checkRequests();
 
-        const Uint8* k = SDL_GetKeyboardState(nullptr);
-        if (k[SDL_SCANCODE_ESCAPE]) throw Engine::Quit{};
-        uint8_t b = 0;
-        if (k[SDL_SCANCODE_X]) b |= BTN_A;
-        if (k[SDL_SCANCODE_Z]) b |= BTN_B;
-        if (k[SDL_SCANCODE_RSHIFT] || k[SDL_SCANCODE_BACKSPACE]) b |= BTN_SELECT;
-        if (k[SDL_SCANCODE_RETURN]) b |= BTN_START;
-        if (k[SDL_SCANCODE_UP]) b |= BTN_UP;
-        if (k[SDL_SCANCODE_DOWN]) b |= BTN_DOWN;
-        if (k[SDL_SCANCODE_LEFT]) b |= BTN_LEFT;
-        if (k[SDL_SCANCODE_RIGHT]) b |= BTN_RIGHT;
-        if (pad)
+        // Menus open or paused: the game waits here (inside its frame)
+        if (fe.gui.active() || fe.isPaused)
         {
-            auto btn = [&](SDL_GameControllerButton c) { return SDL_GameControllerGetButton(pad, c) != 0; };
-            if (btn(SDL_CONTROLLER_BUTTON_A)) b |= BTN_A;
-            if (btn(SDL_CONTROLLER_BUTTON_B) || btn(SDL_CONTROLLER_BUTTON_X)) b |= BTN_B;
-            if (btn(SDL_CONTROLLER_BUTTON_BACK)) b |= BTN_SELECT;
-            if (btn(SDL_CONTROLLER_BUTTON_START)) b |= BTN_START;
-            if (btn(SDL_CONTROLLER_BUTTON_DPAD_UP)) b |= BTN_UP;
-            if (btn(SDL_CONTROLLER_BUTTON_DPAD_DOWN)) b |= BTN_DOWN;
-            if (btn(SDL_CONTROLLER_BUTTON_DPAD_LEFT)) b |= BTN_LEFT;
-            if (btn(SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) b |= BTN_RIGHT;
+            while (fe.gui.active() || fe.isPaused)
+            {
+                fe.present();
+                SDL_Delay(16);
+                fe.pumpEvents();
+                fe.checkRequests();
+            }
+            nextFrame = SDL_GetPerformanceCounter() / frequency;
         }
-        engine.setButtons(0, b);
 
-#ifdef __DJGPP__
-        dos_present(window, engine.frameBuffer565(), 256, 240);
-#else
-        const uint32_t* fb = engine.frameBuffer();
-        SDL_UpdateTexture(texture, nullptr, fb, 256 * sizeof(uint32_t));
-        SDL_RenderClear(renderer);
-        SDL_RenderCopy(renderer, texture, nullptr, nullptr);
-        SDL_RenderPresent(renderer);
-#endif
-
+        engine.setButtons(0, fe.buttons(0));
+        engine.setButtons(1, fe.buttons(1));
+        fe.present();
         pushAudio(engine.audio(), audioOn);
 
         // Pace to 60.1 Hz
@@ -275,13 +556,14 @@ int main(int argc, char** argv)
 
     try { engine.run(); } catch (const Engine::Quit&) {}
 
-    if (pad) SDL_GameControllerClose(pad);
+    fe.inputConfig.closeJoysticks();
     if (audioOn) SDL_CloseAudio();
 #ifndef __DJGPP__
-    SDL_DestroyTexture(texture);
-    SDL_DestroyRenderer(renderer);
+    SDL_DestroyTexture(fe.texture565);
+    SDL_DestroyTexture(fe.texture);
+    SDL_DestroyRenderer(fe.renderer);
 #endif
-    SDL_DestroyWindow(window);
+    SDL_DestroyWindow(fe.window);
     SDL_Quit();
     return 0;
 }

@@ -21,6 +21,7 @@ class Engine
 {
 public:
     struct Quit {};   // throw from onFrame to stop the game
+    struct Reset {};  // throw from onFrame to press the console's Reset button
 
     explicit Engine(const std::vector<uint8_t>& rom);
 
@@ -132,6 +133,8 @@ private:
     bool strobe = false;
 
     void endFrame();
+    void powerOnMapping();
+    void reset();
 };
 
 #endif

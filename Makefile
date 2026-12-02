@@ -9,12 +9,11 @@
 #   make ROM=game.nes ASM=fixed.asm   translate your own disassembly instead
 #   game.ini next to game.nes is passed to retrodisasm as -annotations
 #
-# Bank-switched ROMs (mapper 2 UxROM, 3 CNROM, 7 AxROM) go through
-# converter/banked.py instead of retrodisasm. It finds the code statically,
-# helped by a code record you make by playing the game once:
-#   make trace ROM=game.nes           play; the record is saved to game.trace
+# ROMs go through converter/banked.py (mappers 0, 2, 3, 7). It finds the code
+# statically, helped by a code record you make by playing the game once:
+#   make trace ROM=game.nes           play, Alt+X to quit; saved to game.trace
 #   make ROM=game.nes                 converts using game.ini + game.trace
-#   CONVERTER=banked                  use banked.py for an NROM game too
+#   CONVERTER=asm                     old path: retrodisasm + converter/main.py (NROM only)
 
 ROM         ?=
 ASM         ?=
@@ -51,7 +50,7 @@ DISASM   := $(if $(ASM),$(ASM),$(OUT)/$(GAME).asm)
 ANNOTATIONS ?= $(wildcard $(basename $(ROM)).ini)
 TRACE    ?= $(basename $(ROM)).trace
 MAPPER   := $(if $(ROM),$(shell $(PYTHON) tools/rominfo.py $(ROM) 2>/dev/null))
-CONVERTER ?= $(if $(filter 0,$(MAPPER)),asm,banked)
+CONVERTER ?= banked
 RECORDER := $(OUT)/recorder
 
 RUNTIME_SRC := $(filter-out runtime/main.cpp,$(wildcard runtime/*.cpp)) runtime/main.cpp
@@ -111,7 +110,7 @@ run: all
 
 # ---------------------------------------------------------------- code recorder
 # Interprets the ROM on the normal runtime and records which code runs (build
-# tool only; converted games don't contain it). Play, then quit with Esc: the
+# tool only; converted games don't contain it). Play, then quit (Alt+X): the
 # record is merged into $(TRACE). ARGS="--headless N x.ppm --press ..." works too.
 $(RECORDER): $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) tools/tracer/Recorder.cpp tools/tracer/opcodes.inc
 	@test -n "$(SDL_LIBS)" || (echo "SDL2 not found (sdl2-config). Install libsdl2-dev / brew install sdl2." && exit 1)

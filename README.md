@@ -35,7 +35,10 @@ has CWSDPMI built in, so it runs on plain DOS (486+, VESA or VGA, optional
 Sound Blaster via `BLASTER`). Pick a video mode with `SET WARPNES_VIDEO=320x240x16`
 (see `msdos/DOSVideo.cpp`).
 
-Controls: arrows, X = A, Z = B, Enter = Start, Right Shift = Select, Esc quits.
+Controls: arrows, X = A, Z = B, Enter = Start, Right Shift = Select. Esc opens
+the menus (WarpNES style): change keys and joystick buttons for both players
+under Input, the window size or DOS video mode under Video, Reset/Pause/Exit
+under Game. Settings are saved in `<program>.cfg` next to the program.
 Game controllers and DOS gameport joysticks work too.
 
 Program options: `--scale N`, `--mute`, `--rom other.nes` (use a file instead
@@ -51,7 +54,7 @@ play the game once in the recorder (a build tool; it is not part of the
 converted game):
 
 ```sh
-make trace ROM=ducktales.nes     # play, Esc to quit; saved/merged into ducktales.trace
+make trace ROM=ducktales.nes     # play, Alt+X to quit; saved/merged into ducktales.trace
 make ROM=ducktales.nes           # convert using the record
 ```
 

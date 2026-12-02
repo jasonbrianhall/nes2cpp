@@ -24,7 +24,19 @@ Engine::Engine(const std::vector<uint8_t>& rom)
     prgRom.assign(rom.begin() + offset, rom.begin() + offset + prgSize);
     chrRom.assign(rom.begin() + offset + prgSize, rom.begin() + offset + prgSize + chrSize);
 
-    // Power-on PRG layout. NROM-128 images are mirrored at $C000.
+    powerOnMapping();
+
+    Mirroring mirroring = (rom[6] & 0x08) ? Mirroring::FourScreen
+                        : (rom[6] & 0x01) ? Mirroring::Vertical : Mirroring::Horizontal;
+    if (mapper == 7) mirroring = Mirroring::SingleLower;
+    const uint8_t* chr = chrSize ? chrRom.data() : nullptr;
+    ppu.reset(new PPU(chr, chrSize == 0, mirroring));
+}
+
+void Engine::powerOnMapping()
+{
+    size_t prgSize = prgRom.size();
+    // NROM-128 images are mirrored at $C000.
     switch (mapper)
     {
     case 2:   // UxROM: 16 KB switchable at $8000, last bank fixed at $C000
@@ -41,12 +53,22 @@ Engine::Engine(const std::vector<uint8_t>& rom)
         for (int w = 0; w < 4; w++) mapPrg(w, w * 0x2000);
         break;
     }
+}
 
-    Mirroring mirroring = (rom[6] & 0x08) ? Mirroring::FourScreen
-                        : (rom[6] & 0x01) ? Mirroring::Vertical : Mirroring::Horizontal;
-    if (mapper == 7) mirroring = Mirroring::SingleLower;
-    const uint8_t* chr = chrSize ? chrRom.data() : nullptr;
-    ppu.reset(new PPU(chr, chrSize == 0, mirroring));
+// The Reset button: RAM keeps its contents, the CPU restarts at the RESET
+// vector with S lowered by 3 and interrupts off, the PPU and APU are quiet.
+void Engine::reset()
+{
+    registerS -= 3;
+    i = true;
+    inNmi = false;
+    returnTop = -1;
+    powerOnMapping();
+    if (mapper == 3 && !chrRom.empty()) ppu->setChr(chrRom.data());
+    if (mapper == 7) ppu->setMirroring(Mirroring::SingleLower);
+    ppu->writeRegister(0x2000, 0, cycle);
+    ppu->writeRegister(0x2001, 0, cycle);
+    apu.write(0x4015, 0);
 }
 
 int Engine::chunkFor(uint16_t address) const
@@ -89,9 +111,19 @@ void Engine::mapperWrite(uint16_t address, uint8_t value)
 void Engine::run()
 {
     loadConstantData();
-    code(0);                  // RESET; usually never returns
-    for (;;)                  // games whose reset handler returns (SuperMarioBros-C style)
-        tick(Timing::CYCLES_PER_FRAME);
+    for (;;)
+    {
+        try
+        {
+            code(0);                  // RESET; usually never returns
+            for (;;)                  // games whose reset handler returns (SuperMarioBros-C style)
+                tick(Timing::CYCLES_PER_FRAME);
+        }
+        catch (const Reset&)
+        {
+            reset();                  // unwound out of the game code: start it again
+        }
+    }
 }
 
 void Engine::tick(int cycles)
