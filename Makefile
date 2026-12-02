@@ -81,14 +81,22 @@ $(TOOLS)/retrodisasm:
 tools: $(DISASSEMBLER)
 
 # ---------------------------------------------------------------- translate + embed
+# Which converter made gen/: switching converters (or the default changing)
+# must regenerate it, even though no input file changed
+CONVERTER_STAMP := $(GEN)/.converter-$(CONVERTER)
+$(CONVERTER_STAMP):
+	@mkdir -p $(GEN)
+	@rm -f $(GEN)/.converter-* $(GEN)/*.cpp $(GEN)/*.hpp
+	@touch $@
+
 ifeq ($(CONVERTER),banked)
-$(GEN)/Game.cpp: $(ROM) $(ANNOTATIONS) $(wildcard $(TRACE)) $(wildcard converter/*.py)
+$(GEN)/Game.cpp: $(CONVERTER_STAMP) $(ROM) $(ANNOTATIONS) $(wildcard $(TRACE)) $(wildcard converter/*.py)
 	@mkdir -p $(GEN)
 	$(PYTHON) converter/banked.py $(ROM) $(GEN) $(if $(wildcard $(TRACE)),--trace $(TRACE)) \
 	    $(if $(ANNOTATIONS),--ini $(ANNOTATIONS)) > $(OUT)/convert.log
 	@grep -vE "^  [$$]" $(OUT)/convert.log
 else
-$(GEN)/Game.cpp: $(DISASM) $(wildcard converter/*.py)
+$(GEN)/Game.cpp: $(CONVERTER_STAMP) $(DISASM) $(wildcard converter/*.py)
 	@mkdir -p $(GEN)
 	$(PYTHON) converter/main.py $(DISASM) $(GEN) -ca65 > $(OUT)/convert.log
 	@grep -E "need attention|line [0-9]+:" $(OUT)/convert.log || true

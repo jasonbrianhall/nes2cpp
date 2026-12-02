@@ -199,6 +199,12 @@ uint8_t Engine::readData(uint16_t address)
     if (address < 0x2000) return ram[address & 0x7ff];
     if (address < 0x4000) return ppu->readRegister(address, cycle);
     if (address == 0x4015) return apu.readStatus();
+    if (address == 0x4017 && zapperOn)
+    {
+        // Zapper: bit 3 = 0 when it sees light, bit 4 = 1 while the trigger is pulled
+        bool light = ppu->lightAt(zapperX, zapperY, cycle);
+        return 0x40 | (light ? 0 : 0x08) | (zapperTrigger ? 0x10 : 0);
+    }
     if (address == 0x4016 || address == 0x4017)
     {
         int pad = address & 1;

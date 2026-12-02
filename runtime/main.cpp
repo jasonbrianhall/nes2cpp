@@ -20,6 +20,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -160,6 +161,20 @@ std::string configPath(const char* argv0)
 #endif
 }
 
+// Light-gun games, recognised by name (as in WarpNES)
+bool isLightGunGame(std::string n)
+{
+    for (auto& c : n) c = (char)std::tolower((unsigned char)c);
+    static const char* names[] = {
+        "duck hunt", "duckhunt", "duck_hunt", "hogan", "wild gunman", "wildgunman", "wild_gunman",
+        "gumshoe", "barker bill", "shooting range", "freedom force", "mechanized attack",
+        "to the earth", "chiller", "baby boomer", "laser invasion",
+    };
+    for (const char* k : names)
+        if (n.find(k) != std::string::npos) return true;
+    return false;
+}
+
 class FrontEnd : public GuiHost
 {
 public:
@@ -170,6 +185,12 @@ public:
     std::string cfgPath;
     SDL_Window* window = nullptr;
     bool quitRequested = false, resetRequested = false, isPaused = false;
+    // Zapper: aimed with the mouse, left button fires
+    int zapper = 0;                       // 0 auto, 1 on, 2 off ([input] zapper)
+    bool lightGunGame = false;
+    int mouseX = -1, mouseY = -1;         // picture coordinates, -1 = none yet
+    bool mouseLeftDown = false;
+    int triggerHold = 0;                  // a quick click still holds the trigger for a few frames
 #ifdef __DJGPP__
     uint16_t guiBuffer[256 * 240];
 #else
@@ -185,6 +206,12 @@ public:
     {
         settings.loadFromFile(cfgPath);
         inputConfig.load(settings);
+        zapper = settings.getInt("input", "zapper", 0);
+        if (zapper < 0 || zapper > 2) zapper = 0;
+        lightGunGame = isLightGunGame(kGameTitle);
+#ifndef __DJGPP__
+        gui.setSoftwareCursor(false);     // the system pointer shows
+#endif
     }
 
     // ---- GuiHost
@@ -201,6 +228,63 @@ public:
         inputConfig.openJoysticks();
     }
     void save() { settings.saveToFile(cfgPath); }
+
+    int zapperSetting() override { return zapper; }
+    void setZapperSetting(int v) override
+    {
+        zapper = v;
+        settings.setInt("input", "zapper", v);
+        save();
+    }
+    bool zapperActive() override { return zapper == 1 || (zapper == 0 && lightGunGame); }
+
+    void zapperButton(const GuiEvent& ge)
+    {
+        if (ge.button != 1) return;
+        if (ge.type == GuiEvent::MouseDown) { mouseLeftDown = true; triggerHold = 3; }
+        else mouseLeftDown = false;
+    }
+
+    // Aim and trigger for this frame (released while menus are up or paused)
+    void updateZapper(bool playing)
+    {
+        bool on = zapperActive();
+        gui.setZapperMode(on);
+#ifndef __DJGPP__
+        // aiming: the crosshair replaces the system pointer over the picture
+        SDL_ShowCursor((on && playing) ? SDL_DISABLE : SDL_ENABLE);
+#endif
+        if (!on) { engine.setZapper(false); return; }
+        bool onPicture = mouseX >= 0 && mouseX < 256 && mouseY >= 0 && mouseY < 240;
+        bool trigger = playing && (mouseLeftDown || triggerHold > 0);
+        if (playing && triggerHold > 0) triggerHold--;
+        engine.setZapper(true, onPicture ? mouseX : -1, onPicture ? mouseY : -1, trigger);
+    }
+
+    // Crosshair on what is shown (the Zapper itself looks at the PPU's picture)
+    void drawCrosshair(uint16_t* buf)
+    {
+        if (!zapperActive() || gui.active()) return;
+        int cx = mouseX, cy = mouseY;
+        if (cx < 0 || cx >= 256 || cy < 0 || cy >= 240) return;
+        auto put = [&](int x, int y, uint16_t c) {
+            if (x >= 0 && x < 256 && y >= 0 && y < 240) buf[y * 256 + x] = c;
+        };
+        for (int d = 2; d <= 6; d++)
+        {
+            // black edges first, so the red shows on light backgrounds too
+            put(cx - d, cy - 1, 0); put(cx - d, cy + 1, 0);
+            put(cx + d, cy - 1, 0); put(cx + d, cy + 1, 0);
+            put(cx - 1, cy - d, 0); put(cx + 1, cy - d, 0);
+            put(cx - 1, cy + d, 0); put(cx + 1, cy + d, 0);
+        }
+        for (int d = 2; d <= 6; d++)
+        {
+            put(cx - d, cy, 0xF800); put(cx + d, cy, 0xF800);
+            put(cx, cy - d, 0xF800); put(cx, cy + d, 0xF800);
+        }
+        put(cx, cy, 0xF800);
+    }
 
 #ifdef __DJGPP__
     int videoModeCount() override { return dos_mode_count(); }
@@ -306,6 +390,7 @@ public:
         case SDL_EVENT_MOUSE_MOTION:
             ge.type = GuiEvent::MouseMove;
             mouseToPicture(event.motion.x, event.motion.y, &ge.x, &ge.y);
+            mouseX = ge.x; mouseY = ge.y;
             gui.handle(ge, now);
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -313,7 +398,9 @@ public:
             ge.type = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? GuiEvent::MouseDown : GuiEvent::MouseUp;
             ge.button = event.button.button;
             mouseToPicture(event.button.x, event.button.y, &ge.x, &ge.y);
-            gui.handle(ge, now);
+            mouseX = ge.x; mouseY = ge.y;
+            if (!gui.handle(ge, now)) zapperButton(ge);
+            else if (ge.type == GuiEvent::MouseUp && ge.button == 1) mouseLeftDown = false;
             break;
         case SDL_EVENT_MOUSE_WHEEL:
         {
@@ -333,6 +420,7 @@ public:
         case SDL_MOUSEMOTION:
             ge.type = GuiEvent::MouseMove;
             mouseToPicture((float)event.motion.x, (float)event.motion.y, &ge.x, &ge.y);
+            mouseX = ge.x; mouseY = ge.y;
             gui.handle(ge, now);
             break;
         case SDL_MOUSEBUTTONDOWN:
@@ -340,7 +428,9 @@ public:
             ge.type = event.type == SDL_MOUSEBUTTONDOWN ? GuiEvent::MouseDown : GuiEvent::MouseUp;
             ge.button = event.button.button;
             mouseToPicture((float)event.button.x, (float)event.button.y, &ge.x, &ge.y);
-            gui.handle(ge, now);
+            mouseX = ge.x; mouseY = ge.y;
+            if (!gui.handle(ge, now)) zapperButton(ge);
+            else if (ge.type == GuiEvent::MouseUp && ge.button == 1) mouseLeftDown = false;
             break;
         case SDL_MOUSEWHEEL:
             ge.type = GuiEvent::MouseWheel;
@@ -387,7 +477,8 @@ public:
     {
         uint32_t now = SDL_GetTicks();
         gui.setPausedLabel(isPaused && !gui.active());
-        bool overlay = gui.visible(now);
+        bool aiming = zapperActive() && !gui.active() && mouseX >= 0;
+        bool overlay = gui.visible(now) || aiming;
 #ifdef __DJGPP__
         const uint16_t* fb = engine.frameBuffer565();
         if (overlay)
@@ -395,6 +486,7 @@ public:
             int y0 = 0, y1 = 240;
             dos_visible_lines(240, &y0, &y1);
             std::memcpy(guiBuffer, fb, sizeof(guiBuffer));
+            drawCrosshair(guiBuffer);
             gui.draw(guiBuffer, 256, 240, y0, y1, now);
             fb = guiBuffer;
         }
@@ -408,6 +500,7 @@ public:
                 uint32_t c = fb[p];
                 guiBuffer[p] = (uint16_t)(((c >> 8) & 0xf800) | ((c >> 5) & 0x07e0) | ((c >> 3) & 0x001f));
             }
+            drawCrosshair(guiBuffer);
             gui.draw(guiBuffer, 256, 240, 0, 240, now);
             SDL_UpdateTexture(texture565, nullptr, guiBuffer, 256 * sizeof(uint16_t));
         }
@@ -534,6 +627,7 @@ int main(int argc, char** argv)
         {
             while (fe.gui.active() || fe.isPaused)
             {
+                fe.updateZapper(false);
                 fe.present();
                 SDL_Delay(16);
                 fe.pumpEvents();
@@ -544,6 +638,7 @@ int main(int argc, char** argv)
 
         engine.setButtons(0, fe.buttons(0));
         engine.setButtons(1, fe.buttons(1));
+        fe.updateZapper(true);
         fe.present();
         pushAudio(engine.audio(), audioOn);
 

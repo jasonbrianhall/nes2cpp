@@ -38,6 +38,10 @@ public:
     void setMirroring(Mirroring m) { mirroring = m; }
     void setChr(const uint8_t* data);   // copy in an 8 KB CHR-ROM bank (CNROM)
 
+    // Zapper light sensor aimed at picture pixel (x, y), at this CPU cycle
+    // of the frame
+    bool lightAt(int x, int y, int cycle);
+
 private:
     struct Event { int cycle; uint16_t reg; uint8_t value; };
     struct ScrollState { uint16_t v, t; uint8_t x; bool w; uint8_t ctrl, mask; };
@@ -59,6 +63,15 @@ private:
 
     ScrollState frameStart{};
     std::vector<Event> events;
+
+    struct RenderCursor { ScrollState s; size_t ei = 0; int line = 0; };
+    void beginRender(RenderCursor& cur) const;
+    void renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb565);
+
+    // The frame in progress, drawn as far as needed for the Zapper
+    uint32_t frameCounter = 0, zapperFrame = 0xffffffffu;
+    RenderCursor zapperCursor;
+    uint32_t zapperFrameBuffer[256 * 240];
 
     uint8_t readVram(uint16_t address);
     void writeVram(uint16_t address, uint8_t value);

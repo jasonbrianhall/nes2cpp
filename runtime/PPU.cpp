@@ -1,5 +1,6 @@
 #include "PPU.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 // 2C02 RGB palette (same values as SuperMarioBros-C, MIT licence)
@@ -197,6 +198,7 @@ void PPU::startVBlank()
 {
     frameStart = {v, t, fineX, w, ctrl, mask};
     events.clear();
+    frameCounter++;
     vblank = true;
 }
 
@@ -242,17 +244,71 @@ static void composeRow(Pixel* row, const Pixel* lut, const uint8_t* bg,
     }
 }
 
+// Zapper: does the light gun pointed at (x, y) see light at this cycle?
+// As in WarpNES: a bright pixel near the aim point on this frame, drawn
+// within the last ~25 lines (the phosphor glow and the sensor's lag). Games
+// such as Duck Hunt black out the screen, draw white boxes over the targets
+// for one frame and poll $4017 while that frame is drawn.
+bool PPU::lightAt(int x, int y, int cycle)
+{
+    if (x < 0 || y < 0 || x >= 256 || y >= 240) return false;
+    if (cycle < Timing::FIRST_VISIBLE) return false;        // VBlank: nothing being drawn
+    // Lines finished by now (a line's 256 dots take ~85 CPU cycles)
+    int lastDrawn = -1;
+    while (lastDrawn < 239 && Timing::lineStart(lastDrawn + 1) + 85 <= cycle) lastDrawn++;
+    if (lastDrawn < y || lastDrawn - y > 25) return false;
+
+    if (zapperFrame != frameCounter)
+    {
+        zapperFrame = frameCounter;
+        beginRender(zapperCursor);
+    }
+    int need = std::min(lastDrawn, y + 2) + 1;
+    if (zapperCursor.line < need) renderLines(zapperCursor, need, zapperFrameBuffer, nullptr);
+
+    for (int dy = -2; dy <= 2; dy++)
+    {
+        int yy = y + dy;
+        if (yy < 0 || yy > lastDrawn || yy >= zapperCursor.line) continue;
+        for (int dx = -2; dx <= 2; dx++)
+        {
+            int xx = x + dx;
+            if (xx < 0 || xx >= 256) continue;
+            uint32_t c = zapperFrameBuffer[yy * 256 + xx];
+            int r = (c >> 16) & 0xff, g = (c >> 8) & 0xff, b = c & 0xff;
+            if ((r * 299 + g * 587 + b * 114) / 1000 >= 160) return true;
+        }
+    }
+    return false;
+}
+
 void PPU::render(uint32_t* fb, uint16_t* fb565)
 {
-    ScrollState s = frameStart;
-    size_t ei = 0;
+    RenderCursor cursor;
+    beginRender(cursor);
+    renderLines(cursor, 240, fb, fb565);
+}
+
+void PPU::beginRender(RenderCursor& cur) const
+{
+    cur.s = frameStart;
+    cur.ei = 0;
+    cur.line = 0;
+    while (cur.ei < events.size() && events[cur.ei].cycle < Timing::FIRST_VISIBLE - 20)
+        applyEvent(cur.s, events[cur.ei++]);
+    if (cur.s.mask & 0x18) cur.s.v = cur.s.t;
+}
+
+// Draw lines cur.line .. endLine-1 (resumable: the Zapper draws the frame in
+// progress up to the line the TV beam has reached)
+void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb565)
+{
+    ScrollState& s = cur.s;
+    size_t& ei = cur.ei;
     auto applyUntil = [&](int cycle) {
         while (ei < events.size() && events[ei].cycle < cycle)
             applyEvent(s, events[ei++]);
     };
-
-    applyUntil(Timing::FIRST_VISIBLE - 20);
-    if (s.mask & 0x18) s.v = s.t;
 
     if (!spreadReady) initSpread();
 
@@ -264,8 +320,9 @@ void PPU::render(uint32_t* fb, uint16_t* fb565)
     uint8_t bgPix[256 + 16];
     uint8_t sprPix[256];
     bool sprBehind[256];
-    for (int line = 0; line < 240; line++)
+    for (; cur.line < endLine && cur.line < 240; cur.line++)
     {
+        const int line = cur.line;
         applyUntil(Timing::lineStart(line));
         bool showBg = s.mask & 0x08, showSpr = s.mask & 0x10;
         if (showBg || showSpr)

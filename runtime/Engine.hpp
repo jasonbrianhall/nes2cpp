@@ -27,6 +27,12 @@ public:
 
     void run();                                   // does not return until Quit
     void setButtons(int pad, uint8_t buttons);    // bit order: A B Select Start Up Down Left Right
+    // Zapper (light gun) in port 2: aim at picture pixel (x, y), or -1 when
+    // off the picture; trigger pulled or not
+    void setZapper(bool enabled, int x = -1, int y = -1, bool trigger = false)
+    {
+        zapperOn = enabled; zapperX = x; zapperY = y; zapperTrigger = trigger;
+    }
     const uint32_t* frameBuffer() const { return frame; }
     // DOS: have the PPU draw RGB565 straight away (frameBuffer() is then not updated)
     void useRgb565(bool on) { rgb565 = on; }
@@ -129,6 +135,8 @@ private:
     bool inNmi = false;
 
     uint8_t buttons[2] = {0, 0};
+    bool zapperOn = false, zapperTrigger = false;
+    int zapperX = -1, zapperY = -1;
     uint8_t shiftRegister[2] = {0, 0};
     bool strobe = false;
 

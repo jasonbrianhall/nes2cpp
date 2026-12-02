@@ -50,6 +50,12 @@ public:
 
     virtual InputConfig& input() = 0;
     virtual void inputChanged() = 0;        // save, reopen joysticks
+
+    // Zapper (light gun) in port 2: 0 = auto (known light-gun games),
+    // 1 = on, 2 = off; zapperActive: in use for this game
+    virtual int zapperSetting() { return 0; }
+    virtual void setZapperSetting(int) {}
+    virtual bool zapperActive() { return false; }
 };
 
 class GuiDialog;
@@ -92,6 +98,10 @@ public:
     // menus)
     void setZapperMode(bool on) { zapperMode = on; }
 
+    // Draw the GUI's own mouse pointer (MS-DOS); off where the system
+    // pointer shows (Linux/Windows)
+    void setSoftwareCursor(bool on) { softwareCursor = on; }
+
     GuiHost& host;
 
 private:
@@ -111,6 +121,7 @@ private:
     bool mouseSeen = false;
     bool pausedLabel = false;
     bool zapperMode = false;
+    bool softwareCursor = true;
     std::string toastText;
     ToastKind toastKind = TOAST_SAVE;
     uint32_t toastStart = 0;

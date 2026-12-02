@@ -633,7 +633,7 @@ private:
 class AboutDialog : public GuiDialog
 {
 public:
-    AboutDialog(Gui& g) : GuiDialog(g, "About", 232, 150) {}
+    AboutDialog(Gui& g) : GuiDialog(g, "About", 232, 170) {}
     void draw(uint32_t) override
     {
         place();
@@ -652,6 +652,8 @@ public:
 #endif
             "",
             "Controls: Input menu",
+            "Zapper: mouse aims, left click",
+            "  fires (Input > Zapper)",
         };
         int ly = y + 16;
         for (const char* l : lines) { text(x + 8, ly, l, C_TEXT); ly += LINE_H; }
@@ -675,7 +677,7 @@ private:
 enum MenuId {
     M_RESET = 1, M_PAUSE, M_EXIT,
     M_VIDEO,
-    M_INPUT1, M_INPUT2,
+    M_INPUT1, M_INPUT2, M_ZAPPER,
     M_ABOUT
 };
 
@@ -690,7 +692,9 @@ static const std::vector<Menu>& menus()
                     { nullptr, nullptr, 0 },
                     { "Exit", "Alt+X", M_EXIT } } },
         { "Video", { { "Display Mode...", "", M_VIDEO } } },
-        { "Input", { { "Player 1...", "", M_INPUT1 }, { "Player 2...", "", M_INPUT2 } } },
+        { "Input", { { "Player 1...", "", M_INPUT1 }, { "Player 2...", "", M_INPUT2 },
+                     { nullptr, nullptr, 0 },
+                     { "Zapper (mouse)", "", M_ZAPPER } } },
         { "Help", { { "About / Keys...", "", M_ABOUT } } },
     };
     return m;
@@ -702,6 +706,13 @@ static bool needsGame(int) { return false; }
 static const char* itemKeys(const MenuItem& it, GuiHost& host)
 {
     if (it.id == M_PAUSE) return host.paused() ? "On" : "Ctrl+P";
+    if (it.id == M_ZAPPER) {
+        switch (host.zapperSetting()) {
+            case 1: return "On";
+            case 2: return "Off";
+            default: return host.zapperActive() ? "Auto: on" : "Auto: off";
+        }
+    }
     return it.keys;
 }
 
@@ -805,7 +816,7 @@ void Gui::menuBox(int menu, int& x, int& y, int& w, int& h) const
         if (!it.label) continue;
         labelW = std::max(labelW, textWidth(it.label));
         // settings shown on the right: room for the longest value
-        const char* widest = it.keys;
+        const char* widest = it.id == M_ZAPPER ? "Auto: off" : it.keys;
         keysW = std::max(keysW, textWidth(widest));
     }
     w = labelW + (keysW ? keysW + 18 : 0) + 16;
@@ -856,6 +867,12 @@ void Gui::runMenuItem(int menu, int item)
         case M_INPUT1: dialog.reset(new InputDialog(*this, 0)); break;
         case M_INPUT2: dialog.reset(new InputDialog(*this, 1)); break;
         case M_ABOUT: dialog.reset(new AboutDialog(*this)); break;
+        case M_ZAPPER:
+            // Auto -> On -> Off -> Auto; the menu stays open to show it
+            host.setZapperSetting((host.zapperSetting() + 1) % 3);
+            openMenu = menu;
+            hotItem = item;
+            break;
     }
 }
 
@@ -1041,5 +1058,5 @@ void Gui::draw(uint16_t* pixels, int w, int h, int y0, int y1, uint32_t now, int
     if (toastShowing(now)) drawToast(now);
     else toastOn = false;
 
-    if (barOpen || recentMouse) drawCursor(mouseX, mouseY);
+    if (softwareCursor && (barOpen || recentMouse)) drawCursor(mouseX, mouseY);
 }
