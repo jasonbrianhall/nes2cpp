@@ -633,7 +633,7 @@ private:
 class AboutDialog : public GuiDialog
 {
 public:
-    AboutDialog(Gui& g) : GuiDialog(g, "About", 232, 170) {}
+    AboutDialog(Gui& g) : GuiDialog(g, "About", 232, 190) {}
     void draw(uint32_t) override
     {
         place();
@@ -646,6 +646,8 @@ public:
             "Esc         Menus (pauses game)",
             "Ctrl+R      Reset",
             "Ctrl+P      Pause",
+            "F5-F8       Save state 1-4",
+            "Ctrl+F5-F8  Load state 1-4",
             "Alt+X       Exit",
 #ifndef __DJGPP__
             "F11         Full screen",
@@ -676,6 +678,8 @@ private:
 // ---------------------------------------------------------------- menus
 enum MenuId {
     M_RESET = 1, M_PAUSE, M_EXIT,
+    M_SAVE1, M_SAVE2, M_SAVE3, M_SAVE4,
+    M_LOAD1, M_LOAD2, M_LOAD3, M_LOAD4,
     M_VIDEO,
     M_INPUT1, M_INPUT2, M_ZAPPER,
     M_ABOUT
@@ -689,6 +693,16 @@ static const std::vector<Menu>& menus()
     static const std::vector<Menu> m = {
         { "Game", { { "Reset", "Ctrl+R", M_RESET },
                     { "Pause", "Ctrl+P", M_PAUSE },
+                    { nullptr, nullptr, 0 },
+                    { "Save State 1", "F5", M_SAVE1 },
+                    { "Save State 2", "F6", M_SAVE2 },
+                    { "Save State 3", "F7", M_SAVE3 },
+                    { "Save State 4", "F8", M_SAVE4 },
+                    { nullptr, nullptr, 0 },
+                    { "Load State 1", "Ctrl+F5", M_LOAD1 },
+                    { "Load State 2", "Ctrl+F6", M_LOAD2 },
+                    { "Load State 3", "Ctrl+F7", M_LOAD3 },
+                    { "Load State 4", "Ctrl+F8", M_LOAD4 },
                     { nullptr, nullptr, 0 },
                     { "Exit", "Alt+X", M_EXIT } } },
         { "Video", { { "Display Mode...", "", M_VIDEO } } },
@@ -706,6 +720,7 @@ static bool needsGame(int) { return false; }
 static const char* itemKeys(const MenuItem& it, GuiHost& host)
 {
     if (it.id == M_PAUSE) return host.paused() ? "On" : "Ctrl+P";
+    if (it.id >= M_LOAD1 && it.id <= M_LOAD4 && !host.stateExists(it.id - M_LOAD1 + 1)) return "empty";
     if (it.id == M_ZAPPER) {
         switch (host.zapperSetting()) {
             case 1: return "On";
@@ -863,6 +878,14 @@ void Gui::runMenuItem(int menu, int item)
         case M_EXIT: host.quit(); break;
         case M_RESET: host.resetGame(); close(); break;
         case M_PAUSE: host.setPaused(!host.paused()); close(); break;
+        case M_SAVE1: case M_SAVE2: case M_SAVE3: case M_SAVE4:
+            close();                      // the game runs on to a safe point and saves
+            host.saveState(it.id - M_SAVE1 + 1);
+            break;
+        case M_LOAD1: case M_LOAD2: case M_LOAD3: case M_LOAD4:
+            close();                      // close first: a successful load doesn't come back here
+            host.loadState(it.id - M_LOAD1 + 1);
+            break;
         case M_VIDEO: dialog.reset(new VideoDialog(*this)); break;
         case M_INPUT1: dialog.reset(new InputDialog(*this, 0)); break;
         case M_INPUT2: dialog.reset(new InputDialog(*this, 1)); break;

@@ -494,8 +494,15 @@ public:
     std::string videoError() override { const char* e = SDL_GetError(); return e ? e : ""; }
 #endif
 
-    // ---- save states
-    void saveState(int slot)
+    // ---- save states (hotkeys and the Game menu)
+    bool stateExists(int slot) override
+    {
+        FILE* f = std::fopen(statePath(dataDir, name, slot).c_str(), "rb");
+        if (f) std::fclose(f);
+        return f != nullptr;
+    }
+
+    void saveState(int slot) override
     {
         uint32_t now = SDL_GetTicks();
         if (!engine.saveStatesSupported())
@@ -521,7 +528,7 @@ public:
             gui.showToast("Can't write " + path, Gui::TOAST_ERROR, now);
     }
 
-    void loadState(int slot)
+    void loadState(int slot) override
     {
         uint32_t now = SDL_GetTicks();
         std::vector<uint8_t> data;
@@ -802,8 +809,11 @@ int main(int argc, char** argv)
     }
 
     std::string dataDir = dataDirectory(argv[0]), name = programName(argv[0]);
+    // make trace: the recorder is called "recorder" for every game, so it
+    // names its save states after the game (<game>-trace1.sav ...)
+    const char* stateName = std::getenv("NES2CPP_STATE_NAME");
     std::unique_ptr<FrontEnd> fePtr(new FrontEnd(engine, configPath(dataDir, name), oldConfigPath(argv[0]),
-                                                 dataDir, name));
+                                                 dataDir, stateName && *stateName ? stateName : name));
     FrontEnd& fe = *fePtr;
 
 #ifdef __DJGPP__

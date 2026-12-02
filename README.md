@@ -65,7 +65,10 @@ make trace ROM=ducktales.nes     # play, Alt+X to quit; saved/merged into duckta
 make ROM=ducktales.nes           # convert using the record
 ```
 
-Play every level you can; record more sessions any time, they add up. If the
+Play every level you can; record more sessions any time, they add up (quit
+with Alt+X or close the window so the record is written). Save states work in
+the recorder too: save before a fork in the game, play one way, load, play the
+other. They're kept apart from the game's (`<game>-trace1.sav` ...). If the
 converted game stops with `no translated code for $8792 in PRG chunk 6`, record
 that part of the game again, or add `6:$8792` under `[code]` in the `.ini`.
 `CONVERTER=banked` uses this path for NROM games too.

@@ -457,6 +457,7 @@ class Emitter:
     def __init__(self, dis):
         self.dis = dis
         self.rom = dis.rom
+        self.resume_points = set()     # JUMP targets in the chunk being written
 
     # ---------------------------------------------------------------- helpers
     @staticmethod
@@ -490,7 +491,9 @@ class Emitter:
         """Jump to target: local goto if it's in this function, else via the dispatcher."""
         dest = self.rom.resolve(ins.chunk, ins.addr, target)
         if dest == ins.chunk and (dest, target) in self.dis.code:
-            # save states: an instruction boundary with a known address
+            # save states: an instruction boundary with a known address,
+            # so it needs a case in the chunk's switch to resume there
+            self.resume_points.add(target)
             return f"JUMP(0x{target:04x}, L_{target:04X});"
         return f"return 0x{target:04x};"
 
@@ -512,13 +515,12 @@ class Emitter:
             if ins.next != nxt and ins.next in addrs:
                 labels.add(ins.next)
 
-        out = [f"// PRG chunk {chunk}: {len(instructions)} instructions", "",
-               "#include \"Game.hpp\"", "",
-               f"template <> int Engine::chunk<{chunk}>(int pc)", "{",
-               f"{TAB}switch (pc)", f"{TAB}{{"]
-        for a in entries:
-            out.append(f"{TAB}case 0x{a:04x}: goto L_{a:04X};")
-        out += [f"{TAB}default: return unknownCode({chunk}, pc);", f"{TAB}}}", ""]
+        head = [f"// PRG chunk {chunk}: {len(instructions)} instructions", "",
+                "#include \"Game.hpp\"", "",
+                f"template <> int Engine::chunk<{chunk}>(int pc)", "{",
+                f"{TAB}switch (pc)", f"{TAB}{{"]
+        out = []
+        self.resume_points = set()
 
         pending = 0
 
@@ -553,7 +555,11 @@ class Emitter:
                     out += flush()
                     out.append(f"{TAB}{self.goto(ins, ins.next)}")
         out += ["}", ""]
-        return "\n".join(out), len(instructions)
+        # entry points, plus every JUMP target (a loaded save state resumes there)
+        for a in sorted(set(entries) | (self.resume_points & labels)):
+            head.append(f"{TAB}case 0x{a:04x}: goto L_{a:04X};")
+        head += [f"{TAB}default: return unknownCode({chunk}, pc);", f"{TAB}}}", ""]
+        return "\n".join(head + out), len(instructions)
 
     def instruction(self, ins, pending):
         """C++ lines for one instruction, and whether it falls through."""

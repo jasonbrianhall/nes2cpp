@@ -42,6 +42,12 @@ public:
     virtual void setPaused(bool on) = 0;
     virtual void quit() = 0;
 
+    // Save states, slot 1-4 (loadState doesn't return when it works: the
+    // game continues from the state)
+    virtual void saveState(int) {}
+    virtual void loadState(int) {}
+    virtual bool stateExists(int) { return false; }
+
     virtual int videoModeCount() = 0;
     virtual std::string videoModeName(int index) = 0;
     virtual int currentVideoMode() = 0;

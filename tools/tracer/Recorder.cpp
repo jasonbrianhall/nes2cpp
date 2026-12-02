@@ -9,7 +9,9 @@
 // bank a call into the switchable window lands in.
 //
 // The record is merged into the file named by NES2CPP_TRACE (so several play
-// sessions add up) when the program exits.
+// sessions add up) when the program exits. Save states (F5-F8, Ctrl+F5-F8)
+// work here too, so one session can go back and take another path; they're
+// kept apart from the game's own (<game>-trace1.sav ...).
 
 #include <cstdio>
 #include <cstdlib>
@@ -104,13 +106,15 @@ void Engine::code(int mode)
     if (!initialised) { initOps(); initialised = true; }
     Record& rec = record();
     interruptUsesStack = true;
+    resumable = true;         // save states: any instruction is a safe point here
 
-    uint16_t pc = readWord(mode == 0 ? 0xfffc : 0xfffa);
+    uint16_t pc = mode == 2 ? (uint16_t)resumePc : readWord(mode == 0 ? 0xfffc : 0xfffa);
     bool entered = true;      // pc was reached by a non-local transfer
     int fromChunk = -1;
 
     for (;;)
     {
+        if (suspend) checkpoint(pc);
         int chunkIndex = pc >= 0x8000 ? chunkFor(pc) : -1;
         if (chunkIndex < 0)
         {

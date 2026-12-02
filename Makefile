@@ -126,7 +126,7 @@ $(RECORDER): $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) tools/tracer/Recorder.cpp 
 	    tools/tracer/Recorder.cpp $(ROMDATA) $(SDL_LIBS) -o $@
 
 trace: check-rom $(RECORDER)
-	NES2CPP_TRACE=$(abspath $(TRACE)) $(RECORDER) $(ARGS)
+	NES2CPP_TRACE=$(abspath $(TRACE)) NES2CPP_STATE_NAME=$(BIN_NAME)-trace $(RECORDER) $(ARGS)
 
 # ---------------------------------------------------------------- MS-DOS (DJGPP + SDL3)
 dos: check-rom $(GEN)/Game.cpp $(ROMDATA)
