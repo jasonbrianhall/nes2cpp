@@ -195,6 +195,17 @@ private:
         uint8_t mulA = 0xff, mulB = 0xff;
         uint8_t exram[0x400] = {0};
     } mmc5;
+    // MMC3 (mapper 4). Plain data, saved as a whole.
+    struct Mmc3
+    {
+        uint8_t select = 0;                       // $8000: register index, PRG/CHR modes
+        uint8_t reg[8] = {0, 2, 4, 5, 6, 7, 0, 1};
+        uint8_t irqLatch = 0, irqCounter = 0;
+        bool irqReload = false, irqEnable = false, irqPending = false;
+        int16_t nextClock = 0;                    // which line's A12 clock comes next (0 = pre-render)
+    } mmc3;
+    void mmc3Apply();
+    void mmc3Scanlines();
     void mmc5ApplyPrg();
     void mmc5ApplyChr();
     void mmc5Write(uint16_t address, uint8_t value);
@@ -203,7 +214,10 @@ private:
     // CPU IRQ (MMC5's scanline IRQ): taken from tick() while the line is
     // asserted and I is clear; the handler runs as code(3) like NMI's code(1)
     bool inIrq = false;
-    bool irqLine() const { return mapper == 5 && mmc5.irqPending && mmc5.irqEnable; }
+    bool irqLine() const
+    {
+        return (mapper == 5 && mmc5.irqPending && mmc5.irqEnable) || (mapper == 4 && mmc3.irqPending);
+    }
     int irqRaisedAt = -1;                         // cycle the line went up in the current tick()
     void irq();
     void mapPrg(int window8k, uint32_t offset) { prgMap[window8k] = offset % prgRom.size(); }

@@ -40,6 +40,9 @@ public:
     virtual void resetGame() = 0;
     virtual bool paused() = 0;
     virtual void setPaused(bool on) = 0;
+    // Pause (and so go quiet) while the window isn't focused or is minimized
+    virtual bool pauseInBackground() { return false; }
+    virtual void setPauseInBackground(bool) {}
     virtual void quit() = 0;
 
     // Save states, slot 1-4 (loadState doesn't return when it works: the

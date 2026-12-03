@@ -389,6 +389,9 @@ public:
     uint32_t traceSaved = 0;              // code record last written
     SDL_Window* window = nullptr;
     bool quitRequested = false, resetRequested = false, isPaused = false;
+    // Paused because the window lost focus or was minimized (kept apart from
+    // the player's own pause, so coming back doesn't undo that)
+    bool backgroundPaused = false, pauseWhenInBackground = true;
     // Zapper: aimed with the mouse, left button fires
     int zapper = 0;                       // 0 auto, 1 on, 2 off ([input] zapper)
     bool lightGunGame = false;
@@ -427,6 +430,19 @@ public:
     void resetGame() override { resetRequested = true; isPaused = false; }
     bool paused() override { return isPaused; }
     void setPaused(bool on) override { isPaused = on; }
+    bool pauseInBackground() override { return pauseWhenInBackground; }
+    void setPauseInBackground(bool on) override
+    {
+        pauseWhenInBackground = on;
+        if (!on) backgroundPaused = false;
+        settings.setInt("game", "pause_in_background", on ? 1 : 0);
+        save();
+    }
+    void windowFocus(bool focused)
+    {
+        backgroundPaused = !focused && pauseWhenInBackground;
+    }
+    bool waiting() { return gui.active() || isPaused || backgroundPaused; }
     void quit() override { quitRequested = true; }
     InputConfig& input() override { return inputConfig; }
     void inputChanged() override
@@ -679,6 +695,24 @@ public:
         case SDL_QUIT:
             quitRequested = true;
             break;
+#ifndef __DJGPP__
+#if SDL_MAJOR_VERSION >= 3
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+        case SDL_EVENT_WINDOW_MINIMIZED:
+            windowFocus(false);
+            break;
+        case SDL_EVENT_WINDOW_FOCUS_GAINED:
+            windowFocus(true);
+            break;
+#else
+        case SDL_WINDOWEVENT:
+            if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST || event.window.event == SDL_WINDOWEVENT_MINIMIZED)
+                windowFocus(false);
+            else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
+                windowFocus(true);
+            break;
+#endif
+#endif
         case SDL_KEYDOWN:
         {
 #if SDL_MAJOR_VERSION >= 3
@@ -788,7 +822,7 @@ public:
     void present()
     {
         uint32_t now = SDL_GetTicks();
-        gui.setPausedLabel(isPaused && !gui.active());
+        gui.setPausedLabel((isPaused || backgroundPaused) && !gui.active());
         bool aiming = zapperActive() && !gui.active() && mouseX >= 0;
         bool overlay = gui.visible(now) || aiming;
 #ifdef __DJGPP__
@@ -941,6 +975,7 @@ int main(int argc, char** argv)
     fe.texture = SDL_CreateTexture(fe.renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 256, 240);
     fe.texture565 = SDL_CreateTexture(fe.renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, 256, 240);
     if (fe.settings.getInt("video", "fullscreen", 0)) fe.setVideoMode(4);
+    fe.pauseWhenInBackground = fe.settings.getInt("game", "pause_in_background", 1) != 0;
 #endif
 
     bool audioOn = false;
@@ -975,9 +1010,9 @@ int main(int argc, char** argv)
         fe.checkRequests();
 
         // Menus open or paused: the game waits here (inside its frame)
-        if (fe.gui.active() || fe.isPaused)
+        if (fe.waiting())
         {
-            while (fe.gui.active() || fe.isPaused)
+            while (fe.waiting())
             {
                 fe.updateZapper(false);
                 fe.present();

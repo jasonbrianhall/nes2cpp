@@ -21,9 +21,10 @@ Engine::Engine(const std::vector<uint8_t>& rom)
     size_t chrSize = (rom[5] | (nes2 ? (rom[9] & 0xf0) << 4 : 0)) * (size_t)0x2000;
     mapper = (rom[6] >> 4) | (rom[7] & 0xf0);
     size_t offset = 16 + ((rom[6] & 0x04) ? 512 : 0);
-    if (mapper != 0 && mapper != 1 && mapper != 2 && mapper != 3 && mapper != 5 && mapper != 7 && mapper != 9)
+    if (mapper != 0 && mapper != 1 && mapper != 2 && mapper != 3 && mapper != 4 && mapper != 5 &&
+        mapper != 7 && mapper != 9)
         throw std::runtime_error("unsupported mapper " + std::to_string(mapper) +
-                                 " (supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 5 MMC5, 7 AxROM, 9 MMC2)");
+                                 " (supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 5 MMC5, 7 AxROM, 9 MMC2)");
     if (mapper == 5)
     {
         // PRG-RAM: NES 2.0 says how much (RAM + battery RAM); else the most MMC5 can bank
@@ -58,6 +59,11 @@ Engine::Engine(const std::vector<uint8_t>& rom)
         if (chrSize) ppu->setPagedChr(chrRom.data(), chrRom.size());
         mmc5ApplyChr();
     }
+    if (mapper == 4)
+    {
+        if (chrSize) ppu->setPagedChr(chrRom.data(), chrRom.size());
+        mmc3Apply();
+    }
 
     // Identifies the game in save states (CRC-32 of PRG + CHR)
     uint32_t crc = 0xffffffffu;
@@ -90,6 +96,12 @@ void Engine::powerOnMapping()
     case 7:   // AxROM: 32 KB switchable, bank 0 at power-on
         chunkSize = 0x8000;
         for (int w = 0; w < 4; w++) mapPrg(w, w * 0x2000);
+        break;
+    case 4:   // MMC3: 8 KB chunks; the last two banks at $C000/$E000
+        chunkSize = 0x2000;
+        mmc3.select = 0;
+        if (ppu) mmc3Apply();
+        else { mapPrg(0, 0); mapPrg(1, 0x2000); mapPrg(2, prgSize - 0x4000); mapPrg(3, prgSize - 0x2000); }
         break;
     case 5:   // MMC5: 8 KB chunks; power-on: 8 KB mode, last bank everywhere
         chunkSize = 0x2000;
@@ -172,10 +184,82 @@ void Engine::mmc1Apply()
     ppu->setMirroring(mirror[mmc1Control & 3]);
 }
 
+// ---------------------------------------------------------------- MMC3
+// PRG: R6/R7 8 KB at $8000/$A000 (mode 0) or $C000/$A000 (mode 1, $8000
+// then holds the second-to-last bank); the last bank stays at $E000.
+// CHR: R0/R1 2 KB and R2-R5 1 KB, the halves swapped in CHR mode 1.
+void Engine::mmc3Apply()
+{
+    uint32_t prgSize = (uint32_t)prgRom.size();
+    uint32_t r6 = (mmc3.reg[6] & 0x3f) * 0x2000u, r7 = (mmc3.reg[7] & 0x3f) * 0x2000u;
+    uint32_t secondLast = prgSize - 0x4000;
+    if (mmc3.select & 0x40) { mapPrg(0, secondLast); mapPrg(2, r6); }
+    else { mapPrg(0, r6); mapPrg(2, secondLast); }
+    mapPrg(1, r7);
+    mapPrg(3, prgSize - 0x2000);
+    if (chrRom.empty()) return;
+    uint16_t page[8];
+    const uint8_t* r = mmc3.reg;
+    page[0] = r[0] & 0xfe; page[1] = (r[0] & 0xfe) + 1;
+    page[2] = r[1] & 0xfe; page[3] = (r[1] & 0xfe) + 1;
+    page[4] = r[2]; page[5] = r[3]; page[6] = r[4]; page[7] = r[5];
+    int flip = (mmc3.select & 0x80) ? 4 : 0;
+    for (int k = 0; k < 8; k++)
+    {
+        // one set of pages: the PPU's sprite (A) and background (B) sets get the same
+        ppu->chrPageWrite(false, k ^ flip, page[k], cycle);
+        ppu->chrPageWrite(true, k ^ flip, page[k], cycle);
+    }
+}
+
+// The IRQ counter is clocked when the PPU address line A12 rises: once per
+// drawn line (and the pre-render line) while rendering is on, at dot 260
+// when sprites use $1000 and the background $0000, or dot 324 the other way.
+void Engine::mmc3Scanlines()
+{
+    while (mmc3.nextClock <= 240)
+    {
+        int dot = (ppu->control() & 0x10) ? 324 : 260;
+        int lineStart = mmc3.nextClock == 0 ? Timing::PRERENDER : Timing::lineStart(mmc3.nextClock - 1);
+        int at = lineStart + dot / 3;
+        if (cycle < at) return;
+        mmc3.nextClock++;
+        if (!ppu->renderingOn()) continue;
+        if (mmc3.irqCounter == 0 || mmc3.irqReload)
+        {
+            mmc3.irqCounter = mmc3.irqLatch;
+            mmc3.irqReload = false;
+        }
+        else
+            mmc3.irqCounter--;
+        if (mmc3.irqCounter == 0 && mmc3.irqEnable && !mmc3.irqPending)
+        {
+            mmc3.irqPending = true;
+            irqRaisedAt = at;
+        }
+    }
+}
+
 void Engine::mapperWrite(uint16_t address, uint8_t value)
 {
     switch (mapper)
     {
+    case 4:
+        switch (address & 0xe001)
+        {
+        case 0x8000: mmc3.select = value; mmc3Apply(); break;
+        case 0x8001: mmc3.reg[mmc3.select & 7] = value; mmc3Apply(); break;
+        case 0xa000:
+            if (ppu->mirroringMode() != Mirroring::FourScreen)
+                ppu->setMirroring((value & 1) ? Mirroring::Horizontal : Mirroring::Vertical);
+            break;
+        case 0xa001: break;                       // PRG-RAM protect: ignored (always on)
+        case 0xc000: mmc3.irqLatch = value; break;
+        case 0xc001: mmc3.irqCounter = 0; mmc3.irqReload = true; break;
+        case 0xe000: mmc3.irqEnable = false; mmc3.irqPending = false; break;
+        case 0xe001: mmc3.irqEnable = true; break;
+        }
+        break;
     case 1:
         // Five writes of bit 0 fill the register picked by the last one's address
         if (value & 0x80) { mmc1Shift = 0x10; mmc1Control |= 0x0c; mmc1Apply(); break; }
@@ -425,6 +509,7 @@ void Engine::tick(int cycles)
 {
     cycle += cycles;
     if (mapper == 5) mmc5Scanline();
+    else if (mapper == 4) mmc3Scanlines();
     bool wrapped = false;
     while (cycle >= Timing::CYCLES_PER_FRAME)
     {
@@ -465,6 +550,7 @@ void Engine::endFrame()
     ppu->startVBlank();
     apu.endFrame(audioSamples);
     frames++;
+    if (mapper == 4) mmc3.nextClock = 0;
     if (mapper == 5)
     {
         // A new frame: the 241st line (and the NMI's vector read) acknowledge
@@ -649,7 +735,7 @@ void Engine::continueAsMain(int pc)
 namespace
 {
 const char STATE_MAGIC[8] = {'N', '2', 'C', 'S', 'T', 'A', 'T', 'E'};
-const uint32_t STATE_VERSION = 4;
+const uint32_t STATE_VERSION = 5;
 }
 
 void Engine::checkpoint(int pc)
@@ -700,6 +786,7 @@ void Engine::writeState(std::vector<uint8_t>& out, int pc) const
     uint8_t mmc1[5] = {mmc1Shift, mmc1Control, mmc1Chr0, mmc1Chr1, mmc1Prg};
     w.pod(mmc1);
     w.pod(mmc5);
+    w.pod(mmc3);
     w.pod(inIrq);
     w.bytes(&apu, sizeof(APU));
     ppu->saveState(w);
@@ -728,7 +815,7 @@ bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string
     if (!apply)
     {
         // Trial read of the rest: once the game code is left there's no way back
-        size_t fixed = 4 + 7 + sizeof(ram) + 4 + prgRam.size() + sizeof(wramOffset) + sizeof(mmc5) + 1 +
+        size_t fixed = 4 + 7 + sizeof(ram) + 4 + prgRam.size() + sizeof(wramOffset) + sizeof(mmc5) + sizeof(mmc3) + 1 +
                        sizeof(prgMap) + sizeof(cycle) +
                        sizeof(frames) + sizeof(shiftRegister) + sizeof(strobe) + 5 + sizeof(APU);
         if ((size_t)(r.end - r.p) < fixed) { error = "damaged"; return false; }
@@ -759,6 +846,7 @@ bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string
     r.pod(mmc1);
     mmc1Shift = mmc1[0]; mmc1Control = mmc1[1]; mmc1Chr0 = mmc1[2]; mmc1Chr1 = mmc1[3]; mmc1Prg = mmc1[4];
     r.pod(mmc5);
+    r.pod(mmc3);
     r.pod(inIrq);
     inIrq = false;            // a state is only taken outside interrupt handlers
     r.bytes(&apu, sizeof(APU));

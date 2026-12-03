@@ -1,6 +1,6 @@
 # nes2cpp
 
-Turns an NES ROM (mapper 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 5 MMC5, 7 AxROM, 9 MMC2) into a
+Turns an NES ROM (mapper 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 5 MMC5, 7 AxROM, 9 MMC2) into a
 standalone native program, for desktop (SDL2) or MS-DOS (DJGPP + SDL3's DOS port):
 
 ```
@@ -43,7 +43,8 @@ Sound Blaster via `BLASTER`). Pick a video mode with `SET WARPNES_VIDEO=320x240x
 Controls: arrows, X = A, Z = B, Enter = Start, Right Shift = Select. Esc opens
 the menus (WarpNES style): change keys and joystick buttons for both players
 under Input, the window size or DOS video mode under Video, Reset/Pause/Exit
-under Game. F5-F8 save the game state to slot 1-4, Ctrl+F5-F8 load it.
+under Game. The game pauses (and goes quiet) while its window is in the
+background; Game > Pause in Background turns that off. F5-F8 save the game state to slot 1-4, Ctrl+F5-F8 load it.
 
 Settings and save states live in `~/.config/nes2cpp/` (or `$XDG_CONFIG_HOME/nes2cpp`):
 `<program>.cfg` and `<program>1.sav` ... `<program>4.sav`. A `<program>.cfg` left
@@ -62,7 +63,7 @@ of the embedded ROM), and for testing
 (add `--save-state 150:s.sav` or `--load-state s.sav` to test save states, and
 `--wav sound.wav` to keep the audio).
 
-## Bank-switched games (mappers 1, 2, 3, 5, 7, 9)
+## Bank-switched games (mappers 1, 2, 3, 4, 5, 7, 9)
 
 These skip retrodisasm and go through `converter/banked.py`, which
 disassembles the ROM itself and emits one C++ function per PRG bank
@@ -121,6 +122,10 @@ the converter's 3rd argument (`*_targets.txt`, `data_labels.txt`, ...).
   other layouts is interpreted, then translated once it's in a trace. Writes on consecutive cycles
   aren't ignored as on the real chip, and the PRG-RAM disable bit is ignored.
 - MMC2 (mapper 9, Punch-Out!!): a mirroring change applies to the whole frame.
+- MMC3 (mapper 4): the IRQ counter is clocked once per line at a fixed dot
+  (260, or 324 when the background uses $1000) rather than from every PPU
+  A12 edge, which covers the usual sprite/background layouts; the PRG-RAM
+  protect register is ignored. CHR-RAM boards and the MMC6 aren't tested.
 - MMC5 (mapper 5): PRG and CHR banking in all modes, banked PRG-RAM (size
   from the NES 2.0 header), ExRAM as CPU RAM, the scanline IRQ, the multiplier
   and the PCM channel. Not supported: PRG-RAM mapped at $8000-$DFFF, ExRAM or

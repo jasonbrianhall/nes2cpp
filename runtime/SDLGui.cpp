@@ -677,7 +677,7 @@ private:
 
 // ---------------------------------------------------------------- menus
 enum MenuId {
-    M_RESET = 1, M_PAUSE, M_EXIT,
+    M_RESET = 1, M_PAUSE, M_EXIT, M_BGPAUSE,
     M_SAVE1, M_SAVE2, M_SAVE3, M_SAVE4,
     M_LOAD1, M_LOAD2, M_LOAD3, M_LOAD4,
     M_VIDEO,
@@ -693,6 +693,9 @@ static const std::vector<Menu>& menus()
     static const std::vector<Menu> m = {
         { "Game", { { "Reset", "Ctrl+R", M_RESET },
                     { "Pause", "Ctrl+P", M_PAUSE },
+#ifndef __DJGPP__
+                    { "Pause in Background", "", M_BGPAUSE },
+#endif
                     { nullptr, nullptr, 0 },
                     { "Save State 1", "F5", M_SAVE1 },
                     { "Save State 2", "F6", M_SAVE2 },
@@ -720,6 +723,7 @@ static bool needsGame(int) { return false; }
 static const char* itemKeys(const MenuItem& it, GuiHost& host)
 {
     if (it.id == M_PAUSE) return host.paused() ? "On" : "Ctrl+P";
+    if (it.id == M_BGPAUSE) return host.pauseInBackground() ? "On" : "Off";
     if (it.id >= M_LOAD1 && it.id <= M_LOAD4 && !host.stateExists(it.id - M_LOAD1 + 1)) return "empty";
     if (it.id == M_ZAPPER) {
         switch (host.zapperSetting()) {
@@ -878,6 +882,7 @@ void Gui::runMenuItem(int menu, int item)
         case M_EXIT: host.quit(); break;
         case M_RESET: host.resetGame(); close(); break;
         case M_PAUSE: host.setPaused(!host.paused()); close(); break;
+        case M_BGPAUSE: host.setPauseInBackground(!host.pauseInBackground()); break;
         case M_SAVE1: case M_SAVE2: case M_SAVE3: case M_SAVE4:
             close();                      // the game runs on to a safe point and saves
             host.saveState(it.id - M_SAVE1 + 1);

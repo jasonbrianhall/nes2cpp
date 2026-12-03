@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-nes2cpp static converter for bank-switched ROMs (mappers 0, 1, 2, 3, 5, 7, 9).
+nes2cpp static converter for bank-switched ROMs (mappers 0, 1, 2, 3, 4, 5, 7, 9).
 
 Usage: python3 banked.py game.nes OUTPUT_DIR [--trace game.trace] [--ini game.ini]
 
@@ -53,16 +53,16 @@ class Rom:
         self.mapper = (data[6] >> 4) | (data[7] & 0xf0)
         offset = 16 + (512 if data[6] & 0x04 else 0)
         self.prg = data[offset:offset + self.prg_size]
-        if self.mapper not in (0, 1, 2, 3, 5, 7, 9):
+        if self.mapper not in (0, 1, 2, 3, 4, 5, 7, 9):
             sys.exit(f"mapper {self.mapper} is not supported "
-                     "(0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 5 MMC5, 7 AxROM, 9 MMC2)")
+                     "(0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 5 MMC5, 7 AxROM, 9 MMC2)")
         # MMC1 games normally run in its power-on mode, which is laid out
         # like UxROM (16 KB switchable at $8000, last bank fixed at $C000)
         self.uxrom_like = self.mapper in (1, 2)
         # Must match Engine's chunkSize / chunkFor
         if self.uxrom_like:
             self.chunk_size = 0x4000
-        elif self.mapper in (5, 9):
+        elif self.mapper in (4, 5, 9):
             self.chunk_size = 0x2000
         else:
             self.chunk_size = min(self.prg_size, 0x8000)
@@ -79,11 +79,13 @@ class Rom:
         # back to the dispatcher after a mapper write)?
         # MMC5 (8 KB mode): all four 8 KB windows switch, including $E000;
         # a chunk is one 8 KB bank, and code only runs on within its window
-        self.prg_switchable = self.mapper in (1, 2, 5, 7, 9)
+        # MMC3: 8 KB banks; the last is always at $E000, the second-to-last at
+        # $C000 or $8000 (PRG mode), the rest switch
+        self.prg_switchable = self.mapper in (1, 2, 4, 5, 7, 9)
 
     def same_window(self, a, b):
         """Can code run on from address a to address b without changing bank?"""
-        return self.mapper != 5 or ((a ^ b) & 0xe000) == 0
+        return self.mapper not in (4, 5) or ((a ^ b) & 0xe000) == 0
 
     def byte(self, chunk, addr):
         if self.mapper == 9:
@@ -107,6 +109,11 @@ class Rom:
         bank selected at run time (fixed bank calling into $8000-$BFFF)."""
         if target < 0x8000:
             return None
+        if self.mapper == 4:
+            # Only $E000 is fixed in both PRG modes ($C000 holds R6 in mode 1)
+            if target >= 0xe000:
+                return self.chunks - 1
+            return src_chunk if ((src_addr ^ target) & 0xe000) == 0 else None
         if self.mapper == 5:
             return src_chunk if self.same_window(src_addr, target) else None
         if self.uxrom_like or self.mapper == 9:
@@ -119,8 +126,8 @@ class Rom:
         return src_chunk
 
     def power_on_chunk(self):
-        if self.mapper == 5:
-            return self.chunks - 1           # $5117 = $FF at power-on
+        if self.mapper in (4, 5):
+            return self.chunks - 1           # the last bank is at $E000 at power-on
         return self.fixed if self.uxrom_like or self.mapper == 9 else 0
 
 
@@ -481,6 +488,12 @@ class Disassembler:
             return False
         if ins.mode not in ('abs', 'abx', 'aby'):
             return False
+        if self.rom.mapper == 4:
+            # $8000/$8001 switch PRG; the last bank never moves
+            if ins.chunk == self.rom.chunks - 1:
+                return False
+            reach = 0 if ins.mode == 'abs' else 0xff
+            return ins.operand <= 0x9fff and ins.operand + reach >= 0x8000
         if self.rom.mapper == 5:
             # $5114-$5117 switch the PRG windows
             reach = 0 if ins.mode == 'abs' else 0xff
@@ -532,6 +545,8 @@ class Emitter:
     def touches_io(self, ins):
         if ins.mode in ('abs', 'abx', 'aby'):
             base = ins.operand
+            if self.rom.mapper == 4 and ins.name in ('sta', 'stx', 'sty') and base + 0xff >= 0x8000:
+                return True   # MMC3 registers: CHR banks and the IRQ need exact cycles
             return self.IO_LO <= base <= self.IO_HI or (base < self.IO_LO and base + 255 >= self.IO_LO)
         return ins.mode in ('izx', 'izy')
 

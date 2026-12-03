@@ -59,6 +59,8 @@ public:
     void chrPageWrite(bool setB, int page, uint16_t bank1k, int cycle);   // page 0-7: $0000-$1FFF
     void chrLastSet(bool setB, int cycle);
     bool renderingOn() const { return (mask & 0x18) != 0; }
+    uint8_t control() const { return ctrl; }
+    Mirroring mirroringMode() const { return mirroring; }
 
     // Zapper light sensor aimed at picture pixel (x, y), at this CPU cycle
     // of the frame
