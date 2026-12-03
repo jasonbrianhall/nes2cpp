@@ -94,24 +94,35 @@ static bool writeFile(const std::string& path, const std::vector<uint8_t>& data)
 }
 
 // ---------------------------------------------------------------- file places
-// The program's name without directory or extension ("build/popeye/popeye" -> "popeye")
+// Drop a program extension (.exe on Windows/DOS). Only that one: names such
+// as "Super_Mario_Bros._3_U_PRG1_" have dots that belong to the name.
+static std::string dropExe(const std::string& p)
+{
+    size_t slash = p.find_last_of("/\\");
+    size_t start = slash == std::string::npos ? 0 : slash + 1;
+    if (p.size() >= start + 5)
+    {
+        std::string ext = p.substr(p.size() - 4);
+        for (auto& ch : ext) ch = (char)std::tolower((unsigned char)ch);
+        if (ext == ".exe") return p.substr(0, p.size() - 4);
+    }
+    return p;
+}
+
+// The program's name without directory or .exe ("build/popeye/popeye" -> "popeye")
 static std::string programName(const char* argv0)
 {
     std::string p = argv0 && *argv0 ? argv0 : "game";
     size_t slash = p.find_last_of("/\\");
     if (slash != std::string::npos) p = p.substr(slash + 1);
-    size_t dot = p.find_last_of('.');
-    if (dot != std::string::npos && dot > 0) p = p.substr(0, dot);
+    p = dropExe(p);
     return p.empty() ? "game" : p;
 }
 
 // The program's path without extension (old place of the settings file)
 static std::string programStem(const char* argv0)
 {
-    std::string p = argv0 && *argv0 ? argv0 : "game";
-    size_t slash = p.find_last_of("/\\"), dot = p.find_last_of('.');
-    if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) p = p.substr(0, dot);
-    return p;
+    return dropExe(argv0 && *argv0 ? argv0 : "game");
 }
 
 static bool makeDir(const std::string& path)
