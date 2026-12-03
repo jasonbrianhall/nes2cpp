@@ -60,22 +60,33 @@ of the embedded ROM), and for testing
 
 These skip retrodisasm and go through `converter/banked.py`, which
 disassembles the ROM itself and emits one C++ function per PRG bank
-(`gen/GameChunk<N>.cpp`). Everything is still static C++. To find the code,
-play the game once in the recorder (a build tool; it is not part of the
-converted game):
+(`gen/GameChunk<N>.cpp`). It can't always tell which bank a call into the
+switchable window lands in, or where a computed jump goes. Code it didn't
+translate still runs: the game has a 6502 interpreter for it (and for code
+the game copies into RAM), slower but correct, and logs that ROM code to
+`~/.config/nes2cpp/<program>.trace` (DOS: `GAME.TRC`). `make` reads that file
+automatically, so each build after you play translates more of the game:
+
+```sh
+make ROM=ducktales.nes           # convert and build
+build/ducktales/ducktales        # play; untranslated code is interpreted and logged
+make ROM=ducktales.nes           # rebuild: the logged code is now translated too
+```
+
+To get more translated before playing, record a session in the recorder (a
+build tool; it is not part of the converted game):
 
 ```sh
 make trace ROM=ducktales.nes     # play, Alt+X to quit; saved/merged into ducktales.trace
-make ROM=ducktales.nes           # convert using the record
 ```
 
-Play every level you can; record more sessions any time, they add up (quit
-with Alt+X or close the window so the record is written). Save states work in
-the recorder too: save before a fork in the game, play one way, load, play the
-other. They're kept apart from the game's (`<game>-trace1.sav` ...). If the
-converted game stops with `no translated code for $8792 in PRG chunk 6`, record
-that part of the game again, or add `6:$8792` under `[code]` in the `.ini`.
-`CONVERTER=banked` uses this path for NROM games too.
+Recordings add up across sessions, and save states work in the recorder too:
+save before a fork in the game, play one way, load, play the other (they're
+kept apart from the game's, `<game>-trace1.sav` ...). The record is next to the
+ROM by default; use others from anywhere with
+`make ROM=... TRACE="ducktales.trace ~/elsewhere/ducktales.trace"` (`make trace`
+adds to the first). All `.trace` files are plain text and can also just be
+concatenated. `CONVERTER=banked` uses this path for NROM games too.
 
 ## When the converter flags something
 
@@ -101,11 +112,10 @@ the converter's 3rd argument (`*_targets.txt`, `data_labels.txt`, ...).
 
 - MMC1 (mapper 1): the converter assumes the power-on layout (16 KB switchable
   at $8000, last bank fixed at $C000), which most games keep; code run in the
-  other layouts is found through `make trace`. Writes on consecutive cycles
+  other layouts is interpreted, then translated once it's in a trace. Writes on consecutive cycles
   aren't ignored as on the real chip, and the PRG-RAM disable bit is ignored.
-- MMC2 (mapper 9, Punch-Out!!): running code from one of the last three PRG
-  banks while it's switched into $8000 isn't supported, and a mirroring change
-  applies to the whole frame.
+- MMC2 (mapper 9, Punch-Out!!): a mirroring change applies to the whole frame.
+  (Code from one of the last three PRG banks switched into $8000 is interpreted.)
 - Timing is approximate: cycles are counted per loop, not per instruction. NMI
   fires at frame boundaries inside game loops. Raster tricks that need exact
   cycle timing won't be exact; sprite-0 splits and mid-frame scroll writes work.

@@ -12,6 +12,8 @@
 #include "PPU.hpp"
 #include "GameDataPointers.hpp"   // generated
 
+class CodeLog;
+
 // Runs translated game code (Game.cpp) against an emulated NES memory map.
 //
 // Execution model: code(0) runs the RESET handler. The translator puts
@@ -88,8 +90,22 @@ public:
     int chunkFor(uint16_t address) const;
     int runChunk(int chunk, int pc);              // generated: Game.cpp
     template <int N> int chunk(int pc);           // generated: GameChunk<N>.cpp
-    int unknownCode(int chunk, int pc);           // reports and exits
+    int unknownCode(int chunk, int pc);           // no translation: interprets it
     bool interruptUsesStack = false;              // NMI pushes PC/P like a real 6502
+
+    // ---- Interpreter (Interpreter.cpp) for code without a translation:
+    // ROM code the converter didn't find, and code copied into RAM
+    static constexpr int RTI_RESULT = -1, BRK_RESULT = -2;
+    // Addresses each chunk's native code can be entered at (sorted), set by
+    // the generated code(); nullptr: interpret everything (the recorder)
+    struct NativeEntries { int chunks; const uint16_t* const* table; const int* count; };
+    const NativeEntries* native = nullptr;
+    bool hasNative(int chunk, int pc) const;
+    // Runs 6502 code from pc until it reaches native code (returns that
+    // address) or RTI (returns RTI_RESULT)
+    int interpret(int pc);
+    // Where interpreted ROM code is logged, so the next build translates it
+    CodeLog* codeLog = nullptr;
 
     // Save states: generated code checks `suspend` at every jump and calls
     // checkpoint(pc) with the address it is about to run. code(2) resumes at

@@ -43,6 +43,7 @@ unsigned _stklen = 1024 * 1024;
 #endif
 
 #include "Engine.hpp"
+#include "Interpreter.hpp"
 #include "SDLGui.hpp"
 #include "SDLInput.hpp"
 #include "SimpleINI.hpp"
@@ -176,6 +177,18 @@ static std::string batteryPath(const std::string& dir, const std::string& name)
     return dir + base + ".SAV";
 #else
     return dir + name + ".sav";
+#endif
+}
+
+// Code the game interpreted (no translation): <dir><program>.trace (DOS: GAME.TRC)
+static std::string playTracePath(const std::string& dir, const std::string& name)
+{
+#ifdef __DJGPP__
+    std::string base = name.substr(0, 8);
+    for (auto& ch : base) ch = (char)std::toupper((unsigned char)ch);
+    return dir + base + ".TRC";
+#else
+    return dir + name + ".trace";
 #endif
 }
 
@@ -355,6 +368,7 @@ public:
     // Battery RAM: what's in the .sav file now, and when it was last compared
     std::vector<uint8_t> batterySaved;
     uint32_t batteryChecked = 0;
+    uint32_t traceSaved = 0;              // code record last written
     SDL_Window* window = nullptr;
     bool quitRequested = false, resetRequested = false, isPaused = false;
     // Zapper: aimed with the mouse, left button fires
@@ -544,6 +558,17 @@ public:
         std::vector<uint8_t> data(ram, ram + Engine::BATTERY_RAM_SIZE);
         if (writeFile(batteryPath(dataDir, name), data)) batterySaved.swap(data);
         else std::fprintf(stderr, "cannot write %s\n", batteryPath(dataDir, name).c_str());
+    }
+
+    // Code record (interpreted code / make trace): written every few seconds
+    // when it grew, and on exit
+    void saveTrace(bool now)
+    {
+        if (!engine.codeLog) return;
+        uint32_t t = SDL_GetTicks();
+        if (!now && t - traceSaved < 10000) return;
+        traceSaved = t;
+        if (engine.codeLog->hasChanges()) engine.codeLog->save();
     }
 
     // ---- save states (hotkeys and the Game menu)
@@ -850,6 +875,19 @@ int main(int argc, char** argv)
     std::unique_ptr<Engine> enginePtr(new Engine(rom));
     Engine& engine = *enginePtr;
 
+    // Code record: make trace (NES2CPP_TRACE) logs everything the recorder
+    // runs; a converted game logs code it had to interpret so the next build
+    // translates it (not in headless test runs unless NES2CPP_TRACE is set)
+    std::string dataDir = dataDirectory(argv[0]), name = programName(argv[0]);
+    const char* stateName = std::getenv("NES2CPP_STATE_NAME");
+    if (stateName && *stateName) name = stateName;
+    std::unique_ptr<CodeLog> codeLog;
+    if (const char* trace = std::getenv("NES2CPP_TRACE"))
+        codeLog.reset(new CodeLog(trace, true));
+    else if (!headlessOut)
+        codeLog.reset(new CodeLog(playTracePath(dataDir, name), false));
+    engine.codeLog = codeLog.get();
+
     if (headlessOut)
         return runHeadless(engine, headlessFrames, headlessOut, presses, saveAt,
                            saveFile.empty() ? nullptr : saveFile.c_str(), loadFile);
@@ -860,12 +898,10 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::string dataDir = dataDirectory(argv[0]), name = programName(argv[0]);
-    // make trace: the recorder is called "recorder" for every game, so it
-    // names its save states after the game (<game>-trace1.sav ...)
-    const char* stateName = std::getenv("NES2CPP_STATE_NAME");
-    std::unique_ptr<FrontEnd> fePtr(new FrontEnd(engine, configPath(dataDir, name), oldConfigPath(argv[0]),
-                                                 dataDir, stateName && *stateName ? stateName : name));
+    // (make trace: the recorder is called "recorder" for every game, so it
+    // names its save states and battery file after the game: <game>-trace1.sav ...)
+    std::unique_ptr<FrontEnd> fePtr(new FrontEnd(engine, configPath(dataDir, programName(argv[0])),
+                                                 oldConfigPath(argv[0]), dataDir, name));
     FrontEnd& fe = *fePtr;
 
 #ifdef __DJGPP__
@@ -914,6 +950,7 @@ int main(int argc, char** argv)
     engine.onFrame = [&]() {
         fe.finishSave();
         fe.saveBattery(false);
+        fe.saveTrace(false);
         fe.pumpEvents();
         fe.checkRequests();
 
@@ -946,6 +983,10 @@ int main(int argc, char** argv)
 
     try { engine.run(); } catch (const Engine::Quit&) {}
     fe.saveBattery(true);
+    fe.saveTrace(true);
+    if (engine.codeLog && !std::getenv("NES2CPP_TRACE") && engine.codeLog->added())
+        std::printf("%zu instructions ran interpreted (not translated yet); logged in %s for the next build\n",
+                    engine.codeLog->added(), engine.codeLog->file().c_str());
 
     fe.inputConfig.closeJoysticks();
     if (audioOn) SDL_CloseAudio();

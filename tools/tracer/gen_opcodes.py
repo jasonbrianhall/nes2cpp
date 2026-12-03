@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate opcodes.inc (the recorder's decode table) from converter/opcodes6502.py."""
+"""Regenerate runtime/Opcodes.inc (the interpreter's decode table) from converter/opcodes6502.py."""
 import os, sys
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, '..', '..', 'converter'))
@@ -13,4 +13,4 @@ for op in range(256):
         lines.append(f"{{ \"{mn}\", \"{mode}\", {cyc} }}, // ${op:02X}")
     else:
         lines.append(f"{{ nullptr, nullptr, 0 }}, // ${op:02X} (undocumented)")
-open(os.path.join(here, 'opcodes.inc'), 'w').write('\n'.join(lines) + '\n')
+open(os.path.join(here, "..", "..", "runtime", "Opcodes.inc"), "w").write('\n'.join(lines) + '\n')

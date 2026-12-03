@@ -48,13 +48,19 @@ BIN      := $(OUT)/$(BIN_NAME)
 DOS_EXE  := $(OUT)/dos/$(DOS_NAME).EXE
 DISASM   := $(if $(ASM),$(ASM),$(OUT)/$(GAME).asm)
 ANNOTATIONS ?= $(wildcard $(basename $(ROM)).ini)
+# Code record(s): one or more files (TRACE="a.trace /elsewhere/b.trace");
+# make trace adds to the first
 TRACE    ?= $(basename $(ROM)).trace
+# Code the converted game had to interpret (not translated) is logged here
+# while you play; the next build translates it too
+CONFIG_DIR := $(if $(XDG_CONFIG_HOME),$(XDG_CONFIG_HOME),$(HOME)/.config)/nes2cpp
+PLAY_TRACE := $(wildcard $(CONFIG_DIR)/$(BIN_NAME).trace)
 MAPPER   := $(if $(ROM),$(shell $(PYTHON) tools/rominfo.py $(ROM) 2>/dev/null))
 CONVERTER ?= banked
 RECORDER := $(OUT)/recorder
 
 RUNTIME_SRC := $(filter-out runtime/main.cpp,$(wildcard runtime/*.cpp)) runtime/main.cpp
-RUNTIME_HDR := $(wildcard runtime/*.hpp)
+RUNTIME_HDR := $(wildcard runtime/*.hpp runtime/*.inc)
 
 .PHONY: all dos dos-run run clean distclean example example-dos check-rom tools trace
 
@@ -90,9 +96,10 @@ $(CONVERTER_STAMP):
 	@touch $@
 
 ifeq ($(CONVERTER),banked)
-$(GEN)/Game.cpp: $(CONVERTER_STAMP) $(ROM) $(ANNOTATIONS) $(wildcard $(TRACE)) $(wildcard converter/*.py)
+$(GEN)/Game.cpp: $(CONVERTER_STAMP) $(ROM) $(ANNOTATIONS) $(wildcard $(TRACE)) $(PLAY_TRACE) $(wildcard converter/*.py)
 	@mkdir -p $(GEN)
-	$(PYTHON) converter/banked.py $(ROM) $(GEN) $(if $(wildcard $(TRACE)),--trace $(TRACE)) \
+	$(PYTHON) converter/banked.py $(ROM) $(GEN) $(foreach t,$(wildcard $(TRACE)),--trace $(t)) \
+	    $(if $(PLAY_TRACE),--trace $(PLAY_TRACE)) \
 	    $(if $(ANNOTATIONS),--ini $(ANNOTATIONS)) > $(OUT)/convert.log
 	@grep -vE "^  [$$]" $(OUT)/convert.log
 else
@@ -120,13 +127,13 @@ run: all
 # Interprets the ROM on the normal runtime and records which code runs (build
 # tool only; converted games don't contain it). Play, then quit (Alt+X): the
 # record is merged into $(TRACE). ARGS="--headless N x.ppm --press ..." works too.
-$(RECORDER): $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) tools/tracer/Recorder.cpp tools/tracer/opcodes.inc
+$(RECORDER): $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) tools/tracer/Recorder.cpp runtime/Opcodes.inc
 	@test -n "$(SDL_LIBS)" || (echo "SDL2 not found (sdl2-config). Install libsdl2-dev / brew install sdl2." && exit 1)
-	$(CXX) $(CXXFLAGS) $(SDL_CFLAGS) -Iruntime -Itools/tracer/stub -Itools/tracer $(RUNTIME_SRC) \
+	$(CXX) $(CXXFLAGS) $(SDL_CFLAGS) -Iruntime -Itools/tracer/stub $(RUNTIME_SRC) \
 	    tools/tracer/Recorder.cpp $(ROMDATA) $(SDL_LIBS) -o $@
 
 trace: check-rom $(RECORDER)
-	NES2CPP_TRACE=$(abspath $(TRACE)) NES2CPP_STATE_NAME=$(BIN_NAME)-trace $(RECORDER) $(ARGS)
+	NES2CPP_TRACE=$(abspath $(firstword $(TRACE))) NES2CPP_STATE_NAME=$(BIN_NAME)-trace $(RECORDER) $(ARGS)
 
 # ---------------------------------------------------------------- MS-DOS (DJGPP + SDL3)
 dos: check-rom $(GEN)/Game.cpp $(ROMDATA)

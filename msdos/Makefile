@@ -264,7 +264,7 @@ OPT       = -O2 -march=i486 -mtune=i586 -fomit-frame-pointer
 CXXFLAGS  = -std=gnu++17 $(OPT) -w -Icompat -I$(SDL)/include -I. -I../runtime -I$(GEN)
 CFLAGS    = -std=gnu99 $(OPT) -w -I$(SDL)/include
 
-RUNTIME   = APU Engine MemoryAccess PPU SDLGui SDLInput SimpleINI main
+RUNTIME   = APU Engine Interpreter MemoryAccess PPU SDLGui SDLInput SimpleINI main
 OBJS = $(addprefix $(OUT)/obj/,$(addsuffix .o,$(RUNTIME))) \
        $(OUT)/obj/DOSVideo.o $(OUT)/obj/sdl2_compat.o \
        $(patsubst $(GEN)/%.cpp,$(OUT)/obj/%.o,$(wildcard $(GEN)/*.cpp)) $(OUT)/obj/rom_data.o

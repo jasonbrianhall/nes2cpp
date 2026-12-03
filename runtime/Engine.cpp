@@ -109,12 +109,8 @@ int Engine::chunkFor(uint16_t address) const
 
 int Engine::unknownCode(int chunkIndex, int pc)
 {
-    std::fprintf(stderr,
-        "fatal: no translated code for $%04X in PRG chunk %d (bank switched to it at run time).\n"
-        "Record it with 'make trace ROM=...' (play the part of the game that crashed),\n"
-        "or add it to the game's .ini under [code] as  %d:$%04X\n",
-        pc & 0xffff, chunkIndex, chunkIndex, pc & 0xffff);
-    std::exit(1);
+    (void)chunkIndex;
+    return interpret(pc);     // logged (codeLog) so the next build translates it
 }
 
 // MMC1: the registers as they are now -> PRG/CHR mapping and mirroring

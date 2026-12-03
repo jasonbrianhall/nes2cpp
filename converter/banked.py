@@ -482,6 +482,7 @@ class Emitter:
         self.dis = dis
         self.rom = dis.rom
         self.resume_points = set()     # JUMP targets in the chunk being written
+        self.native_entries = {}       # chunk -> addresses its function can be entered at
 
     # ---------------------------------------------------------------- helpers
     @staticmethod
@@ -580,7 +581,9 @@ class Emitter:
                     out.append(f"{TAB}{self.goto(ins, ins.next)}")
         out += ["}", ""]
         # entry points, plus every JUMP target (a loaded save state resumes there)
-        for a in sorted(set(entries) | (self.resume_points & labels)):
+        cases = sorted(set(entries) | (self.resume_points & labels))
+        self.native_entries[chunk] = cases    # the interpreter hands back at these
+        for a in cases:
             head.append(f"{TAB}case 0x{a:04x}: goto L_{a:04X};")
         head += [f"{TAB}default: return unknownCode({chunk}, pc);", f"{TAB}}}", ""]
         return "\n".join(head + out), len(instructions)
@@ -666,24 +669,38 @@ class Emitter:
                 f"{self.rom.chunks} chunk(s) of {self.rom.chunk_size // 1024} KB.",
                 "", "#include <cstdio>", "#include <cstdlib>", "", "#include \"Game.hpp\"", ""]
         game += [f"template <> int Engine::chunk<{c}>(int pc);" for c in used]
+        # Where native code can be entered (the interpreter runs the rest)
+        game += ["", "namespace", "{"]
+        for c in used:
+            cases = self.native_entries.get(c, [])
+            body = ", ".join(f"0x{a:04x}" for a in cases) or "0"
+            game.append(f"const uint16_t kNative{c}[] = {{{body}}};")
+        tables = ", ".join(f"kNative{c}" if c in used and self.native_entries.get(c) else "nullptr"
+                           for c in range(self.rom.chunks))
+        counts = ", ".join(str(len(self.native_entries.get(c, []))) if c in used else "0"
+                           for c in range(self.rom.chunks))
+        game += [f"const uint16_t* const kNativeTable[{self.rom.chunks}] = {{{tables}}};",
+                 f"const int kNativeCount[{self.rom.chunks}] = {{{counts}}};",
+                 f"const Engine::NativeEntries kNative = {{{self.rom.chunks}, kNativeTable, kNativeCount}};",
+                 "}"]
         game += ["", "int Engine::runChunk(int chunkIndex, int pc)", "{", f"{TAB}switch (chunkIndex)", f"{TAB}{{"]
         game += [f"{TAB}case {c}: return chunk<{c}>(pc);" for c in used]
         game += [f"{TAB}default: return unknownCode(chunkIndex, pc);", f"{TAB}}}", "}", "",
                  "void Engine::code(int mode)", "{",
                  f"{TAB}interruptUsesStack = true;",
                  f"{TAB}resumable = true;   // mode 2: continue a loaded save state",
+                 f"{TAB}native = &kNative;",
                  f"{TAB}int pc = mode == 2 ? resumePc : readWord(mode == 0 ? 0xfffc : 0xfffa);",
                  f"{TAB}for (;;)", f"{TAB}{{",
                  f"{TAB}{TAB}if (pc == {RTI_RESULT}) return;",
                  f"{TAB}{TAB}if (pc == {BRK_RESULT}) {{ std::fprintf(stderr, \"fatal: BRK\\n\"); std::exit(1); }}",
-                 f"{TAB}{TAB}if (pc < 0x8000)",
-                 f"{TAB}{TAB}{{",
-                 f"{TAB}{TAB}{TAB}std::fprintf(stderr, \"fatal: jump to $%04X (code in RAM can't be translated)\\n\", pc);",
-                 f"{TAB}{TAB}{TAB}std::exit(1);",
-                 f"{TAB}{TAB}}}",
                  f"{TAB}{TAB}if (mode == 1 && interruptLeft()) continueAsMain(pc);   // NMI returned past its frame",
                  f"{TAB}{TAB}if (suspend) checkpoint(pc);",
-                 f"{TAB}{TAB}pc = runChunk(chunkFor((uint16_t)pc), pc);",
+                 f"{TAB}{TAB}int chunkIndex = pc >= 0x8000 ? chunkFor((uint16_t)pc) : -1;",
+                 f"{TAB}{TAB}if (chunkIndex < 0 || !hasNative(chunkIndex, pc))",
+                 f"{TAB}{TAB}{TAB}pc = interpret(pc);   // code in RAM, or not translated (logged for the next build)",
+                 f"{TAB}{TAB}else",
+                 f"{TAB}{TAB}{TAB}pc = runChunk(chunkIndex, pc);",
                  f"{TAB}}}", "}", ""]
         with open(os.path.join(outdir, "Game.cpp"), 'w') as f:
             f.write("\n".join(game))
@@ -728,8 +745,9 @@ def main():
     unresolved = {t: callers for t, callers in dis.unresolved.items() if not dis.traced_entries.get(t)}
     if unresolved:
         print(f"\n{len(unresolved)} call/jump target(s) in the switchable window whose bank depends on "
-              f"run time and that the code record never reached. If the game stops at one, "
-              f"run make trace and play that part, or add  bank:$addr  under [code] in the .ini (list in convert.log):")
+              f"run time and that the code record never reached. They run interpreted (slower) "
+              f"until a build includes them: the game logs them to ~/.config/nes2cpp/<game>.trace, "
+              f"which make reads (list in convert.log):")
         for t in sorted(unresolved):
             callers = ', '.join(f"${a:04X}" for _, a in sorted(unresolved[t])[:4])
             print(f"  ${t:04X}  (from {callers})")
