@@ -114,6 +114,7 @@ void Engine::code(int mode)
 
     for (;;)
     {
+        if (mode == 1 && interruptLeft()) continueAsMain(pc);   // NMI returned past its frame
         if (suspend) checkpoint(pc);
         int chunkIndex = pc >= 0x8000 ? chunkFor(pc) : -1;
         if (chunkIndex < 0)

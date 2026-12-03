@@ -57,6 +57,11 @@ void PPU::setChr(const uint8_t* data)
     std::memcpy(chr, data, sizeof(chr));
 }
 
+void PPU::setChrHalf(int half, const uint8_t* data)
+{
+    std::memcpy(chr + (half & 1) * 0x1000, data, 0x1000);
+}
+
 void PPU::setMmc2(const uint8_t* chrRomData, size_t size)
 {
     chrRom = size ? chrRomData : nullptr;

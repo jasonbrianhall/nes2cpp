@@ -1,6 +1,6 @@
 # nes2cpp
 
-Turns an NES ROM (mapper 0 NROM, 2 UxROM, 3 CNROM, 7 AxROM, 9 MMC2) into a
+Turns an NES ROM (mapper 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 7 AxROM, 9 MMC2) into a
 standalone native program, for desktop (SDL2) or MS-DOS (DJGPP + SDL3's DOS port):
 
 ```
@@ -43,7 +43,11 @@ under Game. F5-F8 save the game state to slot 1-4, Ctrl+F5-F8 load it.
 Settings and save states live in `~/.config/nes2cpp/` (or `$XDG_CONFIG_HOME/nes2cpp`):
 `<program>.cfg` and `<program>1.sav` ... `<program>4.sav`. A `<program>.cfg` left
 next to the program by older builds is carried over. On DOS they stay next to
-the EXE: `GAME.CFG`, `GAME1.SAV` ... (8.3 names). Save states need the default
+the EXE: `GAME.CFG`, `GAME1.SAV` ... (8.3 names).
+
+Games with a battery (Final Fantasy, Zelda, ...) keep their cartridge RAM in
+`<program>.sav` (DOS: `GAME.SAV`): the raw 8 KB, the same file other emulators
+use. It's read at start and written every few seconds when it changed, and on exit. Save states need the default
 (banked) converter; a state only loads in the same build of the same game.
 Game controllers and DOS gameport joysticks work too.
 
@@ -52,7 +56,7 @@ of the embedded ROM), and for testing
 `--headless 300 shot.ppm --press 60-65:START --press 100-200:RIGHT+A`
 (add `--save-state 150:s.sav` or `--load-state s.sav` to test save states).
 
-## Bank-switched games (mappers 2, 3, 7, 9)
+## Bank-switched games (mappers 1, 2, 3, 7, 9)
 
 These skip retrodisasm and go through `converter/banked.py`, which
 disassembles the ROM itself and emits one C++ function per PRG bank
@@ -95,6 +99,10 @@ the converter's 3rd argument (`*_targets.txt`, `data_labels.txt`, ...).
 
 ## Limits
 
+- MMC1 (mapper 1): the converter assumes the power-on layout (16 KB switchable
+  at $8000, last bank fixed at $C000), which most games keep; code run in the
+  other layouts is found through `make trace`. Writes on consecutive cycles
+  aren't ignored as on the real chip, and the PRG-RAM disable bit is ignored.
 - MMC2 (mapper 9, Punch-Out!!): running code from one of the last three PRG
   banks while it's switched into $8000 isn't supported, and a mirroring change
   applies to the whole frame.

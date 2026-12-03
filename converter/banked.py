@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-nes2cpp static converter for bank-switched ROMs (mappers 0, 2, 3, 7, 9).
+nes2cpp static converter for bank-switched ROMs (mappers 0, 1, 2, 3, 7, 9).
 
 Usage: python3 banked.py game.nes OUTPUT_DIR [--trace game.trace] [--ini game.ini]
 
@@ -50,17 +50,21 @@ class Rom:
         self.mapper = (data[6] >> 4) | (data[7] & 0xf0)
         offset = 16 + (512 if data[6] & 0x04 else 0)
         self.prg = data[offset:offset + self.prg_size]
-        if self.mapper not in (0, 2, 3, 7, 9):
-            sys.exit(f"mapper {self.mapper} is not supported (0 NROM, 2 UxROM, 3 CNROM, 7 AxROM, 9 MMC2)")
+        if self.mapper not in (0, 1, 2, 3, 7, 9):
+            sys.exit(f"mapper {self.mapper} is not supported "
+                     "(0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 7 AxROM, 9 MMC2)")
+        # MMC1 games normally run in its power-on mode, which is laid out
+        # like UxROM (16 KB switchable at $8000, last bank fixed at $C000)
+        self.uxrom_like = self.mapper in (1, 2)
         # Must match Engine's chunkSize / chunkFor
-        if self.mapper == 2:
+        if self.uxrom_like:
             self.chunk_size = 0x4000
         elif self.mapper == 9:
             self.chunk_size = 0x2000
         else:
             self.chunk_size = min(self.prg_size, 0x8000)
         self.chunks = max(1, self.prg_size // self.chunk_size)
-        self.fixed = self.chunks - 1 if self.mapper == 2 else None
+        self.fixed = self.chunks - 1 if self.uxrom_like else None
         if self.mapper == 9:
             # 8 KB banks switch at $8000; the last three, fixed at $A000-$FFFF,
             # are one chunk so code can run on from one into the next
@@ -70,7 +74,7 @@ class Rom:
             self.fixed = self.chunks - 1
         # PRG can change while code in a chunk runs (so the chunk must hand
         # back to the dispatcher after a mapper write)?
-        self.prg_switchable = self.mapper in (2, 7, 9)
+        self.prg_switchable = self.mapper in (1, 2, 7, 9)
 
     def byte(self, chunk, addr):
         if self.mapper == 9:
@@ -83,7 +87,7 @@ class Rom:
         """Can code of this chunk sit at this CPU address?"""
         if addr < 0x8000 or addr > 0xffff:
             return False
-        if self.mapper == 2:
+        if self.uxrom_like:
             return addr >= 0xc000 if chunk == self.fixed else addr < 0xc000
         if self.mapper == 9:
             return addr >= 0xa000 if chunk == self.fixed else addr < 0xa000
@@ -94,8 +98,8 @@ class Rom:
         bank selected at run time (fixed bank calling into $8000-$BFFF)."""
         if target < 0x8000:
             return None
-        if self.mapper in (2, 9):
-            split = 0xc000 if self.mapper == 2 else 0xa000
+        if self.uxrom_like or self.mapper == 9:
+            split = 0xa000 if self.mapper == 9 else 0xc000
             if target >= split:
                 return self.fixed
             if src_addr < split:
@@ -104,7 +108,7 @@ class Rom:
         return src_chunk
 
     def power_on_chunk(self):
-        return self.fixed if self.mapper in (2, 9) else 0
+        return self.fixed if self.uxrom_like or self.mapper == 9 else 0
 
 
 class Instruction:
@@ -192,7 +196,7 @@ class Disassembler:
                 chunks = [int(m.group(1))]
             else:
                 chunks = [c for c in range(self.rom.chunks) if self.rom.addr_ok(c, addr)]
-                if (self.rom.mapper == 2 and addr >= 0xc000) or (self.rom.mapper == 9 and addr >= 0xa000):
+                if (self.rom.uxrom_like and addr >= 0xc000) or (self.rom.mapper == 9 and addr >= 0xa000):
                     chunks = [self.rom.fixed]
             for c in chunks:
                 self.add_entry(c, addr, 'ini')
@@ -462,7 +466,7 @@ class Disassembler:
             return False
         if ins.operand < 0x8000:
             return False
-        if self.rom.mapper in (2, 9) and ins.chunk == self.rom.fixed:
+        if (self.rom.uxrom_like or self.rom.mapper == 9) and ins.chunk == self.rom.fixed:
             return False      # the fixed bank doesn't move
         if self.rom.mapper == 9:
             # only $A000-$AFFF switches PRG; the rest are CHR / mirroring
@@ -677,6 +681,7 @@ class Emitter:
                  f"{TAB}{TAB}{TAB}std::fprintf(stderr, \"fatal: jump to $%04X (code in RAM can't be translated)\\n\", pc);",
                  f"{TAB}{TAB}{TAB}std::exit(1);",
                  f"{TAB}{TAB}}}",
+                 f"{TAB}{TAB}if (mode == 1 && interruptLeft()) continueAsMain(pc);   // NMI returned past its frame",
                  f"{TAB}{TAB}if (suspend) checkpoint(pc);",
                  f"{TAB}{TAB}pc = runChunk(chunkFor((uint16_t)pc), pc);",
                  f"{TAB}}}", "}", ""]

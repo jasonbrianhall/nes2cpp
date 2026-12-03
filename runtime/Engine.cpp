@@ -1,5 +1,6 @@
 #include "Engine.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -18,9 +19,10 @@ Engine::Engine(const std::vector<uint8_t>& rom)
     size_t prgSize = rom[4] * 0x4000, chrSize = rom[5] * 0x2000;
     mapper = (rom[6] >> 4) | (rom[7] & 0xf0);
     size_t offset = 16 + ((rom[6] & 0x04) ? 512 : 0);
-    if (mapper != 0 && mapper != 2 && mapper != 3 && mapper != 7 && mapper != 9)
+    if (mapper != 0 && mapper != 1 && mapper != 2 && mapper != 3 && mapper != 7 && mapper != 9)
         throw std::runtime_error("unsupported mapper " + std::to_string(mapper) +
-                                 " (supported: 0 NROM, 2 UxROM, 3 CNROM, 7 AxROM, 9 MMC2)");
+                                 " (supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 7 AxROM, 9 MMC2)");
+    battery = (rom[6] & 0x02) != 0;
     if (prgSize == 0 || rom.size() < offset + prgSize + chrSize)
         throw std::runtime_error("unsupported or truncated PRG/CHR layout");
 
@@ -35,6 +37,7 @@ Engine::Engine(const std::vector<uint8_t>& rom)
     const uint8_t* chr = chrSize ? chrRom.data() : nullptr;
     ppu.reset(new PPU(chr, chrSize == 0, mirroring));
     if (mapper == 9) ppu->setMmc2(chrRom.data(), chrRom.size());
+    if (mapper == 1) mmc1Apply();      // power-on CHR banks and mirroring
 
     // Identifies the game in save states (CRC-32 of PRG + CHR)
     uint32_t crc = 0xffffffffu;
@@ -52,6 +55,13 @@ void Engine::powerOnMapping()
     // NROM-128 images are mirrored at $C000.
     switch (mapper)
     {
+    case 1:   // MMC1: 16 KB chunks; power-on mode fixes the last bank at $C000
+        chunkSize = 0x4000;
+        mmc1Shift = 0x10;
+        mmc1Control |= 0x0c;
+        if (ppu) mmc1Apply();
+        else { mapPrg(0, 0); mapPrg(1, 0x2000); mapPrg(2, prgSize - 0x4000); mapPrg(3, prgSize - 0x2000); }
+        break;
     case 2:   // UxROM: 16 KB switchable at $8000, last bank fixed at $C000
         chunkSize = 0x4000;
         mapPrg(0, 0); mapPrg(1, 0x2000);
@@ -107,10 +117,62 @@ int Engine::unknownCode(int chunkIndex, int pc)
     std::exit(1);
 }
 
+// MMC1: the registers as they are now -> PRG/CHR mapping and mirroring
+void Engine::mmc1Apply()
+{
+    uint32_t prgSize = (uint32_t)prgRom.size();
+    // 512 KB boards (SUROM): CHR bank bit 4 picks the 256 KB half
+    uint32_t outer = (prgSize > 0x40000 && (mmc1Chr0 & 0x10)) ? 0x40000 : 0;
+    uint32_t bank = outer + (mmc1Prg & 0x0f) * 0x4000u;
+    uint32_t first = outer, last = outer + (std::min<uint32_t>(prgSize, 0x40000) - 0x4000);
+    uint32_t lo, hi;
+    switch ((mmc1Control >> 2) & 3)
+    {
+    case 0: case 1: lo = outer + (mmc1Prg & 0x0e) * 0x4000u; hi = lo + 0x4000; break;   // 32 KB
+    case 2: lo = first; hi = bank; break;                                                  // $8000 fixed
+    default: lo = bank; hi = last; break;                                                  // $C000 fixed
+    }
+    mapPrg(0, lo); mapPrg(1, lo + 0x2000); mapPrg(2, hi); mapPrg(3, hi + 0x2000);
+
+    if (!chrRom.empty())
+    {
+        size_t n = chrRom.size();
+        if (mmc1Control & 0x10)    // two 4 KB banks
+        {
+            ppu->setChrHalf(0, &chrRom[(mmc1Chr0 * 0x1000u) % n]);
+            ppu->setChrHalf(1, &chrRom[(mmc1Chr1 * 0x1000u) % n]);
+        }
+        else
+            ppu->setChr(&chrRom[((mmc1Chr0 & 0x1e) * 0x1000u) % n]);
+    }
+    static const Mirroring mirror[4] = {Mirroring::SingleLower, Mirroring::SingleUpper,
+                                        Mirroring::Vertical, Mirroring::Horizontal};
+    ppu->setMirroring(mirror[mmc1Control & 3]);
+}
+
 void Engine::mapperWrite(uint16_t address, uint8_t value)
 {
     switch (mapper)
     {
+    case 1:
+        // Five writes of bit 0 fill the register picked by the last one's address
+        if (value & 0x80) { mmc1Shift = 0x10; mmc1Control |= 0x0c; mmc1Apply(); break; }
+        {
+            bool full = mmc1Shift & 1;
+            mmc1Shift = (uint8_t)((mmc1Shift >> 1) | ((value & 1) << 4));
+            if (!full) break;
+            uint8_t v = mmc1Shift;
+            mmc1Shift = 0x10;
+            switch ((address >> 13) & 3)
+            {
+            case 0: mmc1Control = v; break;
+            case 1: mmc1Chr0 = v; break;
+            case 2: mmc1Chr1 = v; break;
+            default: mmc1Prg = v; break;
+            }
+            mmc1Apply();
+        }
+        break;
     case 9:
         switch (address & 0xf000)
         {
@@ -157,6 +219,11 @@ void Engine::run()
             reset();                  // unwound out of the game code: start it again
             mode = 0;
         }
+        catch (const BecameMain&)
+        {
+            inNmi = false;            // resumePc set by continueAsMain
+            mode = 2;
+        }
         catch (const Restore&)
         {
             std::string error;        // checked in loadState already
@@ -190,6 +257,7 @@ void Engine::endFrame()
     {
         // An interrupt pushes P; the handler saves A/X/Y itself.
         bool sc = c, sz = z, sn = n, sv = v, sd = d, si = i;
+        nmiStackBase = registerS;
         if (interruptUsesStack)
         {
             // Return address is not meaningful here (the interrupted C++ code
@@ -338,11 +406,17 @@ int Engine::popReturnIndex()
     return returnStack[returnTop--];
 }
 
+void Engine::continueAsMain(int pc)
+{
+    resumePc = pc;
+    throw BecameMain{};
+}
+
 // ---------------------------------------------------------------- save states
 namespace
 {
 const char STATE_MAGIC[8] = {'N', '2', 'C', 'S', 'T', 'A', 'T', 'E'};
-const uint32_t STATE_VERSION = 2;
+const uint32_t STATE_VERSION = 3;
 }
 
 void Engine::checkpoint(int pc)
@@ -385,6 +459,8 @@ void Engine::writeState(std::vector<uint8_t>& out, int pc) const
     w.pod(frames);
     w.bytes(shiftRegister, sizeof(shiftRegister));
     w.pod(strobe);
+    uint8_t mmc1[5] = {mmc1Shift, mmc1Control, mmc1Chr0, mmc1Chr1, mmc1Prg};
+    w.pod(mmc1);
     w.bytes(&apu, sizeof(APU));
     ppu->saveState(w);
 }
@@ -413,7 +489,7 @@ bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string
     {
         // Trial read of the rest: once the game code is left there's no way back
         size_t fixed = 4 + 7 + sizeof(ram) + sizeof(wram) + sizeof(prgMap) + sizeof(cycle) +
-                       sizeof(frames) + sizeof(shiftRegister) + sizeof(strobe) + sizeof(APU);
+                       sizeof(frames) + sizeof(shiftRegister) + sizeof(strobe) + 5 + sizeof(APU);
         if ((size_t)(r.end - r.p) < fixed) { error = "damaged"; return false; }
         r.p += fixed;
         std::unique_ptr<PPU> scratch(new PPU(nullptr, true, Mirroring::Horizontal));
@@ -433,6 +509,9 @@ bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string
     r.pod(frames);
     r.bytes(shiftRegister, sizeof(shiftRegister));
     r.pod(strobe);
+    uint8_t mmc1[5];
+    r.pod(mmc1);
+    mmc1Shift = mmc1[0]; mmc1Control = mmc1[1]; mmc1Chr0 = mmc1[2]; mmc1Chr1 = mmc1[3]; mmc1Prg = mmc1[4];
     r.bytes(&apu, sizeof(APU));
     ppu->loadState(r);
     if (cycle < 0 || cycle >= Timing::CYCLES_PER_FRAME) cycle = 0;

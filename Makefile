@@ -9,7 +9,7 @@
 #   make ROM=game.nes ASM=fixed.asm   translate your own disassembly instead
 #   game.ini next to game.nes is passed to retrodisasm as -annotations
 #
-# ROMs go through converter/banked.py (mappers 0, 2, 3, 7, 9). It finds the code
+# ROMs go through converter/banked.py (mappers 0, 1, 2, 3, 7, 9). It finds the code
 # statically, helped by a code record you make by playing the game once:
 #   make trace ROM=game.nes           play, Alt+X to quit; saved to game.trace
 #   make ROM=game.nes                 converts using game.ini + game.trace

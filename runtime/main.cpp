@@ -10,6 +10,8 @@
 // Save states: F5-F8 save to slot 1-4, Ctrl+F5-F8 load. Settings and states
 // go in ~/.config/nes2cpp/ (<program>.cfg, <program>1.sav ... 4.sav); on DOS
 // they stay next to the EXE (GAME.CFG, GAME1.SAV ...).
+// Battery-backed games keep their cartridge RAM in <program>.sav (GAME.SAV),
+// 8 KB raw, the same format as other emulators.
 //
 //   GAME [--scale N] [--mute]
 //   GAME --headless FRAMES out.ppm [--press F1-F2:BUTTONS ...]
@@ -162,6 +164,18 @@ static std::string statePath(const std::string& dir, const std::string& name, in
     return dir + base + std::to_string(slot) + ".SAV";
 #else
     return dir + name + std::to_string(slot) + ".sav";
+#endif
+}
+
+// Battery RAM file: <dir><program>.sav (DOS: first 8 characters, GAME.SAV)
+static std::string batteryPath(const std::string& dir, const std::string& name)
+{
+#ifdef __DJGPP__
+    std::string base = name.substr(0, 8);
+    for (auto& ch : base) ch = (char)std::toupper((unsigned char)ch);
+    return dir + base + ".SAV";
+#else
+    return dir + name + ".sav";
 #endif
 }
 
@@ -338,6 +352,9 @@ public:
     std::string cfgPath;
     std::string dataDir, name;            // save states: dataDir + name + slot
     int pendingSaveSlot = 0;              // waiting for the engine to make the state
+    // Battery RAM: what's in the .sav file now, and when it was last compared
+    std::vector<uint8_t> batterySaved;
+    uint32_t batteryChecked = 0;
     SDL_Window* window = nullptr;
     bool quitRequested = false, resetRequested = false, isPaused = false;
     // Zapper: aimed with the mouse, left button fires
@@ -493,6 +510,41 @@ public:
     }
     std::string videoError() override { const char* e = SDL_GetError(); return e ? e : ""; }
 #endif
+
+    // ---- battery RAM (.sav)
+    void loadBattery()
+    {
+        if (!engine.hasBattery()) return;
+        std::vector<uint8_t> data;
+        if (tryReadFile(batteryPath(dataDir, name), data) && !data.empty())
+        {
+            data.resize(Engine::BATTERY_RAM_SIZE, 0);
+            std::memcpy(engine.batteryRam(), data.data(), Engine::BATTERY_RAM_SIZE);
+        }
+        batterySaved.assign(engine.batteryRam(), engine.batteryRam() + Engine::BATTERY_RAM_SIZE);
+    }
+
+    // Write the .sav when the RAM changed: on exit, and every few seconds
+    // while playing so a crash or a killed window doesn't lose the save
+    void saveBattery(bool now)
+    {
+        if (!engine.hasBattery()) return;
+        uint32_t t = SDL_GetTicks();
+#ifdef __DJGPP__
+        const uint32_t interval = 30000;  // spare the disk
+#else
+        const uint32_t interval = 5000;
+#endif
+        if (!now && t - batteryChecked < interval) return;
+        batteryChecked = t;
+        const uint8_t* ram = engine.batteryRam();
+        if (batterySaved.size() == Engine::BATTERY_RAM_SIZE &&
+            std::memcmp(batterySaved.data(), ram, Engine::BATTERY_RAM_SIZE) == 0)
+            return;
+        std::vector<uint8_t> data(ram, ram + Engine::BATTERY_RAM_SIZE);
+        if (writeFile(batteryPath(dataDir, name), data)) batterySaved.swap(data);
+        else std::fprintf(stderr, "cannot write %s\n", batteryPath(dataDir, name).c_str());
+    }
 
     // ---- save states (hotkeys and the Game menu)
     bool stateExists(int slot) override
@@ -857,8 +909,11 @@ int main(int argc, char** argv)
     const double frameSeconds = 1.0 / 60.0988;
     double nextFrame = SDL_GetPerformanceCounter() / frequency;
 
+    fe.loadBattery();
+
     engine.onFrame = [&]() {
         fe.finishSave();
+        fe.saveBattery(false);
         fe.pumpEvents();
         fe.checkRequests();
 
@@ -890,6 +945,7 @@ int main(int argc, char** argv)
     };
 
     try { engine.run(); } catch (const Engine::Quit&) {}
+    fe.saveBattery(true);
 
     fe.inputConfig.closeJoysticks();
     if (audioOn) SDL_CloseAudio();

@@ -40,6 +40,7 @@ public:
     // Mapper hooks
     void setMirroring(Mirroring m) { mirroring = m; }
     void setChr(const uint8_t* data);   // copy in an 8 KB CHR-ROM bank (CNROM)
+    void setChrHalf(int half, const uint8_t* data);   // 4 KB at $0000 or $1000 (MMC1)
     // MMC2 (mapper 9): CHR is two 4 KB halves; each has an $FD and an $FE
     // bank, picked by a latch that flips when the PPU fetches tile $FD/$FE.
     void setMmc2(const uint8_t* chrRomData, size_t chrRomSize);

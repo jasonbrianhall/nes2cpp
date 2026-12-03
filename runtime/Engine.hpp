@@ -99,6 +99,14 @@ public:
     int resumePc = 0;
     void checkpoint(int pc);
 
+    // An NMI handler that pulls its own interrupt frame off the stack and
+    // returns to the main program's caller (Final Fantasy's wait for
+    // VBlank) has become the main program: the interrupted C++ code is left
+    // and the game continues at pc as with code(2). Generated code(1)
+    // checks this whenever it reaches a new address.
+    bool interruptLeft() const { return inNmi && (int8_t)(registerS - nmiStackBase) > 0; }
+    [[noreturn]] void continueAsMain(int pc);
+
     void push(uint8_t value) { ram[0x100 | registerS] = value; registerS--; }
     uint8_t pull() { registerS++; return ram[0x100 | registerS]; }
     void push16(uint16_t value) { push(value >> 8); push(value & 0xff); }
@@ -133,6 +141,12 @@ public:
 
     int mapperNumber() const { return mapper; }
 
+    // Battery-backed cartridge RAM ($6000-$7FFF) when the ROM header says
+    // there is a battery; the front end keeps it in a .sav file
+    bool hasBattery() const { return battery; }
+    uint8_t* batteryRam() { return wram; }
+    static constexpr size_t BATTERY_RAM_SIZE = 0x2000;
+
 private:
     uint8_t ram[0x800] = {0};
     uint8_t wram[0x2000] = {0};                   // $6000-$7FFF cartridge RAM
@@ -140,6 +154,10 @@ private:
     uint32_t prgMap[4] = {0, 0, 0, 0};            // PRG offset of $8000/$A000/$C000/$E000
     int mapper = 0;
     int chunkSize = 0x8000;
+    bool battery = false;
+    // MMC1 (mapper 1): serial shift register and the four internal registers
+    uint8_t mmc1Shift = 0x10, mmc1Control = 0x0c, mmc1Chr0 = 0, mmc1Chr1 = 0, mmc1Prg = 0;
+    void mmc1Apply();
     void mapPrg(int window8k, uint32_t offset) { prgMap[window8k] = offset % prgRom.size(); }
     void mapperWrite(uint16_t address, uint8_t value);
     uint8_t prgByte(uint16_t address) const { return prgRom[prgMap[(address >> 13) & 3] + (address & 0x1fff)]; }
@@ -168,6 +186,8 @@ private:
     void reset();
 
     struct Restore {};                            // thrown by loadState, caught in run()
+    struct BecameMain {};                         // thrown by continueAsMain, caught in run()
+    uint8_t nmiStackBase = 0;                     // S before the NMI pushed its frame
     std::vector<uint8_t> savedState, stateToLoad;
     bool savedStateReady = false;
     uint32_t romChecksum = 0;
