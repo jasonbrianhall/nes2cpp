@@ -194,8 +194,10 @@ uint8_t PPU::readRegister(uint16_t address, int cycle)
     {
         uint8_t status = 0;
         if (vblank && cycle < Timing::PRERENDER) status |= 0x80;
-        int hit = sprite0HitCycle();
-        if (hit >= 0 && cycle >= hit) status |= 0x40;
+        // Sprite 0 hit: set from the hit until the pre-render line of the
+        // next frame (games wait for it to clear to find the end of VBlank)
+        if (cycle < Timing::PRERENDER) { if (sprite0Held) status |= 0x40; }
+        else { int hit = sprite0HitCycle(); if (hit >= 0 && cycle >= hit) status |= 0x40; }
         vblank = false;
         w = false;
         events.push_back({cycle, 0x2002, 0});
@@ -257,6 +259,7 @@ void PPU::oamDma(const uint8_t* page)
 
 void PPU::startVBlank()
 {
+    sprite0Held = sprite0HitCycle() >= 0;    // the frame that just ended
     frameStart = {v, t, fineX, w, ctrl, mask, mmc2};
     events.clear();
     frameCounter++;
@@ -532,7 +535,7 @@ void PPU::saveState(StateWriter& out) const
     out.bytes(palette, sizeof(palette));
     out.bytes(oam, sizeof(oam));
     out.pod(oamAddr);
-    out.pod(ctrl); out.pod(mask); out.pod(vblank);
+    out.pod(ctrl); out.pod(mask); out.pod(vblank); out.pod(sprite0Held);
     out.pod(v); out.pod(t); out.pod(fineX); out.pod(w);
     out.pod(readBuffer);
     out.pod(frameStart);
@@ -552,7 +555,7 @@ void PPU::loadState(StateReader& in)
     in.bytes(palette, sizeof(palette));
     in.bytes(oam, sizeof(oam));
     in.pod(oamAddr);
-    in.pod(ctrl); in.pod(mask); in.pod(vblank);
+    in.pod(ctrl); in.pod(mask); in.pod(vblank); in.pod(sprite0Held);
     in.pod(v); in.pod(t); in.pod(fineX); in.pod(w);
     in.pod(readBuffer);
     in.pod(frameStart);

@@ -84,6 +84,7 @@ private:
 
     uint8_t ctrl = 0, mask = 0;
     bool vblank = false;
+    bool sprite0Held = false;    // last frame had a sprite-0 hit: the flag stays set until pre-render
     uint16_t v = 0, t = 0;
     uint8_t fineX = 0;
     bool w = false;
