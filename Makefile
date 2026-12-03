@@ -20,6 +20,33 @@ ASM         ?=
 BUILD       ?= build
 PYTHON      ?= python3
 
+# Single-quote a string for the shell
+sq = '$(subst ','\'',$(1))'
+
+# ROM names make can't use as file names (spaces, ( ) [ ] ! : ' ...), e.g.
+# make ROM='Super Mario Bros. (JU) (PRG0) [!].nes': the ROM (and its .ini and
+# .trace) get a plain name in $(BUILD)/roms/ and make runs again with that.
+# NAME (window title) stays the original name; make trace still writes the
+# original .trace.
+ROM_ODD := $(if $(ROM),$(shell printf '%s' $(call sq,$(ROM)) | LC_ALL=C grep -q '[^A-Za-z0-9_./+-]' && echo y))
+
+ifneq ($(ROM_ODD),)
+STAGED_ROM := $(shell sh tools/stage_rom.sh $(call sq,$(ROM)) $(BUILD)/roms)
+ifeq ($(STAGED_ROM),)
+$(error can't read ROM $(ROM))
+endif
+ROM_TITLE  := $(shell sh tools/stage_rom.sh --title $(call sq,$(ROM)))
+ROM_TRACE  := $(shell sh tools/stage_rom.sh --trace $(call sq,$(ROM)))
+GOALS      := $(or $(MAKECMDGOALS),all)
+.PHONY: $(GOALS)
+$(firstword $(GOALS)):
+	@$(MAKE) --no-print-directory $(MAKECMDGOALS) ROM=$(STAGED_ROM) ROM_ODD= \
+	    $(if $(filter command line environment,$(origin NAME)),,NAME=$(call sq,$(ROM_TITLE))) \
+	    $(if $(filter command line environment,$(origin TRACE)),,TRACE_OUT=$(call sq,$(ROM_TRACE)))
+$(wordlist 2,$(words $(GOALS)),$(GOALS)):
+	@:
+else
+
 # Disassembler: retrodisasm (formerly nesgodisasm). Uses one already on PATH
 # or in ~/go/bin; otherwise `make` builds a pinned version into .tools/
 # (needs Go; any Go >= 1.21 fetches the 1.25 toolchain it requires).
@@ -38,9 +65,9 @@ SDL_LIBS    := $(shell sdl2-config --libs 2>/dev/null)
 GAME     := $(basename $(notdir $(ROM)))
 NAME     ?= $(GAME)
 # File-safe version of NAME (the window title keeps NAME as given)
-BIN_NAME := $(shell echo '$(NAME)' | tr ' ' '_' | tr -cd 'A-Za-z0-9_.-')
+BIN_NAME := $(shell printf '%s' $(call sq,$(NAME)) | tr ' ' '_' | tr -cd 'A-Za-z0-9_.-')
 # DOS 8.3 name: letters/digits/_/- only, upper case, max 8 characters
-DOS_NAME ?= $(shell echo '$(NAME)' | tr -cd 'A-Za-z0-9_-' | tr a-z A-Z | cut -c1-8)
+DOS_NAME ?= $(shell printf '%s' $(call sq,$(NAME)) | tr -cd 'A-Za-z0-9_-' | tr a-z A-Z | cut -c1-8)
 OUT      := $(BUILD)/$(GAME)
 GEN      := $(OUT)/gen
 ROMDATA  := $(OUT)/rom_data_$(BIN_NAME).cpp
@@ -51,6 +78,8 @@ ANNOTATIONS ?= $(wildcard $(basename $(ROM)).ini)
 # Code record(s): one or more files (TRACE="a.trace /elsewhere/b.trace");
 # make trace adds to the first
 TRACE    ?= $(basename $(ROM)).trace
+# make trace writes here (default: the first TRACE file)
+TRACE_OUT ?=
 # Code the converted game had to interpret (not translated) is logged here
 # while you play; the next build translates it too
 CONFIG_DIR := $(if $(XDG_CONFIG_HOME),$(XDG_CONFIG_HOME),$(HOME)/.config)/nes2cpp
@@ -111,7 +140,7 @@ endif
 
 $(ROMDATA): $(ROM) tools/bin2cpp.py
 	@mkdir -p $(OUT)
-	$(PYTHON) tools/bin2cpp.py $(ROM) "$(NAME)" $@
+	$(PYTHON) tools/bin2cpp.py $(ROM) $(call sq,$(NAME)) $@
 
 # ---------------------------------------------------------------- desktop (SDL2)
 $(BIN): $(GEN)/Game.cpp $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR)
@@ -133,7 +162,7 @@ $(RECORDER): $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) tools/tracer/Recorder.cpp 
 	    tools/tracer/Recorder.cpp $(ROMDATA) $(SDL_LIBS) -o $@
 
 trace: check-rom $(RECORDER)
-	NES2CPP_TRACE=$(abspath $(firstword $(TRACE))) NES2CPP_STATE_NAME=$(BIN_NAME)-trace $(RECORDER) $(ARGS)
+	NES2CPP_TRACE=$(if $(TRACE_OUT),$(call sq,$(TRACE_OUT)),$(abspath $(firstword $(TRACE)))) NES2CPP_STATE_NAME=$(BIN_NAME)-trace $(RECORDER) $(ARGS)
 
 # ---------------------------------------------------------------- MS-DOS (DJGPP + SDL3)
 dos: check-rom $(GEN)/Game.cpp $(ROMDATA)
@@ -157,3 +186,5 @@ clean:
 
 distclean: clean
 	rm -rf $(TOOLS)
+
+endif   # ROM_ODD

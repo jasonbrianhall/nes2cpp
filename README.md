@@ -30,6 +30,11 @@ make dos-run ROM=popeye.nes          # ...and start it in DOSBox
 make example / make example-dos      # the bundled homebrew demo
 ```
 
+ROM file names with spaces or brackets work as they are; quote them:
+`make ROM="Super Mario Bros. (JU) (PRG0) [!].nes"`. The ROM is linked under a
+plain name in `build/roms/` (make can't use such names), its `.ini` and `.trace`
+next to it are still used, and the window title keeps the full name.
+
 DOS names are cut to 8.3: `NAME=popeye_arcade` gives `POPEYE_A.EXE`. The EXE
 has CWSDPMI built in, so it runs on plain DOS (486+, VESA or VGA, optional
 Sound Blaster via `BLASTER`). Pick a video mode with `SET WARPNES_VIDEO=320x240x16`
