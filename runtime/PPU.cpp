@@ -52,6 +52,17 @@ static inline uint32_t fourPixels(uint8_t lo, uint8_t hi, uint32_t palBase4)
     return pix | (opaque * palBase4);
 }
 
+// Unaligned 4-byte store. The builtin keeps glibc's _FORTIFY_SOURCE from
+// turning it into a __memcpy_chk call (two per tile, ~15,000 per frame).
+static inline void store4(uint8_t* p, uint32_t value)
+{
+#ifdef __GNUC__
+    __builtin_memcpy(p, &value, 4);
+#else
+    std::memcpy(p, &value, 4);
+#endif
+}
+
 void PPU::setChr(const uint8_t* data)
 {
     std::memcpy(chr, data, sizeof(chr));
@@ -344,8 +355,14 @@ static void composeRow(Pixel* row, const Pixel* lut, const uint8_t* bg,
     }
     else
     {
-        for (int px = 0; px < 256; px++)
+        // 4 at a time: the loop overhead was as big as the lookup itself
+        for (int px = 0; px < 256; px += 4)
+        {
             row[px] = lut[bg[px]];
+            row[px + 1] = lut[bg[px + 1]];
+            row[px + 2] = lut[bg[px + 2]];
+            row[px + 3] = lut[bg[px + 3]];
+        }
     }
 }
 
@@ -428,6 +445,45 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
     for (int k = 0; k < 4; k++)
         nametable[k] = &vram[nametableIndex((uint16_t)(0x2000 + k * 0x400))];
 
+    // Palette (index 0 = backdrop). Palette writes aren't logged, so it's the
+    // same for every line; only the greyscale bit ($2001 bit 0) can change
+    // from line to line: [0] colour, [1] greyscale, made when first needed.
+    uint32_t lutRgb[2][32];
+    uint16_t lutRgb565[2][32];
+    bool lutMade[2] = {false, false};
+    auto makeLut = [&](int grey) {
+        for (int k = 0; k < 32; k++)
+        {
+            uint8_t idx = (k & 3) ? paletteRef((uint16_t)k) : paletteRef(0);
+            if (grey) idx &= 0x30;
+            uint32_t c = paletteRGB[idx & 0x3f];
+            lutRgb[grey][k] = 0xff000000 | c;
+            lutRgb565[grey][k] = (uint16_t)(((c >> 8) & 0xf800) | ((c >> 5) & 0x07e0) | ((c >> 3) & 0x001f));
+        }
+        lutMade[grey] = true;
+    };
+
+    // Sprites on each line: the first 8 in OAM order whose rows cover it
+    // (OAM doesn't change while a frame is drawn). Remade if the sprite
+    // height changes in the middle of the frame.
+    uint8_t lineSprites[240][8];
+    uint8_t lineCount[240];
+    int listHeight = 0;
+    auto makeSpriteLists = [&](int height) {
+        std::memset(lineCount, 0, sizeof(lineCount));
+        for (int i = 0; i < 64; i++)
+        {
+            int y = oam[i * 4] + 1;
+            for (int r = 0; r < height; r++)
+            {
+                int l = y + r;
+                if (l >= 240) break;
+                if (lineCount[l] < 8) lineSprites[l][lineCount[l]++] = (uint8_t)i;
+            }
+        }
+        listHeight = height;
+    };
+
     uint8_t bgPix[256 + 24];
     uint8_t sprPix[256];
     bool sprBehind[256];
@@ -439,35 +495,26 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
         if (showBg || showSpr)
             s.v = (s.v & ~0x041f) | (s.t & 0x041f);
 
-        // Palette for this line (index 0 = backdrop)
-        uint32_t lut[32];
-        uint16_t lut565[32];
-        for (int k = 0; k < 32; k++)
-        {
-            uint8_t idx = (k & 3) ? paletteRef((uint16_t)k) : paletteRef(0);
-            if (s.mask & 0x01) idx &= 0x30;
-            uint32_t c = paletteRGB[idx & 0x3f];
-            lut[k] = 0xff000000 | c;
-            lut565[k] = (uint16_t)(((c >> 8) & 0xf800) | ((c >> 5) & 0x07e0) | ((c >> 3) & 0x001f));
-        }
+        int grey = s.mask & 0x01;
+        if (!lutMade[grey]) makeLut(grey);
+        const uint32_t* lut = lutRgb[grey];
+        const uint16_t* lut565 = lutRgb565[grey];
 
         // Sprites (lower OAM index wins)
         bool anySprite = false;
         if (showSpr)
         {
             int height = (s.ctrl & 0x20) ? 16 : 8;
-            int count = 0;
-            for (int i = 0; i < 64 && count < 8; i++)
+            if (height != listHeight) makeSpriteLists(height);
+            if (lineCount[line])
             {
-                int y = oam[i * 4] + 1;
-                int r = line - y;
-                if (r < 0 || r >= height) continue;
-                if (!anySprite)
-                {
-                    std::memset(sprPix, 0, sizeof(sprPix));
-                    anySprite = true;
-                }
-                count++;
+                std::memset(sprPix, 0, sizeof(sprPix));
+                anySprite = true;
+            }
+            for (int k = 0; k < lineCount[line]; k++)
+            {
+                int i = lineSprites[line][k];
+                int r = line - (oam[i * 4] + 1);
                 uint8_t tile = oam[i * 4 + 1], attr = oam[i * 4 + 2], sx = oam[i * 4 + 3];
                 if (attr & 0x80) r = height - 1 - r;
                 uint16_t base;
@@ -503,8 +550,7 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
             }
         }
 
-        // Background, one tile (8 pixels) at a time. 34 tiles are fetched
-        // (the last one only matters for MMC2's latches).
+        // Background, one tile (8 pixels) at a time
         if (showBg)
         {
             uint16_t patternBase = (s.ctrl & 0x10) ? 0x1000 : 0;
@@ -513,31 +559,73 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
             int coarseY = (s.v >> 5) & 31, fineY = (s.v >> 12) & 7;
             int coarseX = s.v & 31, nt = (s.v >> 10) & 3;
             uint8_t* out = bgPix + 8 - s.x;      // bgPix[8] is screen x 0
-            for (int tileIndex = 0; tileIndex < 34; tileIndex++)
+            if (!chrLatched)
             {
-                const uint8_t* table = nametable[nt];
-                uint8_t tile = table[(coarseY << 5) | coarseX];
-                if (tileIndex < 33)
+                // Usual case: the pattern table can't change during the line
+                // (only MMC2's latches do that), so look its four 1 KB pages up
+                // once. The line only touches two nametables (nt, then nt ^ 1
+                // after x wraps).
+                const uint8_t* page[4];
+                for (int k = 0; k < 4; k++)
+                    page[k] = chrPaged ? pagePtr(s.mmc5, s.ctrl, false, (uint16_t)(patternBase + k * 0x400))
+                                       : chrBg + k * 0x400;
+                const uint8_t* rowOf[2] = {nametable[nt] + (coarseY << 5), nametable[nt ^ 1] + (coarseY << 5)};
+                const uint8_t* attrOf[2] = {nametable[nt] + 0x3c0 + ((coarseY >> 2) << 3),
+                                            nametable[nt ^ 1] + 0x3c0 + ((coarseY >> 2) << 3)};
+                int shiftY = (coarseY & 2) << 1;
+                int which = 0;
+                for (int tileIndex = 0; tileIndex < 33; tileIndex++)
                 {
-                    uint8_t attr = table[0x3c0 | ((coarseY >> 2) << 3) | (coarseX >> 2)];
-                    int shift = ((coarseY & 2) << 1) | (coarseX & 2);
-                    uint8_t palBase = (uint8_t)(((attr >> shift) & 3) << 2);
-                    const uint8_t* pattern = chrPaged
-                        ? pagePtr(s.mmc5, s.ctrl, false, (uint16_t)(patternBase + tile * 16 + fineY))
-                        : &chrBg[tile * 16 + fineY];
+                    uint8_t tile = rowOf[which][coarseX];
+                    const uint8_t* pattern = page[tile >> 6] + (tile & 63) * 16 + fineY;
                     uint8_t p0 = pattern[0], p1 = pattern[8];
-                    uint32_t left = fourPixels(p0 >> 4, p1 >> 4, palBase);
-                    uint32_t right = fourPixels(p0 & 15, p1 & 15, palBase);
-                    std::memcpy(out, &left, 4);
-                    std::memcpy(out + 4, &right, 4);
+                    if (p0 | p1)
+                    {
+                        uint8_t attr = attrOf[which][coarseX >> 2];
+                        uint32_t palBase = ((attr >> (shiftY | (coarseX & 2))) & 3) << 2;
+                        store4(out, fourPixels(p0 >> 4, p1 >> 4, palBase));
+                        store4(out + 4, fourPixels(p0 & 15, p1 & 15, palBase));
+                    }
+                    else
+                    {
+                        store4(out, 0);           // blank row: colour 0 whatever the palette
+                        store4(out + 4, 0);
+                    }
                     out += 8;
+                    if (++coarseX == 32) { coarseX = 0; which ^= 1; }
                 }
-                if (chrLatched && (tile == 0xfd || tile == 0xfe))
+            }
+            else
+            {
+                // MMC2: tiles $FD/$FE flip the latches, so the pattern table can
+                // change in the middle of the line. 34 tiles are fetched (the
+                // last one only matters for the latches).
+                for (int tileIndex = 0; tileIndex < 34; tileIndex++)
                 {
-                    mmc2Fetched(s.mmc2, (uint16_t)(patternBase + tile * 16 + fineY + 8));
-                    chrBg = chrHalf(s.mmc2, half);
+                    const uint8_t* table = nametable[nt];
+                    uint8_t tile = table[(coarseY << 5) | coarseX];
+                    if (tileIndex < 33)
+                    {
+                        uint8_t attr = table[0x3c0 | ((coarseY >> 2) << 3) | (coarseX >> 2)];
+                        int shift = ((coarseY & 2) << 1) | (coarseX & 2);
+                        uint8_t palBase = (uint8_t)(((attr >> shift) & 3) << 2);
+                        const uint8_t* pattern = chrPaged
+                            ? pagePtr(s.mmc5, s.ctrl, false, (uint16_t)(patternBase + tile * 16 + fineY))
+                            : &chrBg[tile * 16 + fineY];
+                        uint8_t p0 = pattern[0], p1 = pattern[8];
+                        uint32_t left = fourPixels(p0 >> 4, p1 >> 4, palBase);
+                        uint32_t right = fourPixels(p0 & 15, p1 & 15, palBase);
+                        store4(out, left);
+                        store4(out + 4, right);
+                        out += 8;
+                    }
+                    if (chrLatched && (tile == 0xfd || tile == 0xfe))
+                    {
+                        mmc2Fetched(s.mmc2, (uint16_t)(patternBase + tile * 16 + fineY + 8));
+                        chrBg = chrHalf(s.mmc2, half);
+                    }
+                    if (++coarseX == 32) { coarseX = 0; nt ^= 1; }
                 }
-                if (++coarseX == 32) { coarseX = 0; nt ^= 1; }
             }
             if (!(s.mask & 0x02)) std::memset(bgPix + 8, 0, 8);
         }
