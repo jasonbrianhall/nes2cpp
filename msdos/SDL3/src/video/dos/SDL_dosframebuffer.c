@@ -508,6 +508,17 @@ bool DOSVESA_UpdateWindowFramebuffer(SDL_VideoDevice *device, SDL_Window *window
             return true;
         }
 
+        // nes2cpp: copy only the rectangles asked for (rows of the picture
+        // that changed), not the whole screen every time. The whole surface
+        // goes in one copy when a rectangle covers it, and always with LFB
+        // page flipping: the back page holds the frame before last.
+        bool whole = !fb_state.use_dosmemput && vdata->page_flip_available;
+        for (int i = 0; i < numrects && !whole; i++) {
+            whole = rects[i].x <= 0 && rects[i].y <= 0 &&
+                    rects[i].x + rects[i].w >= fb_state.vram_w && rects[i].y + rects[i].h >= fb_state.vram_h;
+        }
+        const bool full_copy = fb_state.pitches_match && whole;
+
         if (fb_state.use_dosmemput) {
             // dosmemput path (banked window, possibly multi-bank)
             const int src_pitch = fb_state.src_pitch;
@@ -517,7 +528,7 @@ bool DOSVESA_UpdateWindowFramebuffer(SDL_VideoDevice *device, SDL_Window *window
             if (!fb_state.banked_multibank) {
                 // Single-bank: entire FB fits in one window (e.g. mode 13h).
                 // Full-surface fast path when pitches match.
-                if (fb_state.pitches_match) {
+                if (full_copy) {
                     dosmemput(pixels, fb_state.fb_size, fb_state.vram_phys);
                 } else {
                     for (int i = 0; i < numrects; i++) {
@@ -559,7 +570,7 @@ bool DOSVESA_UpdateWindowFramebuffer(SDL_VideoDevice *device, SDL_Window *window
                 const Uint32 wfunc = fb_state.win_func_ptr;
                 int current_bank = -1;
 
-                if (fb_state.pitches_match) {
+                if (full_copy) {
                     // Contiguous: stream the entire framebuffer through banks.
                     BankedDosmemput(pixels, fb_state.fb_size, 0,
                                     gran, wsize, wbase, wfunc, &current_bank);
@@ -599,7 +610,7 @@ bool DOSVESA_UpdateWindowFramebuffer(SDL_VideoDevice *device, SDL_Window *window
             }
         } else {
             // nearptr path (LFB fallback)
-            if (fb_state.pitches_match) {
+            if (full_copy) {
                 SDL_memcpy(fb_state.vram_ptr, fb_state.pixels, fb_state.fb_size);
             } else {
                 const int bpp = fb_state.bpp;

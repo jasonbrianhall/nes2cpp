@@ -91,6 +91,13 @@ static const SDL_DisplayMode* dos_pick_mode(const char* preferred)
 static int dos_scale = 1;           // whole-number zoom of the picture
 static int last_w, last_h, last_src_w, last_src_h;  // layout done for these
 
+// The picture as last put on the screen (hicolor modes): only the rows that
+// differ from it are drawn and copied to video memory. Writing to the card is
+// the slow part on a 486 (640x480x16 is 600 KB a frame), and much of the
+// picture is often the same from frame to frame (status bar, still screens).
+static uint16_t* shown;              // last_src_w x last_src_h, or NULL
+static bool shown_valid;
+
 // After a mode is set: palette for mode 13h, fresh layout and colours
 static void dos_setup_surface(SDL_Window* window)
 {
@@ -330,7 +337,9 @@ static bool fast_format(SDL_PixelFormat f)
 }
 
 // pre: frame is already pre x pre times the w x h picture
-static void present_fast(const uint16_t* frame, int w, int h, SDL_Surface* screen, int pre = 1)
+// changed: per screen row of the picture, whether to draw it (NULL: all)
+static void present_fast(const uint16_t* frame, int w, int h, SDL_Surface* screen, int pre = 1,
+                         const bool* changed = NULL)
 {
     int scale = dos_dest.w / (w * pre);
     if (scale < 1) scale = 1;
@@ -341,6 +350,7 @@ static void present_fast(const uint16_t* frame, int w, int h, SDL_Surface* scree
     int line_bytes = cols * scale * bpp;
     if (screen->format != SDL_PIXELFORMAT_RGB565 && screen->format != SDL_PIXELFORMAT_XRGB1555) build_tab32();
     for (int y = 0; y < rows; ++y) {
+        if (changed && !changed[y]) { drow += scale * screen->pitch; continue; }
         const uint16_t* p = frame + (dos_src_y * pre + y) * fw;
         Uint8* d = drow;
         switch (screen->format) {
@@ -405,7 +415,49 @@ static void dos_check_layout(SDL_Surface* screen, int w, int h)
         last_w = screen->w; last_h = screen->h; last_src_w = w; last_src_h = h;
         SDL_FillSurfaceRect(screen, NULL, 0);
         dos_layout(screen, w, h);
+        free(shown);
+        shown = (uint16_t*)malloc((size_t)w * h * sizeof(uint16_t));
+        shown_valid = false;           // the whole screen goes out next
     }
+}
+
+// Hicolor, picture not enlarged by the caller: draw the rows that changed
+// since the last frame and copy only those to video memory
+static void present_changed(SDL_Window* window, const uint16_t* frame, int w, int h, SDL_Surface* screen)
+{
+    int scale = dos_scale > 0 ? dos_scale : 1;
+    int rows = dos_dest.h / scale;
+    static bool changed[1024];
+    if (rows > 1024) rows = 1024;
+    bool full = !shown_valid || !shown;
+    for (int y = 0; y < rows; ++y) {
+        const uint16_t* p = frame + (dos_src_y + y) * w;
+        if (full) changed[y] = true;
+        else changed[y] = memcmp(p, shown + (dos_src_y + y) * w, (size_t)w * 2) != 0;
+        if (changed[y] && shown) memcpy(shown + (dos_src_y + y) * w, p, (size_t)w * 2);
+    }
+    present_fast(frame, w, h, screen, 1, full ? NULL : changed);
+    if (full) {
+        SDL_UpdateWindowSurface(window);   // borders too (the screen was just cleared)
+        shown_valid = shown != NULL;
+        return;
+    }
+    // One rectangle per run of changed rows
+    SDL_Rect rects[64];
+    int n = 0;
+    for (int y = 0; y < rows;) {
+        if (!changed[y]) { ++y; continue; }
+        int y0 = y;
+        while (y < rows && changed[y]) ++y;
+        if (n == 64) {                     // very fragmented: merge into the last one
+            rects[63].h = dos_dest.y + y * scale - rects[63].y;
+            continue;
+        }
+        rects[n].x = dos_dest.x; rects[n].w = dos_dest.w;
+        rects[n].y = dos_dest.y + y0 * scale; rects[n].h = (y - y0) * scale;
+        ++n;
+    }
+    if (n) SDL_UpdateWindowSurfaceRects(window, rects, n);
 }
 
 int dos_gui_scale(SDL_Window* window, int w, int h)
@@ -426,6 +478,7 @@ void dos_present_scaled(SDL_Window* window, const uint16_t* frame, int w, int h,
     if (fast_format(screen->format)) present_fast(frame, w, h, screen, scale);
     else present_generic(frame, w, h, screen, scale);
     SDL_UpdateWindowSurface(window);
+    shown_valid = false;               // the screen no longer shows `shown`
 }
 
 void dos_present(SDL_Window* window, const uint16_t* frame, int w, int h)
@@ -437,7 +490,8 @@ void dos_present(SDL_Window* window, const uint16_t* frame, int w, int h)
     if (dos_indexed) {
         present_indexed(frame, w, h, screen);
     } else if (fast_format(screen->format)) {
-        present_fast(frame, w, h, screen);
+        present_changed(window, frame, w, h, screen);
+        return;
     } else {
         present_generic(frame, w, h, screen);
     }
