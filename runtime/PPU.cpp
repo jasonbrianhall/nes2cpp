@@ -66,9 +66,31 @@ void PPU::setMmc2(const uint8_t* chrRomData, size_t size)
 {
     chrRom = size ? chrRomData : nullptr;
     chrRomSize = size;
+    chrLatched = chrRom != nullptr;
     mmc2 = Mmc2{};
     mmc2.latch[0] = mmc2.latch[1] = 1;   // $FE after power-on
     frameStart.mmc2 = mmc2;
+}
+
+// Same storage as MMC2, with both latch slots of a half holding the same
+// bank and the latches never flipping.
+void PPU::setBankedChr(const uint8_t* chrRomData, size_t size)
+{
+    chrRom = size ? chrRomData : nullptr;
+    chrRomSize = size;
+    chrLatched = false;
+    mmc2 = Mmc2{};
+    mmc2.bank[0] = mmc2.bank[1] = 0;
+    mmc2.bank[2] = mmc2.bank[3] = 1;
+    frameStart.mmc2 = mmc2;
+}
+
+void PPU::chrBankWrite(int half, uint8_t bank, int cycle)
+{
+    half &= 1;
+    if (mmc2.bank[half * 2] == bank && mmc2.bank[half * 2 + 1] == bank) return;
+    mmc2.bank[half * 2] = mmc2.bank[half * 2 + 1] = bank;
+    events.push_back({cycle, (uint16_t)(0xa000 + half), bank});
 }
 
 void PPU::mmc2Write(int reg, uint8_t bank, int cycle)
@@ -264,6 +286,9 @@ void PPU::applyEvent(ScrollState& s, const Event& e)
     case 0xb000: case 0xc000: case 0xd000: case 0xe000:   // MMC2 CHR bank
         s.mmc2.bank[(e.reg - 0xb000) >> 12] = e.value;
         break;
+    case 0xa000: case 0xa001:                            // MMC1/CNROM 4 KB CHR bank
+        s.mmc2.bank[(e.reg & 1) * 2] = s.mmc2.bank[(e.reg & 1) * 2 + 1] = e.value;
+        break;
     }
 }
 
@@ -417,7 +442,7 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
                 {
                     const uint8_t* h = chrHalf(s.mmc2, base >> 12);
                     p0 = h[base & 0x0fff]; p1 = h[(base & 0x0fff) + 8];
-                    mmc2Fetched(s.mmc2, (uint16_t)(base + 8));
+                    if (chrLatched) mmc2Fetched(s.mmc2, (uint16_t)(base + 8));
                 }
                 else { p0 = chr[base]; p1 = chr[base + 8]; }
                 if (!(p0 | p1)) continue;
@@ -462,7 +487,7 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
                     std::memcpy(out + 4, &right, 4);
                     out += 8;
                 }
-                if (chrRom && (tile == 0xfd || tile == 0xfe))
+                if (chrLatched && (tile == 0xfd || tile == 0xfe))
                 {
                     mmc2Fetched(s.mmc2, (uint16_t)(patternBase + tile * 16 + fineY + 8));
                     chrBg = chrHalf(s.mmc2, half);

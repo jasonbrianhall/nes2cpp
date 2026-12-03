@@ -37,6 +37,7 @@ Engine::Engine(const std::vector<uint8_t>& rom)
     const uint8_t* chr = chrSize ? chrRom.data() : nullptr;
     ppu.reset(new PPU(chr, chrSize == 0, mirroring));
     if (mapper == 9) ppu->setMmc2(chrRom.data(), chrRom.size());
+    if ((mapper == 1 || mapper == 3) && chrSize) ppu->setBankedChr(chrRom.data(), chrRom.size());
     if (mapper == 1) mmc1Apply();      // power-on CHR banks and mirroring
 
     // Identifies the game in save states (CRC-32 of PRG + CHR)
@@ -92,7 +93,7 @@ void Engine::reset()
     inNmi = false;
     returnTop = -1;
     powerOnMapping();
-    if (mapper == 3 && !chrRom.empty()) ppu->setChr(chrRom.data());
+    if (mapper == 3 && !chrRom.empty()) { ppu->chrBankWrite(0, 0, cycle); ppu->chrBankWrite(1, 1, cycle); }
     if (mapper == 7) ppu->setMirroring(Mirroring::SingleLower);
     ppu->writeRegister(0x2000, 0, cycle);
     ppu->writeRegister(0x2001, 0, cycle);
@@ -132,14 +133,12 @@ void Engine::mmc1Apply()
 
     if (!chrRom.empty())
     {
-        size_t n = chrRom.size();
-        if (mmc1Control & 0x10)    // two 4 KB banks
-        {
-            ppu->setChrHalf(0, &chrRom[(mmc1Chr0 * 0x1000u) % n]);
-            ppu->setChrHalf(1, &chrRom[(mmc1Chr1 * 0x1000u) % n]);
-        }
-        else
-            ppu->setChr(&chrRom[((mmc1Chr0 & 0x1e) * 0x1000u) % n]);
+        // Logged with the cycle: games switch banks mid-frame for status bars
+        unsigned banks = (unsigned)(chrRom.size() / 0x1000);
+        unsigned b0 = (mmc1Control & 0x10) ? mmc1Chr0 : (mmc1Chr0 & 0x1e);
+        unsigned b1 = (mmc1Control & 0x10) ? mmc1Chr1 : ((mmc1Chr0 & 0x1e) | 1);
+        ppu->chrBankWrite(0, (uint8_t)(b0 % banks), cycle);
+        ppu->chrBankWrite(1, (uint8_t)(b1 % banks), cycle);
     }
     static const Mirroring mirror[4] = {Mirroring::SingleLower, Mirroring::SingleUpper,
                                         Mirroring::Vertical, Mirroring::Horizontal};
@@ -186,7 +185,11 @@ void Engine::mapperWrite(uint16_t address, uint8_t value)
         break;
     case 3:
         if (!chrRom.empty())
-            ppu->setChr(&chrRom[(value * 0x2000u) % chrRom.size()]);
+        {
+            unsigned banks = (unsigned)(chrRom.size() / 0x1000);
+            ppu->chrBankWrite(0, (uint8_t)((value * 2u) % banks), cycle);
+            ppu->chrBankWrite(1, (uint8_t)((value * 2u + 1) % banks), cycle);
+        }
         break;
     case 7:
         for (int w = 0; w < 4; w++) mapPrg(w, (value & 0x0f) * 0x8000u + w * 0x2000);

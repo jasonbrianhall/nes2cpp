@@ -46,6 +46,12 @@ public:
     void setMmc2(const uint8_t* chrRomData, size_t chrRomSize);
     // reg 0 = $B000 (left, FD), 1 = $C000 (left, FE), 2 = $D000 (right, FD), 3 = $E000 (right, FE)
     void mmc2Write(int reg, uint8_t bank, int cycle);
+    // Banked CHR-ROM without latches (MMC1, CNROM): a 4 KB bank per pattern
+    // table. Bank writes are logged with their cycle like scroll writes, so a
+    // switch in the middle of the frame (status bars) only changes the lines
+    // drawn after it.
+    void setBankedChr(const uint8_t* chrRomData, size_t chrRomSize);
+    void chrBankWrite(int half, uint8_t bank4k, int cycle);
 
     // Zapper light sensor aimed at picture pixel (x, y), at this CPU cycle
     // of the frame
@@ -65,6 +71,7 @@ private:
     bool chrIsRam;
     const uint8_t* chrRom = nullptr;     // MMC2: the whole CHR ROM (else nullptr)
     size_t chrRomSize = 0;
+    bool chrLatched = false;             // MMC2's $FD/$FE latches are live
     Mmc2 mmc2{};                         // MMC2 now (CPU side; latches as of the last frame drawn)
     const uint8_t* chrHalf(const Mmc2& m, int half) const;
     uint8_t chrByte(uint16_t address) const { return chrHalf(mmc2, address >> 12)[address & 0x0fff]; }
