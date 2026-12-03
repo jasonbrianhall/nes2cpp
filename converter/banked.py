@@ -550,6 +550,41 @@ class Emitter:
             return self.IO_LO <= base <= self.IO_HI or (base < self.IO_LO and base + 255 >= self.IO_LO)
         return ins.mode in ('izx', 'izy')
 
+    # Instructions an idle loop may hold besides branches out of it: they only
+    # read registers and RAM, so every pass does the same until an interrupt
+    IDLE_BODY = {'lda', 'ldx', 'ldy', 'cmp', 'cpx', 'cpy', 'and', 'ora', 'eor', 'bit', 'nop'}
+
+    def idle_loop(self, ins):
+        """Does ins close a loop that waits for an interrupt (jmp *, or polling
+        RAM that the NMI/IRQ handler changes)? Then its tick can be idle(): the
+        runtime runs every pass up to the next event at once."""
+        if ins.name in BRANCHES:
+            start = ins.branch_target
+        elif ins.name == 'jmp' and ins.mode == 'abs':
+            start = ins.operand
+        else:
+            return False
+        if start > ins.addr or self.rom.resolve(ins.chunk, ins.addr, start) != ins.chunk:
+            return False
+        addr = start
+        while addr != ins.addr:
+            body = self.dis.code.get((ins.chunk, addr))
+            if body is None:
+                return False
+            if addr != start and addr in self.labels:
+                return False          # entered in the middle: a pass isn't one tick
+            if body.name in BRANCHES:
+                if start <= body.branch_target <= ins.addr:
+                    return False      # a loop inside the loop
+            elif body.name not in self.IDLE_BODY:
+                return False
+            elif body.mode == 'abs' and 0x2000 <= body.operand < 0x6000:
+                return False          # I/O: reads have side effects or depend on the cycle
+            elif body.mode not in ('imm', 'imp', 'zp', 'abs'):
+                return False
+            addr = body.next
+        return ins.addr == start or ins.addr not in self.labels
+
     def goto(self, ins, target):
         """Jump to target: local goto if it's in this function, else via the dispatcher."""
         dest = self.rom.resolve(ins.chunk, ins.addr, target)
@@ -584,6 +619,7 @@ class Emitter:
                 f"{TAB}switch (pc)", f"{TAB}{{"]
         out = []
         self.resume_points = set()
+        self.labels = labels
 
         pending = 0
 
@@ -668,10 +704,12 @@ class Emitter:
                  'bcc': '!c', 'bcs': 'c', 'bne': '!z', 'beq': 'z'}
         if n in conds:
             t = ins.branch_target
-            return [f"if ({conds[n]}) {{ tick({pending + 3}); {self.goto(ins, t)} }}"], True
+            wait = 'idle' if self.idle_loop(ins) else 'tick'
+            return [f"if ({conds[n]}) {{ {wait}({pending + 3}); {self.goto(ins, t)} }}"], True
         if n == 'jmp':
             if m == 'abs':
-                return [f"tick({pending + 3});", self.goto(ins, ins.operand)], False
+                wait = 'idle' if self.idle_loop(ins) else 'tick'
+                return [f"{wait}({pending + 3});", self.goto(ins, ins.operand)], False
             return [f"tick({pending + 5});", f"return readWordBug(0x{ins.operand:04x});"], False
         if n == 'jsr':
             return [f"tick({pending + 6});", f"push16(0x{(ins.addr + 2) & 0xffff:04x});",

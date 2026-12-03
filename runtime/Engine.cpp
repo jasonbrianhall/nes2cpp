@@ -215,13 +215,18 @@ void Engine::mmc3Apply()
 // The IRQ counter is clocked when the PPU address line A12 rises: once per
 // drawn line (and the pre-render line) while rendering is on, at dot 260
 // when sprites use $1000 and the background $0000, or dot 324 the other way.
+int Engine::mmc3ClockAt() const
+{
+    int dot = (ppu->control() & 0x10) ? 324 : 260;
+    int lineStart = mmc3.nextClock == 0 ? Timing::PRERENDER : Timing::lineStart(mmc3.nextClock - 1);
+    return lineStart + dot / 3;
+}
+
 void Engine::mmc3Scanlines()
 {
     while (mmc3.nextClock <= 240)
     {
-        int dot = (ppu->control() & 0x10) ? 324 : 260;
-        int lineStart = mmc3.nextClock == 0 ? Timing::PRERENDER : Timing::lineStart(mmc3.nextClock - 1);
-        int at = lineStart + dot / 3;
+        int at = mmc3ClockAt();
         if (cycle < at) return;
         mmc3.nextClock++;
         if (!ppu->renderingOn()) continue;
@@ -530,6 +535,26 @@ void Engine::tick(int cycles)
         cycle += late;
     }
     irqRaisedAt = -1;
+}
+
+int Engine::nextEventCycle() const
+{
+    if (irqLine() && !i && !inIrq) return cycle;     // tick() takes the IRQ right away
+    int at = Timing::CYCLES_PER_FRAME;               // frame end: VBlank and NMI
+    if (mapper == 4 && mmc3.nextClock <= 240)
+        at = std::min(at, mmc3ClockAt());
+    if (mapper == 5 && !mmc5.irqDone && mmc5.irqCompare > 0 && mmc5.irqCompare < 240)
+        at = std::min(at, Timing::lineStart(mmc5.irqCompare) + 1);
+    return at;
+}
+
+void Engine::idle(int loopCycles)
+{
+    // Passes that end before the event change nothing; the pass that reaches
+    // it ends on the same cycle as when ticking pass by pass.
+    int left = nextEventCycle() - cycle;
+    int passes = left > loopCycles ? (left + loopCycles - 1) / loopCycles : 1;
+    tick(passes * loopCycles);
 }
 
 void Engine::irq()

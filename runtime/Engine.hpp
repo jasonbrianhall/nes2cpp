@@ -79,6 +79,11 @@ public:
     void pushReturnIndex(int index);
     int popReturnIndex();
     void tick(int cycles);
+    // One pass of an idle loop (jmp *, or polling RAM that only an interrupt
+    // changes): every pass is the same until tick() reaches its next event, so
+    // run all the passes up to it at once. Same cycles as ticking pass by pass.
+    void idle(int loopCycles);
+    int nextEventCycle() const;   // first cycle at which tick() does more than count
 
     void code(int mode);          // generated: Game.cpp
     void loadConstantData();      // generated: GameData.cpp
@@ -206,6 +211,7 @@ private:
     } mmc3;
     void mmc3Apply();
     void mmc3Scanlines();
+    int mmc3ClockAt() const;      // cycle of the next A12 clock (mmc3.nextClock <= 240)
     void mmc5ApplyPrg();
     void mmc5ApplyChr();
     void mmc5Write(uint16_t address, uint8_t value);

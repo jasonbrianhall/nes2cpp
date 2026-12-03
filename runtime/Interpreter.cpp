@@ -260,8 +260,11 @@ int Engine::interpret(int startPc)
         }
         if (branch && cond) { target = (uint16_t)(next + (int8_t)lo); cycles++; }
 
+        // jmp * (or a branch to itself): nothing changes until the next event
+        bool selfLoop = target == pc && !nonLocal;
         pc = target;
         entered = nonLocal;
-        tick(cycles);
+        if (selfLoop) idle(cycles);
+        else tick(cycles);
     }
 }
