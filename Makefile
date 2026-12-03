@@ -27,22 +27,31 @@ sq = '$(subst ','\'',$(1))'
 # make ROM='Super Mario Bros. (JU) (PRG0) [!].nes': the ROM (and its .ini and
 # .trace) get a plain name in $(BUILD)/roms/ and make runs again with that.
 # NAME (window title) stays the original name; make trace still writes the
-# original .trace.
+# original .trace. TRACE files with such names are linked there the same way
+# (make TRACE='traces/Super Mario Bros. 3 (U) (PRG1) [!].trace').
 ROM_ODD := $(if $(ROM),$(shell printf '%s' $(call sq,$(ROM)) | LC_ALL=C grep -q '[^A-Za-z0-9_./+-]' && echo y))
+TRACE_GIVEN := $(filter command line environment,$(origin TRACE))
+TRACE_ODD := $(if $(and $(TRACE_GIVEN),$(ROM)),$(shell t=$(call sq,$(TRACE)); \
+    if printf '%s' "$$t" | LC_ALL=C grep -q '[^A-Za-z0-9_./+ -]'; then echo y; \
+    else case "$$t" in (*' '*) [ -e "$$t" ] && echo y;; esac; fi))
 
-ifneq ($(ROM_ODD),)
-STAGED_ROM := $(shell sh tools/stage_rom.sh $(call sq,$(ROM)) $(BUILD)/roms)
+ifneq ($(ROM_ODD)$(TRACE_ODD),)
+STAGED_ROM := $(if $(ROM_ODD),$(shell sh tools/stage_rom.sh $(call sq,$(ROM)) $(BUILD)/roms),$(ROM))
 ifeq ($(STAGED_ROM),)
 $(error can't read ROM $(ROM))
 endif
 ROM_TITLE  := $(shell sh tools/stage_rom.sh --title $(call sq,$(ROM)))
 ROM_TRACE  := $(shell sh tools/stage_rom.sh --trace $(call sq,$(ROM)))
+STAGED_TRACE := $(if $(TRACE_ODD),$(shell sh tools/stage_rom.sh --traces $(call sq,$(TRACE)) $(BUILD)/roms))
+TRACE_FIRST  := $(if $(TRACE_ODD),$(shell sh tools/stage_rom.sh --trace-out $(call sq,$(TRACE))))
 GOALS      := $(or $(MAKECMDGOALS),all)
 .PHONY: $(GOALS)
 $(firstword $(GOALS)):
-	@$(MAKE) --no-print-directory $(MAKECMDGOALS) ROM=$(STAGED_ROM) ROM_ODD= \
-	    $(if $(filter command line environment,$(origin NAME)),,NAME=$(call sq,$(ROM_TITLE))) \
-	    $(if $(filter command line environment,$(origin TRACE)),,TRACE_OUT=$(call sq,$(ROM_TRACE)))
+	@$(MAKE) --no-print-directory $(MAKECMDGOALS) ROM=$(STAGED_ROM) ROM_ODD= TRACE_ODD= \
+	    $(if $(ROM_ODD),$(if $(filter command line environment,$(origin NAME)),,NAME=$(call sq,$(ROM_TITLE)))) \
+	    $(if $(TRACE_ODD),TRACE=$(call sq,$(or $(STAGED_TRACE),$(BUILD)/roms/no-such.trace)) \
+	        $(if $(filter command line,$(origin TRACE_OUT)),,TRACE_OUT=$(call sq,$(TRACE_FIRST))), \
+	      $(if $(TRACE_GIVEN),,$(if $(ROM_ODD),TRACE_OUT=$(call sq,$(ROM_TRACE)))))
 $(wordlist 2,$(words $(GOALS)),$(GOALS)):
 	@:
 else

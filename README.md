@@ -33,7 +33,9 @@ make example / make example-dos      # the bundled homebrew demo
 ROM file names with spaces or brackets work as they are; quote them:
 `make ROM="Super Mario Bros. (JU) (PRG0) [!].nes"`. The ROM is linked under a
 plain name in `build/roms/` (make can't use such names), its `.ini` and `.trace`
-next to it are still used, and the window title keeps the full name.
+next to it are still used, and the window title keeps the full name. `TRACE` takes such names too (quote
+them: `TRACE='traces/Super Mario Bros. 3 (U) (PRG1) [!].trace'`), alone or in
+a list with other files; `make trace` still writes to the file you named.
 
 DOS names are cut to 8.3: `NAME=popeye_arcade` gives `POPEYE_A.EXE`. The EXE
 has CWSDPMI built in, so it runs on plain DOS (486+, VESA or VGA, optional

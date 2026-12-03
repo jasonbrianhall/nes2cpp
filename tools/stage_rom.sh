@@ -7,6 +7,13 @@
 #   stage_rom.sh --title ROM  prints the ROM's name without directory or .nes
 #   stage_rom.sh --trace ROM  prints where make trace should write: the .trace
 #                             next to the original ROM (absolute path)
+#   stage_rom.sh --traces "TRACE" DIR
+#                             the TRACE files (one name, or several separated
+#                             by spaces) as names make can use: odd ones are
+#                             linked into DIR; files that don't exist are left out
+#   stage_rom.sh --trace-out "TRACE"
+#                             the first TRACE file as an absolute path (make
+#                             trace writes there, not to the link)
 #
 # Used by the Makefile; see the comment above ROM_ODD there.
 
@@ -36,7 +43,45 @@ link() {
     ln -s "$1" "$2" 2>/dev/null || cp -p "$1" "$2"
 }
 
+# The TRACE value as a list of files, one per line. Names are separated by
+# spaces, but a name may contain spaces too: words are joined until they
+# name an existing file (a name that doesn't exist yet stays one name).
+trace_files() {
+    if [ -e "$1" ]; then printf '%s\n' "$1"; return; fi
+    cur=
+    for w in $1; do
+        cur=${cur:+$cur }$w
+        if [ -e "$cur" ]; then printf '%s\n' "$cur"; cur=; fi
+    done
+    [ -n "$cur" ] && printf '%s\n' "$cur"
+    return 0
+}
+
 case "${1:-}" in
+--traces)
+    out=${3:-}
+    mkdir -p "$out" || exit 0
+    sep=
+    trace_files "$2" | while IFS= read -r f; do
+        [ -f "$f" ] || continue
+        if printf '%s' "$f" | LC_ALL=C grep -q '[^A-Za-z0-9_./+-]'; then
+            dir=$(absdir "$f") || continue
+            staged="$out/trace_$(plain "$(stem "$f")").trace"
+            link "$dir/$(basename "$f")" "$staged"
+            printf '%s%s' "$sep" "$staged"
+        else
+            printf '%s%s' "$sep" "$f"
+        fi
+        sep=' '
+    done
+    exit 0
+    ;;
+--trace-out)
+    f=$(trace_files "$2" | head -n 1)
+    dir=$(absdir "$f") || dir=$(cd "$(dirname "$f")" 2>/dev/null && pwd -P) || dir=$(dirname "$f")
+    printf '%s/%s' "$dir" "$(basename "$f")"
+    exit 0
+    ;;
 --title)
     stem "$2"
     exit 0
