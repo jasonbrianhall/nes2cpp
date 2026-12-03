@@ -26,6 +26,6 @@ void Engine::code(int mode)
     interruptUsesStack = true;
     resumable = true;         // save states: any instruction is a safe point here
     native = nullptr;         // nothing translated: interpret (and log) it all
-    int pc = mode == 2 ? resumePc : readWord(mode == 0 ? 0xfffc : 0xfffa);
+    int pc = mode == 2 ? resumePc : readWord(mode == 0 ? 0xfffc : mode == 3 ? 0xfffe : 0xfffa);
     while (pc != RTI_RESULT) pc = interpret(pc);
 }

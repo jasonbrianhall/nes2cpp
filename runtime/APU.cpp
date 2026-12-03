@@ -165,9 +165,23 @@ void APU::halfFrame()
     if (noise.length && !noise.env.loop) noise.length--;
 }
 
+void APU::pcmWrite(uint8_t value, int cycle)
+{
+    if (value == 0) return;                      // MMC5 ignores $00 in write mode
+    if (pcmCount < PCM_MAX)
+    {
+        pcmCycle[pcmCount] = (uint16_t)(cycle < 0 ? 0 : cycle > 0xffff ? 0xffff : cycle);
+        pcmValue[pcmCount] = value;
+        pcmCount++;
+    }
+}
+
 void APU::endFrame(std::vector<int16_t>& out)
 {
     int total = sampleRate / 60;
+    const int cyclesPerFrame = 29781;
+    int produced = 0;
+    uint16_t pcmNext = 0;
     for (int step = 0; step < 4; step++)
     {
         quarterFrame();
@@ -178,9 +192,15 @@ void APU::endFrame(std::vector<int16_t>& out)
             double p = pulse[0].sample(sampleRate) + pulse[1].sample(sampleRate);
             double t = triangle.sample(sampleRate), no = noise.sample(sampleRate);
             double pulseOut = p > 0 ? 95.88 / (8128.0 / p + 100.0) : 0;
-            double tndIn = t / 8227.0 + no / 12241.0;
+            // PCM level at this sample's moment in the frame
+            int at = (int)((long)produced * cyclesPerFrame / total);
+            while (pcmNext < pcmCount && pcmCycle[pcmNext] <= at) pcmLevel = pcmValue[pcmNext++];
+            produced++;
+            double tndIn = t / 8227.0 + no / 12241.0 + (pcmLevel >> 1) / 22638.0;
             double tndOut = tndIn > 0 ? 159.79 / (1.0 / tndIn + 100.0) : 0;
             out.push_back((int16_t)((pulseOut + tndOut) * 30000.0));
         }
     }
+    while (pcmNext < pcmCount) pcmLevel = pcmValue[pcmNext++];
+    pcmCount = 0;
 }

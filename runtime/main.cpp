@@ -15,7 +15,7 @@
 //
 //   GAME [--scale N] [--mute]
 //   GAME --headless FRAMES out.ppm [--press F1-F2:BUTTONS ...]
-//        [--save-state FRAME:file] [--load-state file]
+//        [--save-state FRAME:file] [--load-state file] [--wav sound.wav]
 //   GAME --rom other.nes ...      (use a ROM file instead of the embedded one)
 
 #include <SDL2/SDL.h>
@@ -231,9 +231,11 @@ static uint8_t parseButtons(const std::string& s)
 struct Press { unsigned long long from, to; uint8_t buttons; };
 
 static int runHeadless(Engine& engine, unsigned long long frames, const char* out, const std::vector<Press>& presses,
-                       unsigned long long saveAt, const char* saveFile, const char* loadFile)
+                       unsigned long long saveAt, const char* saveFile, const char* loadFile,
+                       const char* wavFile)
 {
     bool loaded = !loadFile, saveAsked = false;
+    std::vector<int16_t> sound;                       // --wav: the whole run's audio
     engine.onFrame = [&]() {
         if (!loaded)
         {
@@ -267,6 +269,7 @@ static int runHeadless(Engine& engine, unsigned long long frames, const char* ou
         for (const Press& p : presses)
             if (engine.frameCount() >= p.from && engine.frameCount() <= p.to) b |= p.buttons;
         engine.setButtons(0, b);
+        if (wavFile) sound.insert(sound.end(), engine.audio().begin(), engine.audio().end());
         engine.audio().clear();
         if (engine.frameCount() >= frames)
         {
@@ -276,6 +279,21 @@ static int runHeadless(Engine& engine, unsigned long long frames, const char* ou
     };
     try { engine.run(); } catch (const Engine::Quit&) {}
     std::printf("wrote %s after %llu frames\n", out, frames);
+    if (wavFile)
+    {
+        // 16-bit mono PCM WAV
+        std::vector<uint8_t> w;
+        auto u32 = [&](uint32_t v) { for (int k = 0; k < 4; k++) w.push_back((uint8_t)(v >> (8 * k))); };
+        auto u16 = [&](uint16_t v) { w.push_back((uint8_t)v); w.push_back((uint8_t)(v >> 8)); };
+        uint32_t bytes = (uint32_t)(sound.size() * 2);
+        w.insert(w.end(), {'R', 'I', 'F', 'F'}); u32(36 + bytes);
+        w.insert(w.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '}); u32(16);
+        u16(1); u16(1); u32(SAMPLE_RATE); u32(SAMPLE_RATE * 2); u16(2); u16(16);
+        w.insert(w.end(), {'d', 'a', 't', 'a'}); u32(bytes);
+        for (int16_t smp : sound) u16((uint16_t)smp);
+        if (!writeFile(wavFile, w)) { std::fprintf(stderr, "cannot write %s\n", wavFile); return 1; }
+        std::printf("wrote %s (%.1f s of audio)\n", wavFile, sound.size() / (double)SAMPLE_RATE);
+    }
     return 0;
 }
 
@@ -532,10 +550,10 @@ public:
         std::vector<uint8_t> data;
         if (tryReadFile(batteryPath(dataDir, name), data) && !data.empty())
         {
-            data.resize(Engine::BATTERY_RAM_SIZE, 0);
-            std::memcpy(engine.batteryRam(), data.data(), Engine::BATTERY_RAM_SIZE);
+            data.resize(engine.batteryRamSize(), 0);
+            std::memcpy(engine.batteryRam(), data.data(), engine.batteryRamSize());
         }
-        batterySaved.assign(engine.batteryRam(), engine.batteryRam() + Engine::BATTERY_RAM_SIZE);
+        batterySaved.assign(engine.batteryRam(), engine.batteryRam() + engine.batteryRamSize());
     }
 
     // Write the .sav when the RAM changed: on exit, and every few seconds
@@ -552,10 +570,10 @@ public:
         if (!now && t - batteryChecked < interval) return;
         batteryChecked = t;
         const uint8_t* ram = engine.batteryRam();
-        if (batterySaved.size() == Engine::BATTERY_RAM_SIZE &&
-            std::memcmp(batterySaved.data(), ram, Engine::BATTERY_RAM_SIZE) == 0)
+        size_t size = engine.batteryRamSize();
+        if (batterySaved.size() == size && std::memcmp(batterySaved.data(), ram, size) == 0)
             return;
-        std::vector<uint8_t> data(ram, ram + Engine::BATTERY_RAM_SIZE);
+        std::vector<uint8_t> data(ram, ram + size);
         if (writeFile(batteryPath(dataDir, name), data)) batterySaved.swap(data);
         else std::fprintf(stderr, "cannot write %s\n", batteryPath(dataDir, name).c_str());
     }
@@ -836,6 +854,7 @@ int main(int argc, char** argv)
     unsigned long long saveAt = 0;
     std::string saveFile;
     const char* loadFile = nullptr;
+    const char* wavFile = nullptr;
     for (int k = 1; k < argc; k++)
     {
         std::string arg = argv[k];
@@ -850,6 +869,7 @@ int main(int argc, char** argv)
             if (colon != std::string::npos) { saveAt = std::strtoull(p.c_str(), nullptr, 10); saveFile = p.substr(colon + 1); }
         }
         else if (arg == "--load-state" && k + 1 < argc) loadFile = argv[++k];
+        else if (arg == "--wav" && k + 1 < argc) wavFile = argv[++k];
         else if (arg == "--press" && k + 1 < argc)
         {
             std::string p = argv[++k];
@@ -862,7 +882,7 @@ int main(int argc, char** argv)
         {
             std::printf("%s [--scale N] [--mute] [--rom file.nes]\n"
                         "%s --headless FRAMES out.ppm [--press F1-F2:START+A ...]\n"
-                        "    [--save-state FRAME:file] [--load-state file]\n"
+                        "    [--save-state FRAME:file] [--load-state file] [--wav sound.wav]\n"
                         "Keys: F5-F8 save state 1-4, Ctrl+F5-F8 load it, Esc menus\n", argv[0], argv[0]);
             return 0;
         }
@@ -890,7 +910,7 @@ int main(int argc, char** argv)
 
     if (headlessOut)
         return runHeadless(engine, headlessFrames, headlessOut, presses, saveAt,
-                           saveFile.empty() ? nullptr : saveFile.c_str(), loadFile);
+                           saveFile.empty() ? nullptr : saveFile.c_str(), loadFile, wavFile);
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK) < 0)
     {

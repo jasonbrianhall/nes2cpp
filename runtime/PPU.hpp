@@ -52,6 +52,13 @@ public:
     // drawn after it.
     void setBankedChr(const uint8_t* chrRomData, size_t chrRomSize);
     void chrBankWrite(int half, uint8_t bank4k, int cycle);
+    // MMC5 (mapper 5): CHR in 1 KB pages, in two sets: A ($5120-$5127) and
+    // B ($5128-$512B). With 8x16 sprites, sprites use A and the background B;
+    // otherwise everything uses the set written last. Logged with the cycle.
+    void setPagedChr(const uint8_t* chrRomData, size_t chrRomSize);
+    void chrPageWrite(bool setB, int page, uint16_t bank1k, int cycle);   // page 0-7: $0000-$1FFF
+    void chrLastSet(bool setB, int cycle);
+    bool renderingOn() const { return (mask & 0x18) != 0; }
 
     // Zapper light sensor aimed at picture pixel (x, y), at this CPU cycle
     // of the frame
@@ -62,19 +69,34 @@ public:
     void loadState(StateReader& in);
 
 private:
-    struct Event { int cycle; uint16_t reg; uint8_t value; };
+    struct Event { int cycle; uint16_t reg; uint16_t value; };
     // MMC2 CHR banks: bank[half * 2 + latch], latch 0 = $FD, 1 = $FE
     struct Mmc2 { uint8_t bank[4]; uint8_t latch[2]; };
-    struct ScrollState { uint16_t v, t; uint8_t x; bool w; uint8_t ctrl, mask; Mmc2 mmc2; };
+    // MMC5 CHR pages (1 KB units into the CHR ROM)
+    struct Mmc5 { uint16_t a[8], b[8]; bool lastB; };
+    struct ScrollState { uint16_t v, t; uint8_t x; bool w; uint8_t ctrl, mask; Mmc2 mmc2; Mmc5 mmc5; };
 
     uint8_t chr[0x2000];
     bool chrIsRam;
     const uint8_t* chrRom = nullptr;     // MMC2: the whole CHR ROM (else nullptr)
     size_t chrRomSize = 0;
     bool chrLatched = false;             // MMC2's $FD/$FE latches are live
+    bool chrPaged = false;               // MMC5 1 KB pages
+    Mmc5 mmc5{};                         // MMC5 pages now (CPU side)
+    // Pattern byte address for a fetch with MMC5 pages
+    const uint8_t* pagePtr(const Mmc5& m, uint8_t ctrlNow, bool sprite, uint16_t address) const
+    {
+        bool useB = (ctrlNow & 0x20) ? !sprite : m.lastB;
+        uint16_t page = (useB ? m.b : m.a)[(address >> 10) & 7];
+        return chrRom + ((size_t)page * 0x400) % chrRomSize + (address & 0x3ff);
+    }
     Mmc2 mmc2{};                         // MMC2 now (CPU side; latches as of the last frame drawn)
     const uint8_t* chrHalf(const Mmc2& m, int half) const;
-    uint8_t chrByte(uint16_t address) const { return chrHalf(mmc2, address >> 12)[address & 0x0fff]; }
+    uint8_t chrByte(uint16_t address, bool sprite = false) const
+    {
+        if (chrPaged) return *pagePtr(mmc5, ctrl, sprite, address);
+        return chrHalf(mmc2, address >> 12)[address & 0x0fff];
+    }
     static void mmc2Fetched(Mmc2& m, uint16_t address);
     Mirroring mirroring;
     uint8_t vram[0x1000];

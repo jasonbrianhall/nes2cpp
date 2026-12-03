@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-nes2cpp static converter for bank-switched ROMs (mappers 0, 1, 2, 3, 7, 9).
+nes2cpp static converter for bank-switched ROMs (mappers 0, 1, 2, 3, 5, 7, 9).
 
 Usage: python3 banked.py game.nes OUTPUT_DIR [--trace game.trace] [--ini game.ini]
 
@@ -46,20 +46,23 @@ class Rom:
         data = open(path, 'rb').read()
         if data[:4] != b'NES\x1a':
             sys.exit(f"{path}: not an iNES ROM")
-        self.prg_size = data[4] * 0x4000
+        prg_units = data[4]
+        if (data[7] & 0x0c) == 0x08:      # NES 2.0: more PRG size bits
+            prg_units |= (data[9] & 0x0f) << 8
+        self.prg_size = prg_units * 0x4000
         self.mapper = (data[6] >> 4) | (data[7] & 0xf0)
         offset = 16 + (512 if data[6] & 0x04 else 0)
         self.prg = data[offset:offset + self.prg_size]
-        if self.mapper not in (0, 1, 2, 3, 7, 9):
+        if self.mapper not in (0, 1, 2, 3, 5, 7, 9):
             sys.exit(f"mapper {self.mapper} is not supported "
-                     "(0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 7 AxROM, 9 MMC2)")
+                     "(0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 5 MMC5, 7 AxROM, 9 MMC2)")
         # MMC1 games normally run in its power-on mode, which is laid out
         # like UxROM (16 KB switchable at $8000, last bank fixed at $C000)
         self.uxrom_like = self.mapper in (1, 2)
         # Must match Engine's chunkSize / chunkFor
         if self.uxrom_like:
             self.chunk_size = 0x4000
-        elif self.mapper == 9:
+        elif self.mapper in (5, 9):
             self.chunk_size = 0x2000
         else:
             self.chunk_size = min(self.prg_size, 0x8000)
@@ -74,7 +77,13 @@ class Rom:
             self.fixed = self.chunks - 1
         # PRG can change while code in a chunk runs (so the chunk must hand
         # back to the dispatcher after a mapper write)?
-        self.prg_switchable = self.mapper in (1, 2, 7, 9)
+        # MMC5 (8 KB mode): all four 8 KB windows switch, including $E000;
+        # a chunk is one 8 KB bank, and code only runs on within its window
+        self.prg_switchable = self.mapper in (1, 2, 5, 7, 9)
+
+    def same_window(self, a, b):
+        """Can code run on from address a to address b without changing bank?"""
+        return self.mapper != 5 or ((a ^ b) & 0xe000) == 0
 
     def byte(self, chunk, addr):
         if self.mapper == 9:
@@ -98,6 +107,8 @@ class Rom:
         bank selected at run time (fixed bank calling into $8000-$BFFF)."""
         if target < 0x8000:
             return None
+        if self.mapper == 5:
+            return src_chunk if self.same_window(src_addr, target) else None
         if self.uxrom_like or self.mapper == 9:
             split = 0xa000 if self.mapper == 9 else 0xc000
             if target >= split:
@@ -108,6 +119,8 @@ class Rom:
         return src_chunk
 
     def power_on_chunk(self):
+        if self.mapper == 5:
+            return self.chunks - 1           # $5117 = $FF at power-on
         return self.fixed if self.uxrom_like or self.mapper == 9 else 0
 
 
@@ -205,7 +218,8 @@ class Disassembler:
         rom = self.rom
         chunks = range(rom.chunks) if rom.mapper == 7 else [rom.power_on_chunk()]
         for c in chunks:
-            for vec in (0xfffa, 0xfffc):
+            # IRQ too where the mapper makes them (MMC5)
+            for vec in (0xfffa, 0xfffc, 0xfffe) if rom.mapper == 5 else (0xfffa, 0xfffc):
                 addr = rom.byte(c, vec) | (rom.byte(c, vec + 1) << 8)
                 if rom.addr_ok(c, addr):
                     self.add_entry(c, addr, 'vector')
@@ -232,11 +246,14 @@ class Disassembler:
                                           f"${self.rom.byte(chunk, addr):02X} ran in the recorder")
                     break
                 ins = Instruction(self.rom, chunk, addr)
-                if ins.next > 0x10000 or not self.rom.addr_ok(chunk, ins.next - 1):
+                if (ins.next > 0x10000 or not self.rom.addr_ok(chunk, ins.next - 1)
+                        or not self.rom.same_window(addr, ins.next - 1)):
                     break
                 self.code[(chunk, addr)] = ins
                 if not self.follow(ins):
                     break
+                if not self.rom.same_window(addr, ins.next):
+                    break             # the next window may hold another bank
                 addr = ins.next
 
     # ---------------------------------------------------------------- tables
@@ -464,6 +481,10 @@ class Disassembler:
             return False
         if ins.mode not in ('abs', 'abx', 'aby'):
             return False
+        if self.rom.mapper == 5:
+            # $5114-$5117 switch the PRG windows
+            reach = 0 if ins.mode == 'abs' else 0xff
+            return ins.operand <= 0x5117 and ins.operand + reach >= 0x5114
         if ins.operand < 0x8000:
             return False
         if (self.rom.uxrom_like or self.rom.mapper == 9) and ins.chunk == self.rom.fixed:
@@ -481,6 +502,8 @@ class Emitter:
     def __init__(self, dis):
         self.dis = dis
         self.rom = dis.rom
+        if self.rom.mapper == 5:
+            self.IO_HI = 0x5fff        # MMC5 registers: IRQ and CHR banks need exact cycles
         self.resume_points = set()     # JUMP targets in the chunk being written
         self.native_entries = {}       # chunk -> addresses its function can be entered at
 
@@ -690,7 +713,7 @@ class Emitter:
                  f"{TAB}interruptUsesStack = true;",
                  f"{TAB}resumable = true;   // mode 2: continue a loaded save state",
                  f"{TAB}native = &kNative;",
-                 f"{TAB}int pc = mode == 2 ? resumePc : readWord(mode == 0 ? 0xfffc : 0xfffa);",
+                 f"{TAB}int pc = mode == 2 ? resumePc : readWord(mode == 0 ? 0xfffc : mode == 3 ? 0xfffe : 0xfffa);",
                  f"{TAB}for (;;)", f"{TAB}{{",
                  f"{TAB}{TAB}if (pc == {RTI_RESULT}) return;",
                  f"{TAB}{TAB}if (pc == {BRK_RESULT}) {{ std::fprintf(stderr, \"fatal: BRK\\n\"); std::exit(1); }}",

@@ -93,6 +93,32 @@ void PPU::chrBankWrite(int half, uint8_t bank, int cycle)
     events.push_back({cycle, (uint16_t)(0xa000 + half), bank});
 }
 
+void PPU::setPagedChr(const uint8_t* chrRomData, size_t size)
+{
+    chrRom = size ? chrRomData : nullptr;
+    chrRomSize = size;
+    chrLatched = false;
+    chrPaged = chrRom != nullptr;
+    mmc5 = Mmc5{};
+    for (int k = 0; k < 8; k++) mmc5.a[k] = mmc5.b[k] = (uint16_t)k;
+    frameStart.mmc5 = mmc5;
+}
+
+void PPU::chrPageWrite(bool setB, int page, uint16_t bank, int cycle)
+{
+    uint16_t& slot = (setB ? mmc5.b : mmc5.a)[page & 7];
+    if (slot == bank) return;
+    slot = bank;
+    events.push_back({cycle, (uint16_t)(0x5120 + (setB ? 8 : 0) + (page & 7)), bank});
+}
+
+void PPU::chrLastSet(bool setB, int cycle)
+{
+    if (mmc5.lastB == setB) return;
+    mmc5.lastB = setB;
+    events.push_back({cycle, 0x5100, (uint16_t)setB});
+}
+
 void PPU::mmc2Write(int reg, uint8_t bank, int cycle)
 {
     mmc2.bank[reg & 3] = bank;
@@ -171,7 +197,8 @@ int PPU::sprite0HitCycle() const
             base = ((tile & 1) ? 0x1000 : 0) + ((tile & 0xfe) + (r >= 8 ? 1 : 0)) * 16 + (r & 7);
         else
             base = ((ctrl & 0x08) ? 0x1000 : 0) + tile * 16 + r;
-        uint8_t bits = chrRom ? (uint8_t)(chrByte(base) | chrByte(base + 8)) : (uint8_t)(chr[base] | chr[base + 8]);
+        uint8_t bits = chrRom ? (uint8_t)(chrByte(base, true) | chrByte(base + 8, true))
+                              : (uint8_t)(chr[base] | chr[base + 8]);
         if (bits)
         {
             int col = 0;
@@ -260,7 +287,7 @@ void PPU::oamDma(const uint8_t* page)
 void PPU::startVBlank()
 {
     sprite0Held = sprite0HitCycle() >= 0;    // the frame that just ended
-    frameStart = {v, t, fineX, w, ctrl, mask, mmc2};
+    frameStart = {v, t, fineX, w, ctrl, mask, mmc2, mmc5};
     events.clear();
     frameCounter++;
     vblank = true;
@@ -288,6 +315,14 @@ void PPU::applyEvent(ScrollState& s, const Event& e)
         break;
     case 0xb000: case 0xc000: case 0xd000: case 0xe000:   // MMC2 CHR bank
         s.mmc2.bank[(e.reg - 0xb000) >> 12] = e.value;
+        break;
+    case 0x5100:                                         // MMC5: set written last
+        s.mmc5.lastB = e.value != 0;
+        break;
+    case 0x5120: case 0x5121: case 0x5122: case 0x5123: case 0x5124: case 0x5125: case 0x5126: case 0x5127:
+    case 0x5128: case 0x5129: case 0x512a: case 0x512b: case 0x512c: case 0x512d: case 0x512e: case 0x512f:
+        if (e.reg < 0x5128) s.mmc5.a[e.reg - 0x5120] = e.value;   // MMC5 1 KB CHR page
+        else s.mmc5.b[e.reg - 0x5128] = e.value;
         break;
     case 0xa000: case 0xa001:                            // MMC1/CNROM 4 KB CHR bank
         s.mmc2.bank[(e.reg & 1) * 2] = s.mmc2.bank[(e.reg & 1) * 2 + 1] = e.value;
@@ -441,7 +476,12 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
                 else
                     base = ((s.ctrl & 0x08) ? 0x1000 : 0) + tile * 16 + r;
                 uint8_t p0, p1;
-                if (chrRom)
+                if (chrPaged)
+                {
+                    const uint8_t* pp = pagePtr(s.mmc5, s.ctrl, true, base);
+                    p0 = pp[0]; p1 = pp[8];
+                }
+                else if (chrRom)
                 {
                     const uint8_t* h = chrHalf(s.mmc2, base >> 12);
                     p0 = h[base & 0x0fff]; p1 = h[(base & 0x0fff) + 8];
@@ -482,7 +522,9 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
                     uint8_t attr = table[0x3c0 | ((coarseY >> 2) << 3) | (coarseX >> 2)];
                     int shift = ((coarseY & 2) << 1) | (coarseX & 2);
                     uint8_t palBase = (uint8_t)(((attr >> shift) & 3) << 2);
-                    const uint8_t* pattern = &chrBg[tile * 16 + fineY];
+                    const uint8_t* pattern = chrPaged
+                        ? pagePtr(s.mmc5, s.ctrl, false, (uint16_t)(patternBase + tile * 16 + fineY))
+                        : &chrBg[tile * 16 + fineY];
                     uint8_t p0 = pattern[0], p1 = pattern[8];
                     uint32_t left = fourPixels(p0 >> 4, p1 >> 4, palBase);
                     uint32_t right = fourPixels(p0 & 15, p1 & 15, palBase);
@@ -541,6 +583,7 @@ void PPU::saveState(StateWriter& out) const
     out.pod(frameStart);
     out.pod(frameCounter);
     out.pod(mmc2);
+    out.pod(mmc5);
     uint32_t count = (uint32_t)events.size();   // register writes so far this frame
     out.pod(count);
     if (count) out.bytes(events.data(), count * sizeof(Event));
@@ -561,6 +604,7 @@ void PPU::loadState(StateReader& in)
     in.pod(frameStart);
     in.pod(frameCounter);
     in.pod(mmc2);
+    in.pod(mmc5);
     uint32_t count = 0;
     in.pod(count);
     if (!in.ok || count > (uint32_t)((in.end - in.p) / sizeof(Event))) { in.ok = false; return; }

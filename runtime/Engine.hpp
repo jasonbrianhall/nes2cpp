@@ -50,7 +50,7 @@ public:
     // stop at the next one (in the main program, not inside NMI), which is
     // usually within the same frame. Poll takeSavedState() from onFrame.
     bool saveStatesSupported() const { return resumable; }
-    void requestSaveState() { if (resumable) suspend = true; }
+    void requestSaveState() { if (resumable) suspend = jumpCheck = true; }
     bool saveStatePending() const { return suspend; }
     bool takeSavedState(std::vector<uint8_t>& out);
     // Call from onFrame. On success it does not return: the game code is
@@ -112,6 +112,11 @@ public:
     // resumePc after a state was loaded.
     bool resumable = false;                       // set by code() when it supports code(2)
     bool suspend = false;
+    // Generated jumps call checkpoint() while this is set: a save state was
+    // asked for, or an NMI handler is running (it may leave for good, as
+    // games that start another program from NMI do)
+    bool jumpCheck = false;
+    void updateJumpCheck() { jumpCheck = suspend || nmiDepth > 0; }
     int resumePc = 0;
     void checkpoint(int pc);
 
@@ -157,15 +162,18 @@ public:
 
     int mapperNumber() const { return mapper; }
 
-    // Battery-backed cartridge RAM ($6000-$7FFF) when the ROM header says
-    // there is a battery; the front end keeps it in a .sav file
+    // Battery-backed cartridge RAM ($6000-$7FFF; MMC5 banks up to 64 KB of
+    // it) when the ROM header says there is a battery; the front end keeps
+    // it in a .sav file
     bool hasBattery() const { return battery; }
-    uint8_t* batteryRam() { return wram; }
-    static constexpr size_t BATTERY_RAM_SIZE = 0x2000;
+    uint8_t* batteryRam() { return prgRam.data(); }
+    size_t batteryRamSize() const { return prgRam.size(); }
 
 private:
     uint8_t ram[0x800] = {0};
-    uint8_t wram[0x2000] = {0};                   // $6000-$7FFF cartridge RAM
+    std::vector<uint8_t> prgRam = std::vector<uint8_t>(0x2000);   // cartridge RAM
+    uint32_t wramOffset = 0;                      // its 8 KB at $6000-$7FFF
+    uint8_t& wramByte(uint16_t address) { return prgRam[wramOffset + (address & 0x1fff)]; }
     std::vector<uint8_t> prgRom, chrRom;
     uint32_t prgMap[4] = {0, 0, 0, 0};            // PRG offset of $8000/$A000/$C000/$E000
     int mapper = 0;
@@ -174,6 +182,30 @@ private:
     // MMC1 (mapper 1): serial shift register and the four internal registers
     uint8_t mmc1Shift = 0x10, mmc1Control = 0x0c, mmc1Chr0 = 0, mmc1Chr1 = 0, mmc1Prg = 0;
     void mmc1Apply();
+    // MMC5 (mapper 5). Plain data, saved as a whole.
+    struct Mmc5
+    {
+        uint8_t prgMode = 3, chrMode = 0, exramMode = 0, ntMap = 0;
+        uint8_t prgReg[5] = {0, 0xff, 0xff, 0xff, 0xff};   // $5113-$5117
+        uint16_t chrReg[12] = {0};                          // $5120-$512B with the $5130 bits
+        uint8_t chrUpper = 0;
+        bool lastB = false;
+        uint8_t irqCompare = 0;
+        bool irqEnable = false, irqPending = false, irqDone = false;   // irqDone: this frame's line passed
+        uint8_t mulA = 0xff, mulB = 0xff;
+        uint8_t exram[0x400] = {0};
+    } mmc5;
+    void mmc5ApplyPrg();
+    void mmc5ApplyChr();
+    void mmc5Write(uint16_t address, uint8_t value);
+    uint8_t mmc5Read(uint16_t address);
+    void mmc5Scanline();
+    // CPU IRQ (MMC5's scanline IRQ): taken from tick() while the line is
+    // asserted and I is clear; the handler runs as code(3) like NMI's code(1)
+    bool inIrq = false;
+    bool irqLine() const { return mapper == 5 && mmc5.irqPending && mmc5.irqEnable; }
+    int irqRaisedAt = -1;                         // cycle the line went up in the current tick()
+    void irq();
     void mapPrg(int window8k, uint32_t offset) { prgMap[window8k] = offset % prgRom.size(); }
     void mapperWrite(uint16_t address, uint8_t value);
     uint8_t prgByte(uint16_t address) const { return prgRom[prgMap[(address >> 13) & 3] + (address & 0x1fff)]; }
@@ -189,7 +221,8 @@ private:
 
     int cycle = 0;
     uint64_t frames = 0;
-    bool inNmi = false;
+    bool inNmi = false;                           // inside an NMI handler (nmiDepth > 0)
+    int nmiDepth = 0;                             // NMIs nest when a handler runs past VBlank
 
     uint8_t buttons[2] = {0, 0};
     bool zapperOn = false, zapperTrigger = false;

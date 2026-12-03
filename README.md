@@ -1,6 +1,6 @@
 # nes2cpp
 
-Turns an NES ROM (mapper 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 7 AxROM, 9 MMC2) into a
+Turns an NES ROM (mapper 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 5 MMC5, 7 AxROM, 9 MMC2) into a
 standalone native program, for desktop (SDL2) or MS-DOS (DJGPP + SDL3's DOS port):
 
 ```
@@ -51,17 +51,18 @@ next to the program by older builds is carried over. On DOS they stay next to
 the EXE: `GAME.CFG`, `GAME1.SAV` ... (8.3 names).
 
 Games with a battery (Final Fantasy, Zelda, ...) keep their cartridge RAM in
-`<program>.sav` (DOS: `GAME.SAV`): the raw 8 KB, the same file other emulators
-use. It's read at start and written every few seconds when it changed, and on exit. Save states need the default
+`<program>.sav` (DOS: `GAME.SAV`): the raw RAM (8 KB; MMC5 games up to 64 KB),
+the same file other emulators use. It's read at start and written every few seconds when it changed, and on exit. Save states need the default
 (banked) converter; a state only loads in the same build of the same game.
 Game controllers and DOS gameport joysticks work too.
 
 Program options: `--scale N`, `--mute`, `--rom other.nes` (use a file instead
 of the embedded ROM), and for testing
 `--headless 300 shot.ppm --press 60-65:START --press 100-200:RIGHT+A`
-(add `--save-state 150:s.sav` or `--load-state s.sav` to test save states).
+(add `--save-state 150:s.sav` or `--load-state s.sav` to test save states, and
+`--wav sound.wav` to keep the audio).
 
-## Bank-switched games (mappers 1, 2, 3, 7, 9)
+## Bank-switched games (mappers 1, 2, 3, 5, 7, 9)
 
 These skip retrodisasm and go through `converter/banked.py`, which
 disassembles the ROM itself and emits one C++ function per PRG bank
@@ -120,6 +121,13 @@ the converter's 3rd argument (`*_targets.txt`, `data_labels.txt`, ...).
   other layouts is interpreted, then translated once it's in a trace. Writes on consecutive cycles
   aren't ignored as on the real chip, and the PRG-RAM disable bit is ignored.
 - MMC2 (mapper 9, Punch-Out!!): a mirroring change applies to the whole frame.
+- MMC5 (mapper 5): PRG and CHR banking in all modes, banked PRG-RAM (size
+  from the NES 2.0 header), ExRAM as CPU RAM, the scanline IRQ, the multiplier
+  and the PCM channel. Not supported: PRG-RAM mapped at $8000-$DFFF, ExRAM or
+  fill-mode nametables and extended attributes ($5104 modes 0/1 used for
+  graphics), vertical split screen, the two extra pulse channels, and RAM
+  write protection. The IRQ handler runs from the cycle the IRQ came even
+  though translated code notices it a few instructions later.
   (Code from one of the last three PRG banks switched into $8000 is interpreted.)
 - Timing is approximate: cycles are counted per loop, not per instruction. NMI
   fires at frame boundaries inside game loops. Raster tricks that need exact

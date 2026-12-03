@@ -4,7 +4,8 @@
 #include <cstdint>
 #include <vector>
 
-// Frame-based APU: two pulse channels, triangle and noise (no DMC samples).
+// Frame-based APU: two pulse channels, triangle and noise (no DMC samples),
+// plus MMC5's 8-bit PCM channel.
 // Register writes update state; endFrame() renders one frame of audio.
 class APU
 {
@@ -13,6 +14,9 @@ public:
     void write(uint16_t address, uint8_t value);
     uint8_t readStatus();
     void endFrame(std::vector<int16_t>& out);
+    // 8-bit DAC (MMC5's PCM channel, $5011): games stream samples into it, so
+    // writes keep their CPU cycle within the frame
+    void pcmWrite(uint8_t value, int cycle);
     // Save states: the APU is plain data, saved as a whole (Engine.cpp)
 
 private:
@@ -55,6 +59,11 @@ private:
     };
 
     int sampleRate;
+    static constexpr int PCM_MAX = 2048;        // writes per frame (about 14 kHz streams use ~240)
+    uint8_t pcmLevel = 0;                       // level at the start of the frame being built
+    uint16_t pcmCount = 0;
+    uint16_t pcmCycle[PCM_MAX];
+    uint8_t pcmValue[PCM_MAX];
     Pulse pulse[2];
     Triangle triangle;
     Noise noise;
