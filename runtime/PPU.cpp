@@ -236,7 +236,14 @@ uint8_t PPU::readRegister(uint16_t address, int cycle)
         // next frame (games wait for it to clear to find the end of VBlank)
         if (cycle < Timing::PRERENDER) { if (sprite0Held) status |= 0x40; }
         else { int hit = sprite0HitCycle(); if (hit >= 0 && cycle >= hit) status |= 0x40; }
-        vblank = false;
+        // Reading doesn't clear the VBlank flag (as in WarpNES); it lasts
+        // until the pre-render line. Here the NMI handler runs the moment
+        // VBlank starts, so when code still running from the last frame
+        // waits for VBlank (lda $2002 / bpl), the handler's own $2002 read
+        // would take the flag first and that loop would never end. Super
+        // Mario All-Stars' menu needs this: without it an NMI handler stays
+        // running (interrupts off) and the MMC5 IRQ that splits the screen
+        // for the preview picture never runs.
         w = false;
         events.push_back({cycle, 0x2002, 0});
         return status | (readBuffer & 0x1f);
