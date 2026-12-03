@@ -1,6 +1,36 @@
 #include "APU.hpp"
 
-static const double CPU_HZ = 1789773.0;
+#include <cmath>
+
+// Integer only per sample: no floating point (slow on a 486DX, emulated on a
+// 486SX). Each channel's phase is 32-bit fixed point and its step is worked
+// out again only when its period changes; the mixer is two tables.
+static const uint64_t CPU_HZ_INT = 1789773;
+
+// One cycle per `cycleCycles` CPU cycles, as a 32.32 step per output sample
+static uint64_t phaseStep(uint32_t cycleCycles, int rate)
+{
+    uint64_t den = (uint64_t)cycleCycles * (uint32_t)rate;
+    return ((CPU_HZ_INT << 32) + den / 2) / den;
+}
+
+// Mixer (the usual non-linear formulas), scaled to the output's 30000 and
+// kept with 16 fraction bits so the sum truncates like the float version did
+static int32_t pulseMix[31];           // pulse 1 + pulse 2 (0-30)
+static int32_t tndMix[16][16];         // [triangle][noise], no PCM
+static bool mixReady = false;
+static void makeMix()
+{
+    for (int p = 0; p < 31; p++)
+        pulseMix[p] = p ? (int32_t)std::floor(95.88 / (8128.0 / p + 100.0) * 30000.0 * 65536.0) : 0;
+    for (int t = 0; t < 16; t++)
+        for (int n = 0; n < 16; n++)
+        {
+            double in = t / 8227.0 + n / 12241.0;
+            tndMix[t][n] = in > 0 ? (int32_t)std::floor(159.79 / (1.0 / in + 100.0) * 30000.0 * 65536.0) : 0;
+        }
+    mixReady = true;
+}
 static const uint8_t lengthTable[32] = {
     10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
     12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30};
@@ -37,40 +67,42 @@ void APU::Pulse::clockSweep()
     else sweepDivider--;
 }
 
-double APU::Pulse::sample(double rate)
+int APU::Pulse::sample(int rate)
 {
     if (!enabled || length == 0 || timer < 8 || sweepTarget() > 0x7ff) return 0;
-    phase += CPU_HZ / (16.0 * (timer + 1)) / rate;
-    phase -= (int)phase;
-    return dutyTable[duty][(int)(phase * 8) & 7] * env.volume();
+    if (timer != stepTimer) { step = (uint32_t)phaseStep(16u * (timer + 1), rate); stepTimer = timer; }
+    phase += step;
+    return dutyTable[duty][phase >> 29] * env.volume();
 }
 
-double APU::Triangle::sample(double rate)
+int APU::Triangle::sample(int rate)
 {
     if (enabled && length && linear && timer >= 2)
     {
-        phase += CPU_HZ / (32.0 * (timer + 1)) / rate;
-        phase -= (int)phase;
+        if (timer != stepTimer) { step = (uint32_t)phaseStep(32u * (timer + 1), rate); stepTimer = timer; }
+        phase += step;
     }
     if (!enabled || length == 0) return 0;  // avoid a constant DC offset when idle
-    return triangleSeq[(int)(phase * 32) & 31];
+    return triangleSeq[phase >> 27];
 }
 
-double APU::Noise::sample(double rate)
+int APU::Noise::sample(int rate)
 {
-    clockAcc += CPU_HZ / noisePeriods[periodIndex] / rate;
-    while (clockAcc >= 1)
+    if (periodIndex != stepIndex) { step = phaseStep(noisePeriods[periodIndex], rate); stepIndex = periodIndex; }
+    clockAcc += step;
+    for (uint32_t k = (uint32_t)(clockAcc >> 32); k; k--)
     {
-        clockAcc -= 1;
         uint16_t bit = (shift & 1) ^ ((shift >> (mode ? 6 : 1)) & 1);
         shift = (shift >> 1) | (bit << 14);
     }
+    clockAcc &= 0xffffffffu;
     if (!enabled || length == 0 || (shift & 1)) return 0;
     return env.volume();
 }
 
 APU::APU(int sampleRate) : sampleRate(sampleRate)
 {
+    if (!mixReady) makeMix();
     pulse[1].negateOnesComplement = false;
     pulse[0].negateOnesComplement = true;
 }
@@ -182,6 +214,7 @@ void APU::endFrame(std::vector<int16_t>& out)
     const int cyclesPerFrame = 29781;
     int produced = 0;
     uint16_t pcmNext = 0;
+    out.reserve(out.size() + total);
     for (int step = 0; step < 4; step++)
     {
         quarterFrame();
@@ -189,16 +222,25 @@ void APU::endFrame(std::vector<int16_t>& out)
         int n = total / 4 + (step == 3 ? total % 4 : 0);
         for (int i = 0; i < n; i++)
         {
-            double p = pulse[0].sample(sampleRate) + pulse[1].sample(sampleRate);
-            double t = triangle.sample(sampleRate), no = noise.sample(sampleRate);
-            double pulseOut = p > 0 ? 95.88 / (8128.0 / p + 100.0) : 0;
+            int p = pulse[0].sample(sampleRate) + pulse[1].sample(sampleRate);
+            int t = triangle.sample(sampleRate), no = noise.sample(sampleRate);
             // PCM level at this sample's moment in the frame
-            int at = (int)((long)produced * cyclesPerFrame / total);
-            while (pcmNext < pcmCount && pcmCycle[pcmNext] <= at) pcmLevel = pcmValue[pcmNext++];
+            if (pcmNext < pcmCount)
+            {
+                int at = (int)((long)produced * cyclesPerFrame / total);
+                while (pcmNext < pcmCount && pcmCycle[pcmNext] <= at) pcmLevel = pcmValue[pcmNext++];
+            }
             produced++;
-            double tndIn = t / 8227.0 + no / 12241.0 + (pcmLevel >> 1) / 22638.0;
-            double tndOut = tndIn > 0 ? 159.79 / (1.0 / tndIn + 100.0) : 0;
-            out.push_back((int16_t)((pulseOut + tndOut) * 30000.0));
+            int32_t mix = pulseMix[p];
+            if (pcmLevel >> 1)
+            {
+                // MMC5's PCM channel (rare): the formula with all three inputs
+                double tndIn = t / 8227.0 + no / 12241.0 + (pcmLevel >> 1) / 22638.0;
+                mix += (int32_t)std::floor(159.79 / (1.0 / tndIn + 100.0) * 30000.0 * 65536.0);
+            }
+            else
+                mix += tndMix[t][no];
+            out.push_back((int16_t)(mix >> 16));
         }
     }
     while (pcmNext < pcmCount) pcmLevel = pcmValue[pcmNext++];

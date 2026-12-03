@@ -35,18 +35,22 @@ private:
         Envelope env;
         bool sweepEnabled = false, sweepNegate = false, sweepReload = false;
         uint8_t sweepPeriod = 0, sweepShift = 0, sweepDivider = 0;
-        double phase = 0;
+        uint32_t phase = 0;                     // fraction of a duty cycle, 2^32 = one cycle
+        uint32_t step = 0;                      // phase advance per output sample, for stepTimer
+        uint16_t stepTimer = 0xffff;
         uint16_t sweepTarget() const;
         void clockSweep();
-        double sample(double rate);
+        int sample(int rate);
     };
     struct Triangle
     {
         bool enabled = false, control = false, reload = false;
         uint8_t length = 0, linearLoad = 0, linear = 0;
         uint16_t timer = 0;
-        double phase = 0;
-        double sample(double rate);
+        uint32_t phase = 0;                     // as Pulse: 2^32 = the 32-step sequence
+        uint32_t step = 0;
+        uint16_t stepTimer = 0xffff;
+        int sample(int rate);
     };
     struct Noise
     {
@@ -54,8 +58,10 @@ private:
         uint8_t length = 0, periodIndex = 0;
         Envelope env;
         uint16_t shift = 1;
-        double clockAcc = 0;
-        double sample(double rate);
+        uint8_t stepIndex = 0xff;               // periodIndex that step was worked out for
+        uint64_t clockAcc = 0;                  // LFSR clocks due, 32.32 fixed point
+        uint64_t step = 0;                      // LFSR clocks per output sample, 32.32
+        int sample(int rate);
     };
 
     int sampleRate;
