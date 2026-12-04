@@ -1,0 +1,232 @@
+#include "Movie.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace
+{
+// ---------------------------------------------------------------- MD5 (RFC 1321)
+// For the movie's romChecksum. Small and unoptimised: it runs once.
+struct Md5
+{
+    uint32_t h[4] = {0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u};
+
+    static uint32_t rol(uint32_t x, int c) { return (x << c) | (x >> (32 - c)); }
+
+    void block(const uint8_t* p)
+    {
+        static const uint32_t K[64] = {
+            0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+            0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+            0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+            0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+            0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+            0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+            0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+            0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391};
+        static const int S[64] = {7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+                                  5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+                                  4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+                                  6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21};
+        uint32_t m[16];
+        for (int k = 0; k < 16; k++)
+            m[k] = p[k * 4] | (p[k * 4 + 1] << 8) | (p[k * 4 + 2] << 16) | ((uint32_t)p[k * 4 + 3] << 24);
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+        for (int k = 0; k < 64; k++)
+        {
+            uint32_t f;
+            int g;
+            if (k < 16) { f = (b & c) | (~b & d); g = k; }
+            else if (k < 32) { f = (d & b) | (~d & c); g = (5 * k + 1) & 15; }
+            else if (k < 48) { f = b ^ c ^ d; g = (3 * k + 5) & 15; }
+            else { f = c ^ (b | ~d); g = (7 * k) & 15; }
+            uint32_t t = d;
+            d = c;
+            c = b;
+            b = b + rol(a + f + K[k] + m[g], S[k]);
+            a = t;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    }
+
+    std::vector<uint8_t> digest(const std::vector<uint8_t>& data)
+    {
+        std::vector<uint8_t> msg(data);
+        uint64_t bits = (uint64_t)data.size() * 8;
+        msg.push_back(0x80);
+        while (msg.size() % 64 != 56) msg.push_back(0);
+        for (int k = 0; k < 8; k++) msg.push_back((uint8_t)(bits >> (8 * k)));
+        for (size_t off = 0; off < msg.size(); off += 64) block(&msg[off]);
+        std::vector<uint8_t> out;
+        for (uint32_t v : h)
+            for (int k = 0; k < 4; k++) out.push_back((uint8_t)(v >> (8 * k)));
+        return out;
+    }
+};
+
+std::vector<uint8_t> base64Decode(const std::string& s)
+{
+    std::vector<uint8_t> out;
+    uint32_t acc = 0;
+    int bits = 0;
+    for (char ch : s)
+    {
+        int v;
+        if (ch >= 'A' && ch <= 'Z') v = ch - 'A';
+        else if (ch >= 'a' && ch <= 'z') v = ch - 'a' + 26;
+        else if (ch >= '0' && ch <= '9') v = ch - '0' + 52;
+        else if (ch == '+') v = 62;
+        else if (ch == '/') v = 63;
+        else continue;                           // '=' padding, spaces
+        acc = (acc << 6) | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8) { bits -= 8; out.push_back((uint8_t)(acc >> bits)); }
+    }
+    return out;
+}
+
+std::vector<uint8_t> hexDecode(const std::string& s)
+{
+    std::vector<uint8_t> out;
+    for (size_t k = 0; k + 1 < s.size(); k += 2)
+        out.push_back((uint8_t)std::strtoul(s.substr(k, 2).c_str(), nullptr, 16));
+    return out;
+}
+
+// Text gamepad field "RLDUTSBA": character k pressed -> bit k of the
+// setButtons() layout (Right $01 ... A $80)
+uint8_t gamepadText(const std::string& f)
+{
+    uint8_t b = 0;
+    for (int k = 0; k < 8 && k < (int)f.size(); k++)
+        if (f[k] != ' ' && f[k] != '.') b |= (uint8_t)(1 << k);
+    return b;
+}
+
+// Binary gamepad byte: bit 0 = A ... bit 7 = Right, the reverse of setButtons()
+uint8_t gamepadBinary(uint8_t v)
+{
+    uint8_t b = 0;
+    for (int k = 0; k < 8; k++)
+        if (v & (1 << k)) b |= (uint8_t)(0x80 >> k);
+    return b;
+}
+} // namespace
+
+bool Movie::load(const std::string& path, std::string& error)
+{
+    std::vector<uint8_t> data;
+    if (FILE* f = std::fopen(path.c_str(), "rb"))
+    {
+        uint8_t buf[65536];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) data.insert(data.end(), buf, buf + n);
+        std::fclose(f);
+    }
+    else { error = "cannot open " + path; return false; }
+
+    // Header: "key value" lines up to the first line that starts with '|'
+    int port[2] = {1, 0};
+    bool binary = false, fourscore = false;
+    long length = -1;
+    size_t pos = 0;
+    bool sawVersion = false;
+    while (pos < data.size() && data[pos] != '|')
+    {
+        size_t end = pos;
+        while (end < data.size() && data[end] != '\n') end++;
+        std::string line(data.begin() + (long)pos, data.begin() + (long)end);
+        pos = end < data.size() ? end + 1 : end;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        size_t sp = line.find(' ');
+        std::string key = line.substr(0, sp), value = sp == std::string::npos ? "" : line.substr(sp + 1);
+        if (key.empty()) continue;
+        if (key == "version") sawVersion = true;
+        else if (key == "binary") binary = std::atoi(value.c_str()) != 0;
+        else if (key == "fourscore") fourscore = std::atoi(value.c_str()) != 0;
+        else if (key == "port0") port[0] = std::atoi(value.c_str());
+        else if (key == "port1") port[1] = std::atoi(value.c_str());
+        else if (key == "length") length = std::atol(value.c_str());
+        else if (key == "palFlag") pal = std::atoi(value.c_str()) != 0;
+        else if (key == "rerecordCount") rerecords = std::atol(value.c_str());
+        else if (key == "romFilename") romFilename = value;
+        else if (key == "romChecksum") checksum = value;
+        else if (key == "comment" && value.compare(0, 7, "author ") == 0) author = value.substr(7);
+        else if (key == "savestate" && !value.empty())
+        {
+            error = "this movie starts from a savestate, not from power-on (not supported)";
+            return false;
+        }
+    }
+    if (!sawVersion) { error = "not an FM2 movie (no version line)"; return false; }
+    if (fourscore) { error = "Four Score movies are not supported"; return false; }
+    for (int p = 0; p < 2; p++)
+        if (port[p] == 2) { error = "Zapper movies are not supported"; return false; }
+        else if (port[p] != 0 && port[p] != 1) { error = "unknown device on port " + std::to_string(p); return false; }
+
+    pads.clear();
+    if (binary)
+    {
+        // After the '|': fixed-size records (commands byte, then one byte per gamepad)
+        pos++;
+        size_t record = 1 + (port[0] == 1) + (port[1] == 1);
+        while (pos + record <= data.size() && (length < 0 || (long)pads.size() < length))
+        {
+            Frame fr{{0, 0}, data[pos]};
+            size_t at = pos + 1;
+            for (int p = 0; p < 2; p++)
+                if (port[p] == 1) fr.pad[p] = gamepadBinary(data[at++]);
+            pads.push_back(fr);
+            pos += record;
+        }
+        return true;
+    }
+
+    // Text: |commands|port0|port1|port2|
+    while (pos < data.size() && (length < 0 || (long)pads.size() < length))
+    {
+        size_t end = pos;
+        while (end < data.size() && data[end] != '\n') end++;
+        std::string line(data.begin() + (long)pos, data.begin() + (long)end);
+        pos = end < data.size() ? end + 1 : end;
+        if (line.empty() || line[0] != '|') continue;
+        std::vector<std::string> field;
+        size_t a = 1;
+        for (size_t b; (b = line.find('|', a)) != std::string::npos; a = b + 1) field.push_back(line.substr(a, b - a));
+        if (field.size() < 3) continue;
+        Frame fr{{0, 0}, (uint8_t)std::atoi(field[0].c_str())};
+        for (int p = 0; p < 2; p++)
+            if (port[p] == 1) fr.pad[p] = gamepadText(field[1 + p]);
+        pads.push_back(fr);
+    }
+    return true;
+}
+
+uint8_t Movie::buttons(size_t frame, int pad) const
+{
+    return frame < pads.size() ? pads[frame].pad[pad & 1] : 0;
+}
+
+bool Movie::resetAt(size_t frame) const
+{
+    return frame < pads.size() && (pads[frame].commands & 3) != 0;
+}
+
+int Movie::checksumMatches(const std::vector<uint8_t>& ines) const
+{
+    std::vector<uint8_t> want;
+    if (checksum.compare(0, 7, "base64:") == 0) want = base64Decode(checksum.substr(7));
+    else if (checksum.compare(0, 2, "0x") == 0) want = hexDecode(checksum.substr(2));
+    if (want.size() == 32) want = hexDecode(std::string(want.begin(), want.end()));   // base64 of hex text
+    if (want.size() != 16 || ines.size() < 16) return -1;
+
+    // FCEUX hashes PRG then CHR (no header, no trainer)
+    size_t prg = ines[4], chr = ines[5];
+    if ((ines[7] & 0x0c) == 0x08) { prg |= (size_t)(ines[9] & 0x0f) << 8; chr |= (size_t)(ines[9] >> 4) << 8; }
+    size_t start = 16 + ((ines[6] & 0x04) ? 512 : 0);
+    size_t bytes = prg * 0x4000 + chr * 0x2000;
+    if (start + bytes > ines.size()) bytes = ines.size() > start ? ines.size() - start : 0;
+    std::vector<uint8_t> body(ines.begin() + (long)start, ines.begin() + (long)(start + bytes));
+    return Md5().digest(body) == want ? 1 : 0;
+}

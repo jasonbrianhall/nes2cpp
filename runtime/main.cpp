@@ -16,6 +16,7 @@
 //   GAME [--scale N] [--mute]
 //   GAME --headless FRAMES out.ppm [--press F1-F2:BUTTONS ...]
 //        [--save-state FRAME:file] [--load-state file] [--wav sound.wav]
+//   GAME --movie run.fm2       (also with --headless: FRAMES 0 = the movie's length)
 //   GAME --rom other.nes ...      (use a ROM file instead of the embedded one)
 
 #include <SDL2/SDL.h>
@@ -44,6 +45,7 @@ unsigned _stklen = 1024 * 1024;
 
 #include "Engine.hpp"
 #include "Interpreter.hpp"
+#include "Movie.hpp"
 #include "SDLGui.hpp"
 #include "SDLInput.hpp"
 #include "SimpleINI.hpp"
@@ -243,8 +245,10 @@ struct Press { unsigned long long from, to; uint8_t buttons; };
 
 static int runHeadless(Engine& engine, unsigned long long frames, const char* out, const std::vector<Press>& presses,
                        unsigned long long saveAt, const char* saveFile, const char* loadFile,
-                       const char* wavFile)
+                       const char* wavFile, const Movie* movie)
 {
+    if (movie && frames == 0) frames = movie->frames();
+    if (movie) { engine.setButtons(0, movie->buttons(0, 0)); engine.setButtons(1, movie->buttons(0, 1)); }
     bool loaded = !loadFile, saveAsked = false;
     std::vector<int16_t> sound;                       // --wav: the whole run's audio
     engine.onFrame = [&]() {
@@ -276,10 +280,17 @@ static int runHeadless(Engine& engine, unsigned long long frames, const char* ou
                 engine.requestSaveState();
             }
         }
-        uint8_t b = 0;
+        uint8_t b = 0, b1 = 0;
         for (const Press& p : presses)
             if (engine.frameCount() >= p.from && engine.frameCount() <= p.to) b |= p.buttons;
+        uint64_t f = engine.frameCount();
+        if (movie && f < movie->frames())
+        {
+            b = movie->buttons(f, 0);
+            b1 = movie->buttons(f, 1);
+        }
         engine.setButtons(0, b);
+        engine.setButtons(1, b1);
         if (wavFile) sound.insert(sound.end(), engine.audio().begin(), engine.audio().end());
         engine.audio().clear();
         if (engine.frameCount() >= frames)
@@ -287,6 +298,7 @@ static int runHeadless(Engine& engine, unsigned long long frames, const char* ou
             writePPM(out, engine.frameBuffer());
             throw Engine::Quit{};
         }
+        if (movie && f > 0 && movie->resetAt(f)) throw Engine::Reset{};   // the movie presses Reset
     };
     try { engine.run(); } catch (const Engine::Quit&) {}
     std::printf("wrote %s after %llu frames\n", out, frames);
@@ -900,6 +912,7 @@ int main(int argc, char** argv)
     std::string saveFile;
     const char* loadFile = nullptr;
     const char* wavFile = nullptr;
+    const char* movieFile = nullptr;
     for (int k = 1; k < argc; k++)
     {
         std::string arg = argv[k];
@@ -915,6 +928,7 @@ int main(int argc, char** argv)
         }
         else if (arg == "--load-state" && k + 1 < argc) loadFile = argv[++k];
         else if (arg == "--wav" && k + 1 < argc) wavFile = argv[++k];
+        else if (arg == "--movie" && k + 1 < argc) movieFile = argv[++k];
         else if (arg == "--press" && k + 1 < argc)
         {
             std::string p = argv[++k];
@@ -928,6 +942,7 @@ int main(int argc, char** argv)
             std::printf("%s [--scale N] [--mute] [--rom file.nes]\n"
                         "%s --headless FRAMES out.ppm [--press F1-F2:START+A ...]\n"
                         "    [--save-state FRAME:file] [--load-state file] [--wav sound.wav]\n"
+                        "--movie run.fm2: play an FCEUX movie (with --headless, FRAMES 0 = its length)\n"
                         "Keys: F5-F8 save state 1-4, Ctrl+F5-F8 load it, Esc menus\n", argv[0], argv[0]);
             return 0;
         }
@@ -939,6 +954,22 @@ int main(int argc, char** argv)
     // default 256 KB stack
     std::unique_ptr<Engine> enginePtr(new Engine(rom));
     Engine& engine = *enginePtr;
+
+    std::unique_ptr<Movie> movie;
+    if (movieFile)
+    {
+        movie.reset(new Movie);
+        std::string error;
+        if (!movie->load(movieFile, error)) { std::fprintf(stderr, "%s: %s\n", movieFile, error.c_str()); return 1; }
+        std::printf("movie %s: %zu frames", movieFile, movie->frames());
+        if (!movie->author.empty()) std::printf(" by %s", movie->author.c_str());
+        if (movie->rerecords >= 0) std::printf(", %ld rerecords", movie->rerecords);
+        std::printf("\n");
+        if (movie->pal) std::printf("warning: the movie was recorded with PAL timing; this build runs NTSC\n");
+        if (movie->checksumMatches(rom) == 0)
+            std::printf("warning: the movie was made with a different ROM (%s); it will probably go out of step\n",
+                        movie->romFilename.empty() ? "checksum differs" : movie->romFilename.c_str());
+    }
 
     // Code record: make trace (NES2CPP_TRACE) logs everything the recorder
     // runs; a converted game logs code it had to interpret so the next build
@@ -955,7 +986,7 @@ int main(int argc, char** argv)
 
     if (headlessOut)
         return runHeadless(engine, headlessFrames, headlessOut, presses, saveAt,
-                           saveFile.empty() ? nullptr : saveFile.c_str(), loadFile, wavFile);
+                           saveFile.empty() ? nullptr : saveFile.c_str(), loadFile, wavFile, movie.get());
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK) < 0)
     {
@@ -1013,6 +1044,9 @@ int main(int argc, char** argv)
 
     fe.loadBattery();
 
+    bool movieEnded = false;
+    if (movie) { engine.setButtons(0, movie->buttons(0, 0)); engine.setButtons(1, movie->buttons(0, 1)); }
+
     engine.onFrame = [&]() {
         fe.finishSave();
         fe.saveBattery(false);
@@ -1034,8 +1068,24 @@ int main(int argc, char** argv)
             nextFrame = SDL_GetPerformanceCounter() / frequency;
         }
 
-        engine.setButtons(0, fe.buttons(0));
-        engine.setButtons(1, fe.buttons(1));
+        uint64_t f = engine.frameCount();
+        if (movie && f < movie->frames())
+        {
+            // The movie plays both controllers until it ends, then they're the player's again
+            engine.setButtons(0, movie->buttons(f, 0));
+            engine.setButtons(1, movie->buttons(f, 1));
+            if (f > 0 && movie->resetAt(f)) throw Engine::Reset{};
+        }
+        else
+        {
+            if (movie && !movieEnded)
+            {
+                movieEnded = true;
+                std::printf("movie ended at frame %llu; the controllers are yours\n", (unsigned long long)f);
+            }
+            engine.setButtons(0, fe.buttons(0));
+            engine.setButtons(1, fe.buttons(1));
+        }
         fe.updateZapper(true);
         fe.present();
         pushAudio(engine.audio(), audioOn);

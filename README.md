@@ -82,6 +82,23 @@ build/ducktales/ducktales        # play; untranslated code is interpreted and lo
 make ROM=ducktales.nes           # rebuild: the logged code is now translated too
 ```
 
+## Movies (.fm2)
+
+Converted games and the recorder play FCEUX movies:
+
+```sh
+build/game/game --movie run.fm2                       # watch it; the controllers are yours when it ends
+build/game/game --headless 0 end.ppm --movie run.fm2  # 0 frames = the movie's length
+make trace ROM=game.nes ARGS="--movie run.fm2"        # a code record from a movie, no playing needed
+```
+
+Text and binary logs, gamepads in ports 1 and 2, and the Soft/Hard Reset
+commands are supported; movies that start from a savestate, the Four Score
+and the Zapper aren't. The ROM is checked against the movie's MD5 and a
+mismatch is reported. nes2cpp isn't cycle-exact, so a movie made on FCEUX can
+drift out of step (lag frames, randomness seeded from timing); movies made
+from a nes2cpp session replay exactly.
+
 To get more translated before playing, record a session in the recorder (a
 build tool; it is not part of the converted game):
 
