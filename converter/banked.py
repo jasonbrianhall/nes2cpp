@@ -648,6 +648,14 @@ class Emitter:
                 out += flush()
                 out.append(f"{TAB}return 0x{ins.next:04x};   // bank may have changed")
                 continue
+            if falls and not self.rom.same_window(ins.addr, ins.next):
+                # Running off the end of an 8 KB window (MMC3/MMC5): the next
+                # window can hold any bank, so let the dispatcher pick it.
+                # Falling into this chunk's own label there ran the wrong
+                # bank's bytes (Yoshi's Cookie: bank 2 at $8000 into bank 3).
+                out += flush()
+                out.append(f"{TAB}return 0x{ins.next:04x};   // next window: whichever bank is mapped there")
+                continue
             if falls:
                 nxt = instructions[k + 1].addr if k + 1 < len(instructions) else None
                 if ins.next != nxt:
