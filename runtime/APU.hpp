@@ -65,6 +65,14 @@ private:
     };
 
     int sampleRate;
+    // Output high-pass (the NES's own 90 Hz one): the mix is all positive, so
+    // without it, silence after music sat at whatever level the channels held
+    // and the output jumped from there to 0 (a pop) when the last one stopped.
+    // y = x - x_prev + R*y_prev, with y in 16.16 fixed point.
+    int32_t hpR = 0;                            // R in 0.16
+    int32_t hpPrevIn = 0;
+    int64_t hpOut = 0;
+    bool hpStarted = false;                     // starts from the first sample's level (no thump)
     static constexpr int PCM_MAX = 2048;        // writes per frame (about 14 kHz streams use ~240)
     uint8_t pcmLevel = 0;                       // level at the start of the frame being built
     uint16_t pcmCount = 0;

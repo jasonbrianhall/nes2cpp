@@ -82,7 +82,8 @@ int APU::Triangle::sample(int rate)
         if (timer != stepTimer) { step = (uint32_t)phaseStep(32u * (timer + 1), rate); stepTimer = timer; }
         phase += step;
     }
-    if (!enabled || length == 0) return 0;  // avoid a constant DC offset when idle
+    // Stopped, the triangle holds its level as on the NES (dropping it to 0
+    // made a pop); the output high-pass takes the held level away smoothly
     return triangleSeq[phase >> 27];
 }
 
@@ -118,6 +119,7 @@ APU::APU(int sampleRate) : sampleRate(sampleRate)
     if (!mixReady) makeMix();
     pulse[1].negateOnesComplement = false;
     pulse[0].negateOnesComplement = true;
+    hpR = (int32_t)std::lround(std::exp(-2.0 * 3.14159265358979 * 90.0 / sampleRate) * 65536.0);
 }
 
 void APU::write(uint16_t address, uint8_t value)
@@ -253,7 +255,12 @@ void APU::endFrame(std::vector<int16_t>& out)
             }
             else
                 mix += tndMix[t][no];
-            out.push_back((int16_t)(mix >> 16));
+            int32_t in = mix >> 16;
+            if (!hpStarted) { hpPrevIn = in; hpStarted = true; }
+            hpOut = ((int64_t)(in - hpPrevIn) << 16) + ((hpOut * hpR) >> 16);
+            hpPrevIn = in;
+            int32_t o = (int32_t)(hpOut >> 16);
+            out.push_back((int16_t)(o > 32767 ? 32767 : o < -32768 ? -32768 : o));
         }
     }
     while (pcmNext < pcmCount) pcmLevel = pcmValue[pcmNext++];

@@ -760,7 +760,7 @@ void Engine::continueAsMain(int pc)
 namespace
 {
 const char STATE_MAGIC[8] = {'N', '2', 'C', 'S', 'T', 'A', 'T', 'E'};
-const uint32_t STATE_VERSION = 6;   // 6: integer APU phases
+const uint32_t STATE_VERSION = 7;   // 6: integer APU phases, 7: APU output high-pass
 }
 
 void Engine::checkpoint(int pc)
