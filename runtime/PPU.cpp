@@ -145,14 +145,6 @@ void PPU::mmc2Write(int reg, uint8_t bank, int cycle)
     events.push_back({cycle, (uint16_t)(0xb000 + (reg & 3) * 0x1000), bank});
 }
 
-// The 4 KB of CHR that pattern table `half` (0: $0000, 1: $1000) shows
-const uint8_t* PPU::chrHalf(const Mmc2& m, int half) const
-{
-    if (!chrRom) return chr + half * 0x1000;
-    size_t bank = m.bank[half * 2 + m.latch[half]];
-    return chrRom + (bank * 0x1000) % chrRomSize;
-}
-
 // MMC2 latches: set after the PPU reads the high plane of tile $FD/$FE.
 // Left table: exactly $0FD8/$0FE8; right table: $1FD8-$1FDF / $1FE8-$1FEF.
 void PPU::mmc2Fetched(Mmc2& m, uint16_t address)
@@ -373,29 +365,27 @@ void PPU::applyEvent(ScrollState& s, const Event& e)
     }
 }
 
+// sprLo..sprHi: the columns the line's sprites cover (only read when anySprite)
 template <typename Pixel>
 static void composeRow(Pixel* row, const Pixel* lut, const uint8_t* bg,
-                       const uint8_t* sprPix, const bool* sprBehind, bool anySprite)
+                       const uint8_t* sprPix, const bool* sprBehind, bool anySprite,
+                       int sprLo, int sprHi)
 {
-    if (anySprite)
+    // Background, 4 at a time: the loop overhead was as big as the lookup itself
+    for (int px = 0; px < 256; px += 4)
     {
-        for (int px = 0; px < 256; px++)
+        row[px] = lut[bg[px]];
+        row[px + 1] = lut[bg[px + 1]];
+        row[px + 2] = lut[bg[px + 2]];
+        row[px + 3] = lut[bg[px + 3]];
+    }
+    // Then sprites, only where they are
+    if (anySprite)
+        for (int px = sprLo; px <= sprHi; px++)
         {
             uint8_t sp = sprPix[px];
-            row[px] = (sp && !(sprBehind[px] && bg[px])) ? lut[sp & 0x1f] : lut[bg[px]];
+            if (sp && !(sprBehind[px] && bg[px])) row[px] = lut[sp & 0x1f];
         }
-    }
-    else
-    {
-        // 4 at a time: the loop overhead was as big as the lookup itself
-        for (int px = 0; px < 256; px += 4)
-        {
-            row[px] = lut[bg[px]];
-            row[px + 1] = lut[bg[px + 1]];
-            row[px + 2] = lut[bg[px + 2]];
-            row[px + 3] = lut[bg[px + 3]];
-        }
-    }
 }
 
 // Zapper: does the light gun pointed at (x, y) see light at this cycle?
@@ -535,6 +525,7 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
 
         // Sprites (lower OAM index wins)
         bool anySprite = false;
+        int sprLo = 255, sprHi = 0;
         if (showSpr)
         {
             int height = (s.ctrl & 0x20) ? 16 : 8;
@@ -565,10 +556,15 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
                 {
                     const uint8_t* h = chrHalf(s.mmc2, base >> 12);
                     p0 = h[base & 0x0fff]; p1 = h[(base & 0x0fff) + 8];
-                    if (chrLatched) mmc2Fetched(s.mmc2, (uint16_t)(base + 8));
+                    // only tiles $FD/$FE flip the MMC2 latches
+                    uint8_t fetched = (uint8_t)(base >> 4);
+                    if (chrLatched && (fetched == 0xfd || fetched == 0xfe))
+                        mmc2Fetched(s.mmc2, (uint16_t)(base + 8));
                 }
                 else { p0 = chr[base]; p1 = chr[base + 8]; }
                 if (!(p0 | p1)) continue;
+                if (sx < sprLo) sprLo = sx;
+                if (sx + 7 > sprHi) sprHi = sx + 7 > 255 ? 255 : sx + 7;
                 for (int col = 0; col < 8; col++)
                 {
                     int px = sx + col;
@@ -633,31 +629,40 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
                 // MMC2: tiles $FD/$FE flip the latches, so the pattern table can
                 // change in the middle of the line. 34 tiles are fetched (the
                 // last one only matters for the latches).
+                const uint8_t* rowOf[2] = {nametable[nt] + (coarseY << 5), nametable[nt ^ 1] + (coarseY << 5)};
+                const uint8_t* attrOf[2] = {nametable[nt] + 0x3c0 + ((coarseY >> 2) << 3),
+                                            nametable[nt ^ 1] + 0x3c0 + ((coarseY >> 2) << 3)};
+                int shiftY = (coarseY & 2) << 1;
+                int which = 0;
                 for (int tileIndex = 0; tileIndex < 34; tileIndex++)
                 {
-                    const uint8_t* table = nametable[nt];
-                    uint8_t tile = table[(coarseY << 5) | coarseX];
+                    uint8_t tile = rowOf[which][coarseX];
                     if (tileIndex < 33)
                     {
-                        uint8_t attr = table[0x3c0 | ((coarseY >> 2) << 3) | (coarseX >> 2)];
-                        int shift = ((coarseY & 2) << 1) | (coarseX & 2);
-                        uint8_t palBase = (uint8_t)(((attr >> shift) & 3) << 2);
                         const uint8_t* pattern = chrPaged
                             ? pagePtr(s.mmc5, s.ctrl, false, (uint16_t)(patternBase + tile * 16 + fineY))
                             : &chrBg[tile * 16 + fineY];
                         uint8_t p0 = pattern[0], p1 = pattern[8];
-                        uint32_t left = fourPixels(p0 >> 4, p1 >> 4, palBase);
-                        uint32_t right = fourPixels(p0 & 15, p1 & 15, palBase);
-                        store4(out, left);
-                        store4(out + 4, right);
+                        if (p0 | p1)
+                        {
+                            uint8_t attr = attrOf[which][coarseX >> 2];
+                            uint32_t palBase = ((attr >> (shiftY | (coarseX & 2))) & 3) << 2;
+                            store4(out, fourPixels(p0 >> 4, p1 >> 4, palBase));
+                            store4(out + 4, fourPixels(p0 & 15, p1 & 15, palBase));
+                        }
+                        else
+                        {
+                            store4(out, 0);           // blank row: colour 0 whatever the palette
+                            store4(out + 4, 0);
+                        }
                         out += 8;
                     }
-                    if (chrLatched && (tile == 0xfd || tile == 0xfe))
+                    if (tile == 0xfd || tile == 0xfe)
                     {
                         mmc2Fetched(s.mmc2, (uint16_t)(patternBase + tile * 16 + fineY + 8));
                         chrBg = chrHalf(s.mmc2, half);
                     }
-                    if (++coarseX == 32) { coarseX = 0; nt ^= 1; }
+                    if (++coarseX == 32) { coarseX = 0; which ^= 1; }
                 }
             }
             if (!(s.mask & 0x02)) std::memset(bgPix + 8, 0, 8);
@@ -667,9 +672,9 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
         const uint8_t* bg = bgPix + 8;
 
         if (fb565)
-            composeRow(fb565 + line * 256, lut565, bg, sprPix, sprBehind, anySprite);
+            composeRow(fb565 + line * 256, lut565, bg, sprPix, sprBehind, anySprite, sprLo, sprHi);
         else
-            composeRow(fb + line * 256, lut, bg, sprPix, sprBehind, anySprite);
+            composeRow(fb + line * 256, lut, bg, sprPix, sprBehind, anySprite, sprLo, sprHi);
 
         // Advance vertical scroll
         if (showBg || showSpr)

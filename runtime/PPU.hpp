@@ -93,7 +93,13 @@ private:
         return chrRom + ((size_t)page * 0x400) % chrRomSize + (address & 0x3ff);
     }
     Mmc2 mmc2{};                         // MMC2 now (CPU side; latches as of the last frame drawn)
-    const uint8_t* chrHalf(const Mmc2& m, int half) const;
+    // The 4 KB of CHR that pattern table `half` (0: $0000, 1: $1000) shows
+    const uint8_t* chrHalf(const Mmc2& m, int half) const
+    {
+        if (!chrRom) return chr + half * 0x1000;
+        size_t bank = m.bank[half * 2 + m.latch[half]];
+        return chrRom + (bank * 0x1000) % chrRomSize;
+    }
     uint8_t chrByte(uint16_t address, bool sprite = false) const
     {
         if (chrPaged) return *pagePtr(mmc5, ctrl, sprite, address);
