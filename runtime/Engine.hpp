@@ -130,13 +130,24 @@ public:
     // VBlank) has become the main program: the interrupted C++ code is left
     // and the game continues at pc as with code(2). Generated code(1)
     // checks this whenever it reaches a new address.
-    bool interruptLeft() const { return inNmi && (int8_t)(registerS - nmiStackBase) > 0; }
+    // Only a return (RTS/RTI, which pull their address with pull16) counts:
+    // S alone above the frame isn't enough, as handlers that point S into
+    // page 1 and PLA a buffer from it (Yoshi's Cookie) pass the frame too.
+    bool interruptLeft() const { return inNmi && returnedPastFrame; }
+    bool returnedPastFrame = false;               // an RTS/RTI in the NMI handler went above its frame
     [[noreturn]] void continueAsMain(int pc);
 
     void push(uint8_t value) { ram[0x100 | registerS] = value; registerS--; }
     uint8_t pull() { registerS++; return ram[0x100 | registerS]; }
     void push16(uint16_t value) { push(value >> 8); push(value & 0xff); }
-    uint16_t pull16() { uint8_t lo = pull(); return lo | (pull() << 8); }
+    // RTS and RTI (nothing else) pull their return address with this
+    uint16_t pull16()
+    {
+        uint8_t lo = pull();
+        uint16_t value = lo | (pull() << 8);
+        if (inNmi && (int8_t)(registerS - nmiStackBase) > 0) returnedPastFrame = true;
+        return value;
+    }
     uint16_t readWord(uint16_t address) { return readData(address) | (readData((uint16_t)(address + 1)) << 8); }
     uint16_t readWordBug(uint16_t address)        // JMP ($xxFF) page-wrap bug
     {

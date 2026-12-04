@@ -129,6 +129,7 @@ void Engine::reset()
     i = true;
     inNmi = false;
     nmiDepth = 0;
+    returnedPastFrame = false;
     updateJumpCheck();
     returnTop = -1;
     powerOnMapping();
@@ -496,6 +497,7 @@ void Engine::run()
         {
             inNmi = false;            // resumePc set by continueAsMain
             nmiDepth = 0;
+            returnedPastFrame = false;
             inIrq = false;
             updateJumpCheck();
             mode = 2;
@@ -593,7 +595,9 @@ void Engine::endFrame()
         // An interrupt pushes P; the handler saves A/X/Y itself.
         bool sc = c, sz = z, sn = n, sv = v, sd = d, si = i;
         uint8_t outerBase = nmiStackBase;
+        bool outerLeft = returnedPastFrame;
         nmiStackBase = registerS;
+        returnedPastFrame = false;
         if (interruptUsesStack)
         {
             // Return address is not meaningful here (the interrupted C++ code
@@ -610,6 +614,7 @@ void Engine::endFrame()
         inNmi = nmiDepth > 0;
         updateJumpCheck();
         nmiStackBase = outerBase;
+        returnedPastFrame = outerLeft;
         c = sc; z = sz; n = sn; v = sv; d = sd; i = si;
     }
 }
@@ -879,6 +884,7 @@ bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string
     if (cycle < 0 || cycle >= Timing::CYCLES_PER_FRAME) cycle = 0;
     inNmi = false;
     nmiDepth = 0;
+    returnedPastFrame = false;
     returnTop = -1;
     suspend = false;
     updateJumpCheck();
