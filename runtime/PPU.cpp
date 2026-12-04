@@ -66,11 +66,13 @@ static inline void store4(uint8_t* p, uint32_t value)
 void PPU::setChr(const uint8_t* data)
 {
     std::memcpy(chr, data, sizeof(chr));
+    sprite0Dirty();
 }
 
 void PPU::setChrHalf(int half, const uint8_t* data)
 {
     std::memcpy(chr + (half & 1) * 0x1000, data, 0x1000);
+    sprite0Dirty();
 }
 
 void PPU::setMmc2(const uint8_t* chrRomData, size_t size)
@@ -81,6 +83,7 @@ void PPU::setMmc2(const uint8_t* chrRomData, size_t size)
     mmc2 = Mmc2{};
     mmc2.latch[0] = mmc2.latch[1] = 1;   // $FE after power-on
     frameStart.mmc2 = mmc2;
+    sprite0Dirty();
 }
 
 // Same storage as MMC2, with both latch slots of a half holding the same
@@ -94,6 +97,7 @@ void PPU::setBankedChr(const uint8_t* chrRomData, size_t size)
     mmc2.bank[0] = mmc2.bank[1] = 0;
     mmc2.bank[2] = mmc2.bank[3] = 1;
     frameStart.mmc2 = mmc2;
+    sprite0Dirty();
 }
 
 void PPU::chrBankWrite(int half, uint8_t bank, int cycle)
@@ -101,6 +105,7 @@ void PPU::chrBankWrite(int half, uint8_t bank, int cycle)
     half &= 1;
     if (mmc2.bank[half * 2] == bank && mmc2.bank[half * 2 + 1] == bank) return;
     mmc2.bank[half * 2] = mmc2.bank[half * 2 + 1] = bank;
+    sprite0Dirty();
     events.push_back({cycle, (uint16_t)(0xa000 + half), bank});
 }
 
@@ -113,6 +118,7 @@ void PPU::setPagedChr(const uint8_t* chrRomData, size_t size)
     mmc5 = Mmc5{};
     for (int k = 0; k < 8; k++) mmc5.a[k] = mmc5.b[k] = (uint16_t)k;
     frameStart.mmc5 = mmc5;
+    sprite0Dirty();
 }
 
 void PPU::chrPageWrite(bool setB, int page, uint16_t bank, int cycle)
@@ -120,6 +126,7 @@ void PPU::chrPageWrite(bool setB, int page, uint16_t bank, int cycle)
     uint16_t& slot = (setB ? mmc5.b : mmc5.a)[page & 7];
     if (slot == bank) return;
     slot = bank;
+    sprite0Dirty();
     events.push_back({cycle, (uint16_t)(0x5120 + (setB ? 8 : 0) + (page & 7)), bank});
 }
 
@@ -127,12 +134,14 @@ void PPU::chrLastSet(bool setB, int cycle)
 {
     if (mmc5.lastB == setB) return;
     mmc5.lastB = setB;
+    sprite0Dirty();
     events.push_back({cycle, 0x5100, (uint16_t)setB});
 }
 
 void PPU::mmc2Write(int reg, uint8_t bank, int cycle)
 {
     mmc2.bank[reg & 3] = bank;
+    sprite0Dirty();
     events.push_back({cycle, (uint16_t)(0xb000 + (reg & 3) * 0x1000), bank});
 }
 
@@ -189,12 +198,22 @@ uint8_t PPU::readVram(uint16_t address)
 void PPU::writeVram(uint16_t address, uint8_t value)
 {
     address &= 0x3fff;
-    if (address < 0x2000) { if (chrIsRam) chr[address] = value; }
+    if (address < 0x2000) { if (chrIsRam) { chr[address] = value; sprite0Dirty(); } }
     else if (address < 0x3f00) vram[nametableIndex(address)] = value;
     else paletteRef(address) = value & 0x3f;
 }
 
 int PPU::sprite0HitCycle() const
+{
+    if (!s0Valid)
+    {
+        s0Hit = computeSprite0Hit();
+        s0Valid = true;
+    }
+    return s0Hit;
+}
+
+int PPU::computeSprite0Hit() const
 {
     if ((mask & 0x18) != 0x18 || oam[0] >= 239)
         return -1;
@@ -245,7 +264,11 @@ uint8_t PPU::readRegister(uint16_t address, int cycle)
         // running (interrupts off) and the MMC5 IRQ that splits the screen
         // for the preview picture never runs.
         w = false;
-        events.push_back({cycle, 0x2002, 0});
+        // A wait loop reads $2002 thousands of times a frame. Only the first
+        // read of a run matters to the replay (it clears w; the rest find it
+        // clear), so don't log repeats.
+        if (events.empty() || events.back().reg != 0x2002)
+            events.push_back({cycle, 0x2002, 0});
         return status | (readBuffer & 0x1f);
     }
     case 4:
@@ -273,10 +296,11 @@ void PPU::writeRegister(uint16_t address, uint8_t value, int cycle)
     case 0x2000:
         ctrl = value;
         t = (t & 0xf3ff) | ((value & 3) << 10);
+        sprite0Dirty();
         break;
-    case 0x2001: mask = value; break;
+    case 0x2001: mask = value; sprite0Dirty(); break;
     case 0x2003: oamAddr = value; break;
-    case 0x2004: oam[oamAddr++] = value; break;
+    case 0x2004: oam[oamAddr++] = value; sprite0Dirty(); break;
     case 0x2005:
         if (!w) { t = (t & 0xffe0) | (value >> 3); fineX = value & 7; }
         else t = (t & 0x8c1f) | ((value & 7) << 12) | ((value & 0xf8) << 2);
@@ -300,6 +324,7 @@ void PPU::oamDma(const uint8_t* page)
 {
     for (int i = 0; i < 256; i++)
         oam[(oamAddr + i) & 0xff] = page[i];
+    sprite0Dirty();
 }
 
 void PPU::startVBlank()
@@ -421,6 +446,7 @@ void PPU::render(uint32_t* fb, uint16_t* fb565)
         // banks written after the last line was drawn still count
         while (cursor.ei < events.size()) applyEvent(cursor.s, events[cursor.ei++]);
         std::memcpy(mmc2.latch, cursor.s.mmc2.latch, sizeof(mmc2.latch));   // where drawing left them
+        sprite0Dirty();
     }
 }
 
@@ -706,4 +732,5 @@ void PPU::loadState(StateReader& in)
     events.resize(count);
     if (count) in.bytes(events.data(), count * sizeof(Event));
     zapperFrame = 0xffffffffu;   // the Zapper redraws this frame when it looks
+    sprite0Dirty();
 }

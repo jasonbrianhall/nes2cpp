@@ -130,7 +130,15 @@ private:
     void writeVram(uint16_t address, uint8_t value);
     uint16_t nametableIndex(uint16_t address) const;
     uint8_t& paletteRef(uint16_t address);
+    // Cycle of this frame's sprite-0 hit (-1: none), from the CPU-side
+    // ctrl, mask, OAM and CHR. Games poll $2002 thousands of times a frame
+    // waiting for it, so it's cached; anything that changes those inputs
+    // calls sprite0Dirty().
     int sprite0HitCycle() const;
+    int computeSprite0Hit() const;
+    void sprite0Dirty() { s0Valid = false; }
+    mutable int s0Hit = -1;
+    mutable bool s0Valid = false;
     static void applyEvent(ScrollState& s, const Event& e);
 };
 
