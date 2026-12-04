@@ -17,16 +17,16 @@ static uint64_t phaseStep(uint32_t cycleCycles, int rate)
 // Mixer (the usual non-linear formulas), scaled to the output's 30000 and
 // kept with 16 fraction bits so the sum truncates like the float version did
 static int32_t pulseMix[31];           // pulse 1 + pulse 2 (0-30)
-static int32_t tndMix[16][16];         // [triangle][noise], no PCM
+static int32_t tndMix[16][241];        // [triangle][noise in 1/16 steps, 0-240], no PCM
 static bool mixReady = false;
 static void makeMix()
 {
     for (int p = 0; p < 31; p++)
         pulseMix[p] = p ? (int32_t)std::floor(95.88 / (8128.0 / p + 100.0) * 30000.0 * 65536.0) : 0;
     for (int t = 0; t < 16; t++)
-        for (int n = 0; n < 16; n++)
+        for (int n = 0; n < 241; n++)
         {
-            double in = t / 8227.0 + n / 12241.0;
+            double in = t / 8227.0 + n / 16.0 / 12241.0;
             tndMix[t][n] = in > 0 ? (int32_t)std::floor(159.79 / (1.0 / in + 100.0) * 30000.0 * 65536.0) : 0;
         }
     mixReady = true;
@@ -86,18 +86,31 @@ int APU::Triangle::sample(int rate)
     return triangleSeq[phase >> 27];
 }
 
+// Level in 1/16 steps (0-240). At the high rates (up to 10 LFSR steps per
+// output sample) the output is the average over the sample's time, weighted
+// by how long each bit lasted, as the NES's own circuit smooths it. Taking
+// just the bit at the end of each sample turned that into loud full-band
+// hiss: static, most audible in a note's quiet tail.
 int APU::Noise::sample(int rate)
 {
     if (periodIndex != stepIndex) { step = phaseStep(noisePeriods[periodIndex], rate); stepIndex = periodIndex; }
-    clockAcc += step;
-    for (uint32_t k = (uint32_t)(clockAcc >> 32); k; k--)
+    uint64_t frac = clockAcc & 0xffffffffu;      // progress towards the next LFSR clock
+    uint64_t left = step;                         // this sample's time, 32.32 LFSR periods
+    uint64_t on = 0;                              // of which the output bit was 1
+    while (frac + left >= (1ull << 32))
     {
+        uint64_t part = (1ull << 32) - frac;      // until the clock
+        if (!(shift & 1)) on += part;
+        left -= part;
+        frac = 0;
         uint16_t bit = (shift & 1) ^ ((shift >> (mode ? 6 : 1)) & 1);
         shift = (shift >> 1) | (bit << 14);
     }
-    clockAcc &= 0xffffffffu;
-    if (!enabled || length == 0 || (shift & 1)) return 0;
-    return env.volume();
+    if (!(shift & 1)) on += left;
+    clockAcc = frac + left;
+    if (!enabled || length == 0) return 0;
+    // on/step of the time high, times volume, in 1/16 steps (rounded)
+    return (int)((on * 16 * env.volume() + step / 2) / step);
 }
 
 APU::APU(int sampleRate) : sampleRate(sampleRate)
@@ -235,7 +248,7 @@ void APU::endFrame(std::vector<int16_t>& out)
             if (pcmLevel >> 1)
             {
                 // MMC5's PCM channel (rare): the formula with all three inputs
-                double tndIn = t / 8227.0 + no / 12241.0 + (pcmLevel >> 1) / 22638.0;
+                double tndIn = t / 8227.0 + no / 16.0 / 12241.0 + (pcmLevel >> 1) / 22638.0;
                 mix += (int32_t)std::floor(159.79 / (1.0 / tndIn + 100.0) * 30000.0 * 65536.0);
             }
             else
