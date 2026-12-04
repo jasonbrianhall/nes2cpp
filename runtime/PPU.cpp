@@ -426,8 +426,87 @@ bool PPU::lightAt(int x, int y, int cycle)
     return false;
 }
 
+bool PPU::sameState(const ScrollState& a, const ScrollState& b)
+{
+    return a.v == b.v && a.t == b.t && a.x == b.x && a.w == b.w && a.ctrl == b.ctrl && a.mask == b.mask
+        && std::memcmp(&a.mmc2, &b.mmc2, sizeof(Mmc2)) == 0
+        && std::memcmp(a.mmc5.a, b.mmc5.a, sizeof(a.mmc5.a)) == 0
+        && std::memcmp(a.mmc5.b, b.mmc5.b, sizeof(a.mmc5.b)) == 0
+        && a.mmc5.lastB == b.mmc5.lastB;
+}
+
+// When a write logged at this cycle takes effect in the picture: -1 before
+// the frame (with the scroll copy beginRender does), else the number of lines
+// already started (renderLines applies writes only between lines). Two writes
+// with the same step draw the same, whatever their exact cycles.
+int PPU::drawStep(int cycle)
+{
+    if (cycle < Timing::FIRST_VISIBLE - 20) return -1;
+    int line = (int)((cycle - Timing::FIRST_VISIBLE) / Timing::CYCLES_PER_LINE);
+    if (line < 0) line = 0;
+    while (line > 0 && Timing::lineStart(line) > cycle) line--;
+    while (line < 240 && Timing::lineStart(line) <= cycle) line++;
+    return line;
+}
+
+// Would this frame come out the same as the one already in the buffer?
+// Cheapest checks first: in a game that's moving, OAM or the register
+// writes differ and this returns after a few comparisons.
+bool PPU::sameAsDrawn(const uint32_t* fb, const uint16_t* fb565) const
+{
+    const Drawn& d = drawn;
+    if (!d.valid || d.fb != fb || d.fb565 != fb565) return false;
+    if (d.events.size() != events.size() || !sameState(d.start, frameStart)) return false;
+    for (size_t k = 0; k < events.size(); k++)
+    {
+        const Event &a = d.events[k], &b = events[k];
+        if (a.reg != b.reg || a.value != b.value) return false;
+        // the exact cycle wobbles from frame to frame; only the line matters
+        if (a.cycle != b.cycle && drawStep(a.cycle) != drawStep(b.cycle)) return false;
+    }
+    if (std::memcmp(d.oam, oam, sizeof(oam)) != 0 || std::memcmp(d.palette, palette, sizeof(palette)) != 0)
+        return false;
+    if (d.mirroring != mirroring || d.chrRom != chrRom || d.chrRomSize != chrRomSize
+        || d.chrLatched != chrLatched || d.chrPaged != chrPaged)
+        return false;
+    if (std::memcmp(d.vram, vram, sizeof(vram)) != 0) return false;
+    if (!chrRom && std::memcmp(d.chr, chr, sizeof(chr)) != 0) return false;   // CHR-RAM / copied banks
+    return true;
+}
+
+void PPU::rememberDrawn(uint32_t* fb, uint16_t* fb565)
+{
+    Drawn& d = drawn;
+    d.fb = fb;
+    d.fb565 = fb565;
+    d.start = frameStart;
+    d.events = events;
+    std::memcpy(d.vram, vram, sizeof(vram));
+    std::memcpy(d.palette, palette, sizeof(palette));
+    std::memcpy(d.oam, oam, sizeof(oam));
+    if (!chrRom) std::memcpy(d.chr, chr, sizeof(chr));
+    d.mirroring = mirroring;
+    d.chrRom = chrRom;
+    d.chrRomSize = chrRomSize;
+    d.chrLatched = chrLatched;
+    d.chrPaged = chrPaged;
+    std::memcpy(d.latchAfter, mmc2.latch, sizeof(d.latchAfter));
+    d.valid = true;
+}
+
 void PPU::render(uint32_t* fb, uint16_t* fb565)
 {
+    if (sameAsDrawn(fb, fb565))
+    {
+        // Already in the buffer; drawing would only have moved the MMC2
+        // latches, and to the same place as last time
+        if (chrRom)
+        {
+            std::memcpy(mmc2.latch, drawn.latchAfter, sizeof(mmc2.latch));
+            sprite0Dirty();
+        }
+        return;
+    }
     RenderCursor cursor;
     beginRender(cursor);
     renderLines(cursor, 240, fb, fb565);
@@ -438,6 +517,7 @@ void PPU::render(uint32_t* fb, uint16_t* fb565)
         std::memcpy(mmc2.latch, cursor.s.mmc2.latch, sizeof(mmc2.latch));   // where drawing left them
         sprite0Dirty();
     }
+    rememberDrawn(fb, fb565);
 }
 
 void PPU::beginRender(RenderCursor& cur) const
@@ -738,4 +818,5 @@ void PPU::loadState(StateReader& in)
     if (count) in.bytes(events.data(), count * sizeof(Event));
     zapperFrame = 0xffffffffu;   // the Zapper redraws this frame when it looks
     sprite0Dirty();
+    drawn.valid = false;         // draw the loaded frame afresh
 }

@@ -124,6 +124,28 @@ private:
     std::vector<Event> events;
 
     struct RenderCursor { ScrollState s; size_t ei = 0; int line = 0; };
+    // The last frame drawn: everything that went into it, and where it went.
+    // When a frame has the same inputs, the picture is already in the buffer
+    // (title screens, menus, pauses, text boxes) and isn't drawn again.
+    struct Drawn
+    {
+        bool valid = false;
+        uint32_t* fb = nullptr;
+        uint16_t* fb565 = nullptr;
+        ScrollState start{};
+        std::vector<Event> events;
+        uint8_t vram[0x1000], palette[32], oam[256], chr[0x2000];
+        Mirroring mirroring{};
+        const uint8_t* chrRom = nullptr;
+        size_t chrRomSize = 0;
+        bool chrLatched = false, chrPaged = false;
+        uint8_t latchAfter[2] = {0, 0};   // MMC2 latches where drawing left them
+    };
+    Drawn drawn;
+    bool sameAsDrawn(const uint32_t* fb, const uint16_t* fb565) const;
+    void rememberDrawn(uint32_t* fb, uint16_t* fb565);
+    static bool sameState(const ScrollState& a, const ScrollState& b);
+    static int drawStep(int cycle);
     void beginRender(RenderCursor& cur) const;
     void renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb565);
 
