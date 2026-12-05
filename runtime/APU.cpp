@@ -119,7 +119,7 @@ APU::APU(int sampleRate) : sampleRate(sampleRate)
     if (!mixReady) makeMix();
     pulse[1].negateOnesComplement = false;
     pulse[0].negateOnesComplement = true;
-    hpR = (int32_t)std::lround(std::exp(-2.0 * 3.14159265358979 * 90.0 / sampleRate) * 65536.0);
+    hpR = (int32_t)std::floor(std::exp(-2.0 * 3.14159265358979 * 90.0 / sampleRate) * 65536.0 + 0.5);   // (no std::lround on DJGPP)
 }
 
 void APU::write(uint16_t address, uint8_t value)
