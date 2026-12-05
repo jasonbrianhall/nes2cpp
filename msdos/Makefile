@@ -42,7 +42,7 @@ AR_DOS   = $(CROSS)ar
 EXE2COFF = $(shell command -v $(CROSS)exe2coff 2>/dev/null || echo $(dir $(shell command -v $(CROSS)gcc))../i586-pc-msdosdjgpp/bin/exe2coff)
 endif
 
-SDL_CFLAGS = -O2 -DNDEBUG -fno-strict-aliasing -w \
+SDL_CFLAGS = -O3 -DNDEBUG -fno-strict-aliasing -w \
              -DSDL_BUILD_MAJOR_VERSION=3 -DSDL_BUILD_MINOR_VERSION=5 -DSDL_BUILD_MICRO_VERSION=0 \
              -DSDL_STATIC_LIB -DUSING_GENERATED_CONFIG_H \
              -Isdl3-config/build_config -Isdl3-config -I$(SDL)/include -I$(SDL)/src \
@@ -258,9 +258,9 @@ SDL_SRCS = \
 
 SDL_OBJS = $(addprefix $(SDL_OBJDIR)/,$(SDL_SRCS:.c=.o))
 
-# Game code: one big goto-based function, so -O2 (not -O3/LTO) keeps
+# Game code: one big goto-based function, so -O3 (not -O3/LTO) keeps
 # compile times sane.
-OPT       = -O2 -march=i486 -mtune=i586 -fomit-frame-pointer
+OPT       = -O3 -march=i486 -mtune=i586 -fomit-frame-pointer
 CXXFLAGS  = -std=gnu++17 $(OPT) -w -Icompat -I$(SDL)/include -I. -I../runtime -I$(GEN)
 CFLAGS    = -std=gnu99 $(OPT) -w -I$(SDL)/include
 
