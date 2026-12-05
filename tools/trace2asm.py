@@ -69,6 +69,7 @@ class Cdl:
     def __init__(self):
         self.code = set()         # (chunk, addr) instruction starts
         self.data = set()         # (chunk, addr) read as data
+        self.indirect = set()     # (chunk, addr) instruction starts reached indirectly (JMP (ptr))
         self.files = []
 
     def load(self, rom, path):
@@ -110,6 +111,8 @@ class Cdl:
             if rom.prg[off] in OPCODES:
                 ins = Instruction(rom, chunk, addr)
                 self.code.add((chunk, addr))
+                if f & 0x10:
+                    self.indirect.add((chunk, addr))
                 n_code += 1
                 step = ins.size
                 for k in range(1, step):       # operands can be data too

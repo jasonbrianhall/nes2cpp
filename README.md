@@ -92,6 +92,14 @@ build/game/game --headless 0 end.ppm --movie run.fm2  # 0 frames = the movie's l
 make trace ROM=game.nes ARGS="--movie run.fm2"        # a code record from a movie, no playing needed
 ```
 
+Or let FCEUX play it, where a movie always stays in step: open Debug > Code/Data
+Logger, press Start, play the movie, Save, and turn the `.cdl` into a code record
+(added to the `.trace` if there is one):
+
+```sh
+python3 tools/cdl2trace.py game.nes game.cdl -o game.trace
+```
+
 Text and binary logs, gamepads in ports 1 and 2, and the Soft/Hard Reset
 commands are supported; movies that start from a savestate, the Four Score
 and the Zapper aren't. The ROM is checked against the movie's MD5 and a
@@ -113,6 +121,24 @@ ROM by default; use others from anywhere with
 `make ROM=... TRACE="ducktales.trace ~/elsewhere/ducktales.trace"` (`make trace`
 adds to the first). All `.trace` files are plain text and can also just be
 concatenated. `CONVERTER=banked` uses this path for NROM games too.
+
+## Back to assembly
+
+`tools/trace2asm.py` turns a ROM and its `.trace` files into a ca65 source
+that rebuilds the exact ROM. Traced and statically found code is disassembled
+(per PRG bank, with labels), and everything else is `.byte` data:
+
+```sh
+python3 tools/trace2asm.py game.nes game.s --trace traces/game.trace   # also game.cfg, game.chr
+ca65 game.s -o game.o && ld65 -C game.cfg game.o -o rebuilt.nes        # identical to game.nes
+```
+
+It also reads Code/Data Logger files from FCEUX or Mesen (`--cdl game.cdl`,
+repeatable, alone or with `--trace`): code they logged counts like traced code
+(marked `C`), and bytes the game read as data get `D<bank>_<addr>` labels where
+instructions use them, with each `.byte` run marked `; data` or `; unused`.
+`--trace-only` treats only code that actually ran (trace or CDL) as code;
+`--no-bytes` leaves the data out (read-only listing).
 
 ## When the converter flags something
 
