@@ -65,6 +65,8 @@ Engine::Engine(const std::vector<uint8_t>& rom)
         mmc3Apply();
     }
 
+    detectPreciseNmi();
+
     // Identifies the game in save states (CRC-32 of PRG + CHR)
     uint32_t crc = 0xffffffffu;
     for (size_t k = offset; k < offset + prgSize + chrSize; k++)
@@ -130,6 +132,7 @@ void Engine::reset()
     inNmi = false;
     nmiDepth = 0;
     returnedPastFrame = false;
+    nmiPending = false;
     updateJumpCheck();
     returnTop = -1;
     powerOnMapping();
@@ -138,6 +141,47 @@ void Engine::reset()
     ppu->writeRegister(0x2000, 0, cycle);
     ppu->writeRegister(0x2001, 0, cycle);
     apu.write(0x4015, 0);
+}
+
+// Precise NMI for games whose NMI handler reads the stack (TSX): follow the
+// handler from the vector (branches, jumps and calls, as mapped at power-on)
+void Engine::detectPreciseNmi()
+{
+    static const uint8_t len[256] = {
+        // operand bytes + 1 for each opcode; 0 = stop (undocumented)
+        1,2,0,0,0,2,2,0,1,2,1,0,0,3,3,0, 2,2,0,0,0,2,2,0,1,3,0,0,0,3,3,0,
+        3,2,0,0,2,2,2,0,1,2,1,0,3,3,3,0, 2,2,0,0,0,2,2,0,1,3,0,0,0,3,3,0,
+        1,2,0,0,0,2,2,0,1,2,1,0,3,3,3,0, 2,2,0,0,0,2,2,0,1,3,0,0,0,3,3,0,
+        1,2,0,0,0,2,2,0,1,2,1,0,3,3,3,0, 2,2,0,0,0,2,2,0,1,3,0,0,0,3,3,0,
+        0,2,0,0,2,2,2,0,1,0,1,0,3,3,3,0, 2,2,0,0,2,2,2,0,1,3,1,0,0,3,0,0,
+        2,2,2,0,2,2,2,0,1,2,1,0,3,3,3,0, 2,2,0,0,2,2,2,0,1,3,1,0,3,3,3,0,
+        2,2,0,0,2,2,2,0,1,2,1,0,3,3,3,0, 2,2,0,0,0,2,2,0,1,3,0,0,0,3,3,0,
+        2,2,0,0,2,2,2,0,1,2,1,0,3,3,3,0, 2,2,0,0,0,2,2,0,1,3,0,0,0,3,3,0};
+    bool found = false;
+    std::vector<uint16_t> work{readWord(0xfffa)};
+    std::vector<bool> seen(0x8000, false);
+    int budget = 400;                             // instructions
+    while (!work.empty() && budget > 0 && !found)
+    {
+        uint16_t pc = work.back();
+        work.pop_back();
+        while (pc >= 0x8000 && !seen[pc - 0x8000] && budget-- > 0)
+        {
+            seen[pc - 0x8000] = true;
+            uint8_t op = prgByte(pc);
+            int n = len[op];
+            if (n == 0 || op == 0x00 || op == 0x40 || op == 0x60 || op == 0x6c) break;   // BRK RTI RTS JMP()
+            if (op == 0xba) { found = true; break; }                                     // TSX
+            uint16_t operand = (uint16_t)(prgByte((uint16_t)(pc + 1)) | (prgByte((uint16_t)(pc + 2)) << 8));
+            if (op == 0x4c) { pc = operand; continue; }                                  // JMP abs
+            if (op == 0x20) work.push_back(operand);                                     // JSR
+            if ((op & 0x1f) == 0x10)                                                     // branches
+                work.push_back((uint16_t)(pc + 2 + (int8_t)(operand & 0xff)));
+            pc = (uint16_t)(pc + n);
+        }
+    }
+    preciseNmi = found;
+    if (const char* env = std::getenv("NES2CPP_PRECISE_NMI")) preciseNmi = env[0] == '1';
 }
 
 int Engine::chunkFor(uint16_t address) const
@@ -590,7 +634,12 @@ void Engine::endFrame()
     // NMI can't be masked: one that comes while the previous handler is
     // still running (a game streaming samples from its NMI, say) interrupts
     // it, as on the console. The depth limit only guards the C++ stack.
-    if (ppu->nmiEnabled() && nmiDepth < 4)
+    if (ppu->nmiEnabled() && preciseNmi && resumable)
+    {
+        nmiPending = true;            // taken at the next checkpoint()
+        updateJumpCheck();
+    }
+    else if (ppu->nmiEnabled() && nmiDepth < 4)
     {
         // An interrupt pushes P; the handler saves A/X/Y itself.
         bool sc = c, sz = z, sn = n, sv = v, sd = d, si = i;
@@ -773,6 +822,17 @@ void Engine::checkpoint(int pc)
     // Inside NMI the main program's own position is somewhere further down
     // the C++ stack and can't be resumed; wait for the handler to return.
     if (inNmi && interruptLeft()) continueAsMain(pc);   // the NMI handler left for good
+    if (nmiPending && !inNmi && !inIrq)
+    {
+        // Precise NMI: the 6502 pushes PC and P, sets I and runs the handler;
+        // its RTI comes back here (or wherever the stack says by then)
+        nmiPending = false;
+        updateJumpCheck();
+        push16((uint16_t)pc);
+        push(getP() & ~0x10);
+        i = true;
+        continueAsMain(readWord(0xfffa));
+    }
     if (inNmi || inIrq || !suspend) return;
     suspend = false;
     updateJumpCheck();

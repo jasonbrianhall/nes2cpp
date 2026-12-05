@@ -142,7 +142,7 @@ int Engine::interpret(int startPc)
     for (;;)
     {
         if (inNmi && interruptLeft()) continueAsMain(pc);   // NMI returned past its frame
-        if (suspend) checkpoint(pc);
+        if (jumpCheck) checkpoint(pc);   // save state, NMI that left, precise NMI
         int chunkIndex = pc >= 0x8000 ? chunkFor(pc) : -1;
         if (chunkIndex >= 0 && native && hasNative(chunkIndex, pc))
             return pc;            // back to the translated code
@@ -241,10 +241,13 @@ int Engine::interpret(int startPc)
         case JSR: push16((uint16_t)(pc + 2)); target = abs; break;
         case RTS: target = (uint16_t)(pull16() + 1); nonLocal = true; break;
         case RTI:
-            setP(pull());
-            pull16();
-            tick(cycles);
-            return RTI_RESULT;    // the interrupt was entered by a C++ call
+        {
+            int r = rti();        // RTI_RESULT: the interrupt was entered by a C++ call
+            if (r == RTI_RESULT) { tick(cycles); return r; }
+            target = (uint16_t)r; // main program: back where the stack says
+            nonLocal = true;
+            break;
+        }
         case BRK:
             std::fprintf(stderr, "fatal: BRK at $%04X\n", pc);
             std::exit(1);

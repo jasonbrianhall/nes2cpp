@@ -725,8 +725,7 @@ class Emitter:
         if n == 'rts':
             return [f"tick({pending + 6});", "return (uint16_t)(pull16() + 1);"], False
         if n == 'rti':
-            return [f"tick({pending + 6});", "setP(pull());", "pull16();",
-                    f"return {RTI_RESULT};"], False
+            return [f"tick({pending + 6});", "return rti();"], False
         if n == 'brk':
             return [f"tick({pending + 7});", f"return {BRK_RESULT};"], False
         raise ValueError(n)
@@ -779,7 +778,7 @@ class Emitter:
                  f"{TAB}{TAB}if (pc == {RTI_RESULT}) return;",
                  f"{TAB}{TAB}if (pc == {BRK_RESULT}) {{ std::fprintf(stderr, \"fatal: BRK\\n\"); std::exit(1); }}",
                  f"{TAB}{TAB}if (mode == 1 && interruptLeft()) continueAsMain(pc);   // NMI returned past its frame",
-                 f"{TAB}{TAB}if (suspend) checkpoint(pc);",
+                 f"{TAB}{TAB}if (jumpCheck) checkpoint(pc);",
                  f"{TAB}{TAB}int chunkIndex = pc >= 0x8000 ? chunkFor((uint16_t)pc) : -1;",
                  f"{TAB}{TAB}if (chunkIndex < 0 || !hasNative(chunkIndex, pc))",
                  f"{TAB}{TAB}{TAB}pc = interpret(pc);   // code in RAM, or not translated (logged for the next build)",

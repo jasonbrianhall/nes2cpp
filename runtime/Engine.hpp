@@ -121,9 +121,30 @@ public:
     // asked for, or an NMI handler is running (it may leave for good, as
     // games that start another program from NMI do)
     bool jumpCheck = false;
-    void updateJumpCheck() { jumpCheck = suspend || nmiDepth > 0; }
+    void updateJumpCheck() { jumpCheck = suspend || nmiDepth > 0 || nmiPending; }
     int resumePc = 0;
     void checkpoint(int pc);
+
+    // Precise NMI: instead of calling the handler from the frame's end (a C++
+    // call inside whatever code was running), VBlank only marks the NMI as
+    // pending and the next checkpoint() takes it like the 6502 does: push the
+    // real return address and P, then continue at the NMI vector as ordinary
+    // code. Needed by games whose handler looks at the interrupted address or
+    // switches to another task's stack (Tecmo Bowl's preemptive scheduler).
+    // Turned on when the NMI handler uses TSX (see detectPreciseNmi), or with
+    // NES2CPP_PRECISE_NMI=1 / 0.
+    bool preciseNmi = false;
+    bool nmiPending = false;
+    void detectPreciseNmi();
+    // RTI: pulls P and the return address. Inside an interrupt entered by a
+    // C++ call it ends that call (RTI_RESULT); otherwise it goes to the
+    // address it pulled, as on the 6502 (a task switcher resuming a task).
+    int rti()
+    {
+        setP(pull());
+        uint16_t ret = pull16();
+        return (nmiDepth > 0 || inIrq) ? RTI_RESULT : ret;
+    }
 
     // An NMI handler that pulls its own interrupt frame off the stack and
     // returns to the main program's caller (Final Fantasy's wait for
