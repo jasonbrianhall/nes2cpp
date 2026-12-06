@@ -57,7 +57,13 @@ Games with a battery (Final Fantasy, Zelda, ...) keep their cartridge RAM in
 `<program>.sav` (DOS: `GAME.SAV`): the raw RAM (8 KB; MMC5 games up to 64 KB),
 the same file other emulators use. It's read at start and written every few seconds when it changed, and on exit. Save states need the default
 (banked) converter; a state only loads in the same build of the same game.
-Game controllers and DOS gameport joysticks work too.
+Game controllers and DOS gameport joysticks work too, and in DOS a Gravis
+GamePad Pro with its switch on GrIP (all ten buttons and the D-pad, read
+digitally; on joystick A or B, one per player). It's found at startup;
+`SET WARPNES_GRIP=0` skips the check. Under vmdos, `gravis=A` (or `AB`, or G
+in VMJOY) makes a USB pad one. Its buttons are 0 yellow (bottom), 1 green
+(right), 2 red (left), 3 blue (top), 4-7 L1 R1 L2 R2, 8 Select, 9 Start, so
+the defaults put NES A on green, B on yellow.
 
 Program options: `--scale N`, `--mute`, `--rom other.nes` (use a file instead
 of the embedded ROM), and for testing

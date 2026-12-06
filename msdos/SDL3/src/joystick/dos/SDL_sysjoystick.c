@@ -42,7 +42,15 @@
 #define GAMEPORT_BUTTON4 0x80 /* bit 7 */
 
 static Uint64 dos_joystick_next_poll_ns = 0;
-#define DOS_JOYSTICK_POLL_INTERVAL_NS SDL_MS_TO_NS(16) /* ~60 Hz is plenty for a 2-axis gameport stick */
+/* WarpNES-DOS: at most one read per frame, but never skip a frame. This
+   was 16 ms, as long as a 60 Hz frame: the main loop paces frames in whole
+   milliseconds (16 or 17 ms apart, give or take the timer), so any frame a
+   little early found the last read under 16 ms old and kept the stale
+   state. A sixth to a quarter of frames went without a read, and up to
+   34 ms between reads: the pad felt sluggish and short taps got lost.
+   Half a frame lets every frame read it, and still stops SDL's repeated
+   event pumps within one frame from reading it again. */
+#define DOS_JOYSTICK_POLL_INTERVAL_NS SDL_MS_TO_NS(8)
 
 /* WarpNES-DOS: steadier axis readings, especially under a hypervisor.
 
@@ -61,8 +69,83 @@ static Uint64 dos_joystick_next_poll_ns = 0;
 #define AXIS_STD_MAX_US 1124
 #define CENTER_SAMPLES 5
 
+/* WarpNES-DOS: Gravis GamePad Pro in GrIP mode.
+
+   A GamePad Pro with its switch on GrIP (or vmdos with gravis=A / VMJOY's G)
+   sends a 24-bit packet over and over on its two button lines: joystick A's
+   on port bits 4 (clock) and 5 (data), joystick B's on bits 6 and 7. A bit
+   is taken when the clock falls, as Gravis's own drivers, ZSNES and Linux's
+   grip.c do. The packet, once aligned on its framing (bits 18-22 set, bits
+   4, 9, 14, 17 and 23 clear), bit 0 first, 1 = pressed:
+     0 Select  1 Start  2 R2  3 blue  5 L2  6 green  7 yellow  8 red  10 L1  11 R1
+     12 up  13 down  15 right  16 left
+   SDL buttons 0-9 are yellow green red blue (bottom, right, left, top, as
+   ZSNES's defaults place them) L1 R1 L2 R2 Select Start, as vmdos sends a
+   USB pad's buttons 1-10, so they keep a USB pad's numbers; the D-pad is axes 0 and 1 (full or centre).
+   Select is bit 0 and Start bit 1, as on a real pad (ZSNES and GRiP-duino
+   agree; Linux's grip.c has the two names the other way round).
+   Edges are waited for read by read with no fixed rate: under vmdos the
+   stream moves on with each read of the port, not with time. */
+
+#define GRIP_BITS 24
+#define GRIP_FRAME_MASK 0xFE4210
+#define GRIP_FRAME 0x7C0000
+#define GRIP_BUTTONS 10
+
+static const Uint8 grip_button_bit[GRIP_BUTTONS] = { 7, 6, 8, 3, 10, 11, 5, 2, 0, 1 };
+
+/* Reads one packet from the pad whose clock is port bit `shift` (4: A, 6: B).
+   Gives up when no clock edge comes for 1 ms and 500 reads (no pad), or
+   after 20 ms in all. */
+static bool ReadGripPacket(int shift, Uint32 *packet)
+{
+    const Uint64 freq = SDL_GetPerformanceFrequency();
+    const Uint64 idle = freq / 1000, limit = freq / 50;
+    const Uint64 start = SDL_GetPerformanceCounter();
+    Uint64 last = start, now;
+    Uint32 data = 0;
+    int bits = 0, reads = 0;
+    Uint8 u, v;
+
+    u = (inportb(GAMEPORT) >> shift) & 3;
+    while (bits < GRIP_BITS) {
+        v = (inportb(GAMEPORT) >> shift) & 3;
+        now = SDL_GetPerformanceCounter();
+        if ((u & 1) && !(v & 1)) {            /* clock fell: a data bit */
+            data |= (Uint32)(v >> 1) << bits++;
+            last = now;
+            reads = 0;
+        } else if (++reads > 500 && now - last > idle) {
+            return false;
+        }
+        if (now - start > limit) {
+            return false;
+        }
+        u = v;
+    }
+
+    /* the packet started anywhere: turn it until the framing lines up */
+    for (int i = 0; i < GRIP_BITS; i++) {
+        if ((data & GRIP_FRAME_MASK) == GRIP_FRAME) {
+            *packet = data;
+            return true;
+        }
+        data = (data >> 1) | ((data & 1) << (GRIP_BITS - 1));
+    }
+    return false;
+}
+
+/* A GrIP pad on joystick A (shift 4) or B (shift 6): two good packets running. */
+static bool ProbeGrip(int shift)
+{
+    Uint32 packet;
+    return ReadGripPacket(shift, &packet) && ReadGripPacket(shift, &packet);
+}
+
 struct joystick_hwdata
 {
+    int grip_shift;       /* 4 or 6 for a GrIP pad, 0 for the analog stick */
+    Uint64 next_poll_ns;
     int hist[2][3];       /* last three raw readings per axis */
     int nhist[2];
     int center_samples[2][CENTER_SAMPLES];
@@ -190,24 +273,18 @@ static bool CalibrateAxis(int raw, struct joystick_hwdata *hw, int axis, Sint16 
     return true;
 }
 
-static bool DOS_JoystickInit(void)
+static bool AddDevice(const char *name, const char *path, Uint16 product)
 {
-    const char *name = "DOS Gameport Joystick";
-
-    if (!ProbeGameport()) {
-        return true;
-    }
-
     SDL_JoystickDevice *device = SDL_CreateJoystickDevice(&SDL_DOS_JoystickDriver, 0);
     if (!device) {
         return false;
     }
     device->name = SDL_strdup(name);
-    device->path = SDL_strdup("gameport:0x201");
+    device->path = SDL_strdup(path);
     device->guid = SDL_CreateJoystickGUID(
         SDL_HARDWARE_BUS_UNKNOWN, /* bus */
         0x0000,                   /* vendor */
-        0x0201,                   /* product (port number) */
+        product,                  /* product */
         0x0001,                   /* version */
         NULL,                     /* vendor_name */
         name,                     /* product_name */
@@ -216,6 +293,29 @@ static bool DOS_JoystickInit(void)
     );
 
     SDL_AddJoystickDevice(device);
+    return true;
+}
+
+static bool DOS_JoystickInit(void)
+{
+    /* WarpNES-DOS: Gravis GamePad Pros (GrIP) first, on A then B; the
+       analog stick on A if A isn't one. WARPNES_GRIP=0 skips the GrIP probe. */
+    const char *env = SDL_getenv("WARPNES_GRIP");
+    bool grip_a = false;
+
+    if (!env || *env != '0') {
+        grip_a = ProbeGrip(4);
+        if (grip_a && !AddDevice("Gravis GamePad Pro (A)", "grip:A", 0x6701)) {
+            return false;
+        }
+        if (ProbeGrip(6) && !AddDevice("Gravis GamePad Pro (B)", "grip:B", 0x6702)) {
+            return false;
+        }
+    }
+
+    if (!grip_a && ProbeGameport()) {
+        return AddDevice("DOS Gameport Joystick", "gameport:0x201", 0x0201);
+    }
     return true;
 }
 
@@ -239,6 +339,10 @@ static bool DOS_JoystickOpen(SDL_Joystick *joystick, SDL_JoystickDevice *device)
     joystick->hwdata = hwdata;
     joystick->naxes = 2;
     joystick->nbuttons = 4;
+    if (device->path && SDL_strncmp(device->path, "grip:", 5) == 0) {
+        hwdata->grip_shift = device->path[5] == 'B' ? 6 : 4;
+        joystick->nbuttons = GRIP_BUTTONS;
+    }
     joystick->nhats = 0;
     joystick->nballs = 0;
 
@@ -253,6 +357,27 @@ static void DOS_JoystickUpdate(SDL_Joystick *joystick)
     Uint64 now;
 
     if (!hwdata) {
+        return;
+    }
+
+    if (hwdata->grip_shift) {
+        /* a packet takes a few ms on a real pad: once a frame (see above) */
+        Uint32 packet;
+        now = SDL_GetTicksNS();
+        if (now < hwdata->next_poll_ns) {
+            return;
+        }
+        hwdata->next_poll_ns = now + DOS_JOYSTICK_POLL_INTERVAL_NS;
+        if (!ReadGripPacket(hwdata->grip_shift, &packet)) {
+            return; /* keep the last state */
+        }
+        for (int i = 0; i < GRIP_BUTTONS; i++) {
+            SDL_SendJoystickButton(0, joystick, (Uint8)i, (packet >> grip_button_bit[i]) & 1);
+        }
+        int x = (int)((packet >> 15) & 1) - (int)((packet >> 16) & 1);
+        int y = (int)((packet >> 13) & 1) - (int)((packet >> 12) & 1);
+        SDL_SendJoystickAxis(0, joystick, 0, x < 0 ? -32768 : x > 0 ? 32767 : 0);
+        SDL_SendJoystickAxis(0, joystick, 1, y < 0 ? -32768 : y > 0 ? 32767 : 0);
         return;
     }
 
