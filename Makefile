@@ -67,7 +67,7 @@ DISASSEMBLER ?= $(firstword $(shell command -v retrodisasm nesgodisasm 2>/dev/nu
                   $(TOOLS)/retrodisasm)
 
 CXX         ?= g++
-CXXFLAGS    ?= -O1 -std=c++17 -Wall -Wno-unused-label -Wno-unused-variable
+CXXFLAGS    ?= -O2 -flto -std=c++17 -Wall -Wno-unused-label -Wno-unused-variable
 SDL_CFLAGS  := $(shell sdl2-config --cflags 2>/dev/null)
 SDL_LIBS    := $(shell sdl2-config --libs 2>/dev/null)
 
