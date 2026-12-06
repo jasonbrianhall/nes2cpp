@@ -1,6 +1,7 @@
 #ifndef NES2CPP_PPU_HPP
 #define NES2CPP_PPU_HPP
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 

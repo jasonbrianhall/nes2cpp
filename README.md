@@ -4,7 +4,7 @@ Turns an NES ROM (mapper 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 5 MMC5, 7 AxR
 standalone native program, for desktop (SDL2) or MS-DOS (DJGPP + SDL3's DOS port):
 
 ```
-game.nes ──retrodisasm──► game.asm ──converter──► Game.cpp ──+ runtime + embedded ROM──► game / GAME.EXE
+game.nes ──retrodisasm──► game.asm ──converter──► Game.cpp ──+ runtime + embedded ROM──► game / game.exe
 ```
 
 The game logic is static C++ (one `goto`-based function, SuperMarioBros-C
@@ -25,7 +25,7 @@ it runs with no files next to it.
 make ROM=popeye.nes                  # -> build/popeye/popeye
 make ROM=popeye.nes NAME=Popeye      # -> build/popeye/Popeye (also the window title)
 make run ROM=popeye.nes
-make dos ROM=popeye.nes              # -> build/popeye/dos/POPEYE.EXE
+make dos ROM=popeye.nes              # -> build/popeye/dos/popeye.exe
 make dos-run ROM=popeye.nes          # ...and start it in DOSBox
 make example / make example-dos      # the bundled homebrew demo
 ```
@@ -37,7 +37,11 @@ next to it are still used, and the window title keeps the full name. `TRACE` tak
 them: `TRACE='traces/Super Mario Bros. 3 (U) (PRG1) [!].trace'`), alone or in
 a list with other files; `make trace` still writes to the file you named.
 
-DOS names are cut to 8.3: `NAME=popeye_arcade` gives `POPEYE_A.EXE`. The EXE
+The DOS EXE keeps the full name (`NAME=popeye_arcade` gives `popeye_arcade.exe`);
+plain DOS without long file names sees it under its short alias
+(`POPEYE~1.EXE`), so copy or rename it to an 8.3 name there. `make dos-run`
+starts an 8.3 copy (`POPEYE_A.EXE`, in `dos/run/`) since DOSBox has no long
+names. The EXE
 has CWSDPMI built in, so it runs on plain DOS (486+, VESA or VGA, optional
 Sound Blaster via `BLASTER`). Pick a video mode with `SET WARPNES_VIDEO=320x240x16`
 (see `msdos/DOSVideo.cpp`).

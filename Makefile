@@ -1,9 +1,9 @@
 # nes2cpp: NROM .nes -> disassembly -> C++ -> native program with the ROM embedded
 #
 #   make ROM=game.nes                 Linux/macOS/Windows (SDL2)   -> build/game/game
-#   make dos ROM=game.nes             MS-DOS (DJGPP + SDL3 DOS)    -> build/game/dos/GAME.EXE
+#   make dos ROM=game.nes             MS-DOS (DJGPP + SDL3 DOS)    -> build/game/dos/game.exe
 #   make dos-run ROM=game.nes         ...and start it in DOSBox
-#   make ROM=game.nes NAME=mygame     choose the program name (DOS: first 8 chars, upper case)
+#   make ROM=game.nes NAME=mygame     choose the program name
 #   make run ROM=game.nes
 #   make example / make example-dos   the bundled homebrew demo
 #   make ROM=game.nes ASM=fixed.asm   translate your own disassembly instead
@@ -75,13 +75,14 @@ GAME     := $(basename $(notdir $(ROM)))
 NAME     ?= $(GAME)
 # File-safe version of NAME (the window title keeps NAME as given)
 BIN_NAME := $(shell printf '%s' $(call sq,$(NAME)) | tr ' ' '_' | tr -cd 'A-Za-z0-9_.-')
-# DOS 8.3 name: letters/digits/_/- only, upper case, max 8 characters
+# 8.3 name (letters/digits/_/- only, upper case, max 8 characters): what
+# dos-run starts the game as, since DOSBox has no long file names
 DOS_NAME ?= $(shell printf '%s' $(call sq,$(NAME)) | tr -cd 'A-Za-z0-9_-' | tr a-z A-Z | cut -c1-8)
 OUT      := $(BUILD)/$(GAME)
 GEN      := $(OUT)/gen
 ROMDATA  := $(OUT)/rom_data_$(BIN_NAME).cpp
 BIN      := $(OUT)/$(BIN_NAME)
-DOS_EXE  := $(OUT)/dos/$(DOS_NAME).EXE
+DOS_EXE  := $(OUT)/dos/$(BIN_NAME).exe
 DISASM   := $(if $(ASM),$(ASM),$(OUT)/$(GAME).asm)
 ANNOTATIONS ?= $(wildcard $(basename $(ROM)).ini)
 # Code record(s): one or more files (TRACE="a.trace /elsewhere/b.trace");
@@ -176,11 +177,14 @@ trace: check-rom $(RECORDER)
 # ---------------------------------------------------------------- MS-DOS (DJGPP + SDL3)
 dos: check-rom $(GEN)/Game.cpp $(ROMDATA)
 	$(MAKE) -C msdos GEN=$(abspath $(GEN)) ROMDATA=$(abspath $(ROMDATA)) \
-	    OUT=$(abspath $(OUT)/dos) EXE=$(DOS_NAME).EXE
+	    OUT=$(abspath $(OUT)/dos) EXE=$(BIN_NAME).exe
 
 # Try it in DOSBox (Sound Blaster 16, VESA)
+# (as an 8.3 copy in dos/run/: DOSBox doesn't do long file names)
 dos-run: dos
-	printf '[cpu]\ncore=dynamic\ncycles=max\n[dosbox]\nmachine=svga_s3\nmemsize=64\n[sblaster]\nsbtype=sb16\n[autoexec]\nmount c "$(abspath $(OUT)/dos)"\nc:\nSET BLASTER=A220 I7 D1 H5 T6\n$(DOS_NAME).EXE\n' > $(OUT)/dos/dosbox.conf
+	mkdir -p $(OUT)/dos/run
+	cp $(call sq,$(DOS_EXE)) $(OUT)/dos/run/$(DOS_NAME).EXE
+	printf '[cpu]\ncore=dynamic\ncycles=max\n[dosbox]\nmachine=svga_s3\nmemsize=64\n[sblaster]\nsbtype=sb16\n[autoexec]\nmount c "$(abspath $(OUT)/dos/run)"\nc:\nSET BLASTER=A220 I7 D1 H5 T6\n$(DOS_NAME).EXE\n' > $(OUT)/dos/dosbox.conf
 	dosbox -conf $(OUT)/dos/dosbox.conf
 
 # ---------------------------------------------------------------- misc
