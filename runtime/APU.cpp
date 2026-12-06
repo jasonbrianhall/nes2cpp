@@ -56,7 +56,12 @@ uint16_t APU::Pulse::sweepTarget() const
 {
     uint16_t change = timer >> sweepShift;
     if (!sweepNegate) return timer + change;
-    return timer - change - (negateOnesComplement ? 1 : 0);
+    // Negate mode can't overflow, so it never mutes. Pulse 1's ones' complement
+    // with shift 0 gives timer - timer - 1 = -1: kept unsigned, that wrapped to
+    // $FFFF (> $7FF) and silenced the channel (Arkanoid writes $78 to $4001 for
+    // every pulse 1 note, so its sound effects were missing)
+    int target = (int)timer - change - (negateOnesComplement ? 1 : 0);
+    return (uint16_t)(target < 0 ? 0 : target);
 }
 
 void APU::Pulse::clockSweep()
