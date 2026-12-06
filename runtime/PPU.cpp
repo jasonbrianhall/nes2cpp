@@ -191,7 +191,7 @@ void PPU::writeVram(uint16_t address, uint8_t value)
 {
     address &= 0x3fff;
     if (address < 0x2000) { if (chrIsRam) { chr[address] = value; sprite0Dirty(); } }
-    else if (address < 0x3f00) vram[nametableIndex(address)] = value;
+    else if (address < 0x3f00) { vram[nametableIndex(address)] = value; sprite0Dirty(); }
     else paletteRef(address) = value & 0x3f;
 }
 
@@ -211,8 +211,54 @@ int PPU::computeSprite0Hit() const
         return -1;
     int height = (ctrl & 0x20) ? 16 : 8;
     uint8_t tile = oam[1], attr = oam[2];
+
+    // The hit needs an opaque background pixel under an opaque sprite pixel.
+    // The background is found as renderLines draws it: the scroll replayed
+    // from the frame's register writes so far (the CPU-side state after
+    // that), the line's v copied from t and stepped down line by line.
+    RenderCursor cur;
+    beginRender(cur);
+    auto stepTo = [&](int line) {
+        for (; cur.line <= line; cur.line++)
+        {
+            if (cur.line > 0 && (cur.s.mask & 0x18))
+            {
+                uint16_t& vv = cur.s.v;            // vertical increment after the line before
+                if ((vv & 0x7000) != 0x7000) vv += 0x1000;
+                else
+                {
+                    vv &= ~0x7000;
+                    int y = (vv & 0x03e0) >> 5;
+                    if (y == 29) { y = 0; vv ^= 0x0800; }
+                    else if (y == 31) y = 0;
+                    else y++;
+                    vv = (vv & ~0x03e0) | (y << 5);
+                }
+            }
+            while (cur.ei < events.size() && events[cur.ei].cycle < Timing::lineStart(cur.line))
+                applyEvent(cur.s, events[cur.ei++]);
+            if (cur.s.mask & 0x18) cur.s.v = (cur.s.v & ~0x041f) | (cur.s.t & 0x041f);
+        }
+    };
+    auto bgOpaque = [&](int x) {
+        const ScrollState& st = cur.s;
+        if (!(st.mask & 0x08) || (x < 8 && !(st.mask & 0x02))) return false;
+        int px = (st.v & 0x1f) * 8 + st.x + x;            // across two nametables
+        int nt = ((st.v >> 10) & 3) ^ ((px >> 8) & 1);
+        int coarseX = (px >> 3) & 31, coarseY = (st.v >> 5) & 31, fineY = (st.v >> 12) & 7;
+        uint8_t t = vram[nametableIndex((uint16_t)(0x2000 + nt * 0x400 + coarseY * 32 + coarseX))];
+        uint16_t a = (uint16_t)(((st.ctrl & 0x10) ? 0x1000 : 0) + t * 16 + fineY);
+        const uint8_t* p = chrPaged ? pagePtr(st.mmc5, st.ctrl, false, a)
+                         : chrRom ? chrHalf(st.mmc2, a >> 12) + (a & 0x0fff) : &chr[a];
+        int bit = 7 - (px & 7);
+        return (((p[0] | p[8]) >> bit) & 1) != 0;
+    };
+
+    int firstOpaque = -1;   // where the sprite alone starts (if no overlap is found)
     for (int row = 0; row < height; row++)
     {
+        int line = oam[0] + 1 + row;
+        if (line >= 239) break;
         int r = (attr & 0x80) ? height - 1 - row : row;
         uint16_t base;
         if (height == 16)
@@ -221,18 +267,24 @@ int PPU::computeSprite0Hit() const
             base = ((ctrl & 0x08) ? 0x1000 : 0) + tile * 16 + r;
         uint8_t bits = chrRom ? (uint8_t)(chrByte(base, true) | chrByte(base + 8, true))
                               : (uint8_t)(chr[base] | chr[base + 8]);
-        if (bits)
+        if (!bits) continue;
+        stepTo(line);
+        for (int col = 0; col < 8; col++)
         {
-            int col = 0;
-            for (; col < 8; col++)
-            {
-                int b = (attr & 0x40) ? col : 7 - col;
-                if (bits & (1 << b)) break;
-            }
-            return Timing::lineStart(oam[0] + 1 + row) + (oam[3] + col) / 3;
+            int b = (attr & 0x40) ? col : 7 - col;
+            if (!(bits & (1 << b))) continue;
+            int x = oam[3] + col;
+            if (x >= 255) break;                           // never at x = 255
+            if (x < 8 && !(mask & 0x04)) continue;         // sprite clipped on the left
+            int cycle = Timing::lineStart(line) + x / 3;
+            if (firstOpaque < 0) firstOpaque = cycle;
+            if (bgOpaque(x)) return cycle;
         }
     }
-    return -1;
+    // No overlap found: the background guess may be off (scroll or nametable
+    // written later in the frame), so keep the old answer rather than leave a
+    // wait loop spinning forever
+    return firstOpaque;
 }
 
 uint8_t PPU::readRegister(uint16_t address, int cycle)
@@ -297,11 +349,13 @@ void PPU::writeRegister(uint16_t address, uint8_t value, int cycle)
         if (!w) { t = (t & 0xffe0) | (value >> 3); fineX = value & 7; }
         else t = (t & 0x8c1f) | ((value & 7) << 12) | ((value & 0xf8) << 2);
         w = !w;
+        sprite0Dirty();       // the background under sprite 0 can move
         break;
     case 0x2006:
         if (!w) t = (t & 0x80ff) | ((value & 0x3f) << 8);
         else { t = (t & 0xff00) | value; v = t; }
         w = !w;
+        sprite0Dirty();
         break;
     case 0x2007:
         writeVram(v, value);

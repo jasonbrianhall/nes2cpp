@@ -38,7 +38,7 @@ public:
     bool nmiEnabled() const { return (ctrl & 0x80) != 0; }
 
     // Mapper hooks
-    void setMirroring(Mirroring m) { mirroring = m; }
+    void setMirroring(Mirroring m) { if (mirroring != m) { mirroring = m; sprite0Dirty(); } }
     void setChr(const uint8_t* data);   // copy in an 8 KB CHR-ROM bank (CNROM)
     void setChrHalf(int half, const uint8_t* data);   // 4 KB at $0000 or $1000 (MMC1)
     // MMC2 (mapper 9): CHR is two 4 KB halves; each has an $FD and an $FE
@@ -158,8 +158,9 @@ private:
     void writeVram(uint16_t address, uint8_t value);
     uint16_t nametableIndex(uint16_t address) const;
     uint8_t& paletteRef(uint16_t address);
-    // Cycle of this frame's sprite-0 hit (-1: none), from the CPU-side
-    // ctrl, mask, OAM and CHR. Games poll $2002 thousands of times a frame
+    // Cycle of this frame's sprite-0 hit (-1: none): the first opaque
+    // sprite-0 pixel over an opaque background pixel, from the CPU-side
+    // ctrl, mask, OAM, CHR, nametables and this frame's scroll writes. Games poll $2002 thousands of times a frame
     // waiting for it, so it's cached; anything that changes those inputs
     // calls sprite0Dirty().
     int sprite0HitCycle() const;
