@@ -230,6 +230,7 @@ private:
         uint8_t irqCompare = 0;
         bool irqEnable = false, irqPending = false, irqDone = false;   // irqDone: this frame's line passed
         uint8_t mulA = 0xff, mulB = 0xff;
+        uint8_t fillTile = 0, fillAttr = 0;                 // $5106/$5107
         uint8_t exram[0x400] = {0};
     } mmc5;
     // MMC3 (mapper 4). Plain data, saved as a whole.

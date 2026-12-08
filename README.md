@@ -182,10 +182,10 @@ the converter's 3rd argument (`*_targets.txt`, `data_labels.txt`, ...).
   A12 edge, which covers the usual sprite/background layouts; the PRG-RAM
   protect register is ignored. CHR-RAM boards and the MMC6 aren't tested.
 - MMC5 (mapper 5): PRG and CHR banking in all modes, banked PRG-RAM (size
-  from the NES 2.0 header), ExRAM as CPU RAM, the scanline IRQ, the multiplier
-  and the PCM channel. Not supported: PRG-RAM mapped at $8000-$DFFF, ExRAM or
-  fill-mode nametables and extended attributes ($5104 modes 0/1 used for
-  graphics), vertical split screen, the two extra pulse channels, and RAM
+  from the NES 2.0 header), ExRAM as CPU RAM, the scanline IRQ, the multiplier,
+  the PCM channel, and ExRAM or fill-mode nametables (switchable mid-frame).
+  Not supported: PRG-RAM mapped at $8000-$DFFF, extended attributes ($5104
+  mode 1), vertical split screen, the two extra pulse channels, and RAM
   write protection. The IRQ handler runs from the cycle the IRQ came even
   though translated code notices it a few instructions later.
   (Code from one of the last three PRG banks switched into $8000 is interpreted.)

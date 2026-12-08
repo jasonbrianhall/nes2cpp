@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -57,6 +56,7 @@ Engine::Engine(const std::vector<uint8_t>& rom)
     if (mapper == 5)
     {
         if (chrSize) ppu->setPagedChr(chrRom.data(), chrRom.size());
+        ppu->setMmc5Nametables(mmc5.exram);
         mmc5ApplyChr();
     }
     if (mapper == 4)
@@ -423,38 +423,33 @@ void Engine::mmc5Write(uint16_t address, uint8_t value)
 {
     if (address >= 0x5c00)
     {
-        if (mmc5.exramMode != 3) mmc5.exram[address - 0x5c00] = value;
+        if (mmc5.exramMode != 3) { mmc5.exram[address - 0x5c00] = value; ppu->mmc5ExramWritten(); }
         return;
     }
     switch (address)
     {
     case 0x5100: mmc5.prgMode = value & 3; mmc5ApplyPrg(); break;
     case 0x5101: mmc5.chrMode = value & 3; mmc5ApplyChr(); break;
-    case 0x5104: mmc5.exramMode = value & 3; break;
-    case 0x5105:
-    {
-        // Nametable slots: 0 = CIRAM A, 1 = CIRAM B, 2 = ExRAM, 3 = fill.
-        // The ordinary layouts are supported; ExRAM/fill tables aren't.
-        mmc5.ntMap = value;
-        switch (value)
-        {
-        case 0x44: ppu->setMirroring(Mirroring::Vertical); break;
-        case 0x50: ppu->setMirroring(Mirroring::Horizontal); break;
-        case 0x00: ppu->setMirroring(Mirroring::SingleLower); break;
-        case 0x55: ppu->setMirroring(Mirroring::SingleUpper); break;
-        default:
+    case 0x5104:
+        mmc5.exramMode = value & 3;
+        ppu->mmc5ExramShown(mmc5.exramMode < 2);
+        if (mmc5.exramMode == 1)
         {
             static bool warned = false;
             if (!warned)
             {
                 warned = true;
-                std::fprintf(stderr, "MMC5: nametable mapping $%02X (ExRAM or fill) isn't supported\n", value);
+                std::fprintf(stderr, "MMC5: extended attributes ($5104 mode 1) aren't supported\n");
             }
-            break;
-        }
         }
         break;
-    }
+    case 0x5105:
+        // Nametable slots, 2 bits each: 0 = CIRAM A, 1 = CIRAM B, 2 = ExRAM, 3 = fill
+        mmc5.ntMap = value;
+        ppu->mmc5NametableMap(value, cycle);
+        break;
+    case 0x5106: mmc5.fillTile = value; ppu->mmc5Fill(mmc5.fillTile, mmc5.fillAttr); break;
+    case 0x5107: mmc5.fillAttr = value & 3; ppu->mmc5Fill(mmc5.fillTile, mmc5.fillAttr); break;
     case 0x5113:
         mmc5.prgReg[0] = value;
         wramOffset = (uint32_t)(((value & 7) * 0x2000u) % prgRam.size());
@@ -465,7 +460,14 @@ void Engine::mmc5Write(uint16_t address, uint8_t value)
         break;
     case 0x5011: apu.pcmWrite(value, cycle); break;   // PCM (write mode)
     case 0x5130: mmc5.chrUpper = value & 3; break;
-    case 0x5203: mmc5.irqCompare = value; break;
+    case 0x5203:
+        // The chip compares every line with this value, so a new target
+        // further down the picture still fires this frame (CV3 and others
+        // chain IRQs: each handler sets up the next split); one that's
+        // already passed waits for the next frame
+        mmc5.irqCompare = value;
+        mmc5.irqDone = value == 0 || value >= 240 || cycle >= Timing::lineStart(value) + 1;
+        break;
     case 0x5204: mmc5.irqEnable = (value & 0x80) != 0; break;
     case 0x5205: mmc5.mulA = value; break;
     case 0x5206: mmc5.mulB = value; break;
@@ -477,7 +479,7 @@ void Engine::mmc5Write(uint16_t address, uint8_t value)
             mmc5.lastB = k >= 8;
             mmc5ApplyChr();
         }
-        break;   // $5000-$5007/$5015 (MMC5 pulse channels), $5102/$5103 (RAM protect), $5106/$5107, $5200-$5202: ignored
+        break;   // $5000-$5007/$5015 (MMC5 pulse channels), $5102/$5103 (RAM protect), $5200-$5202: ignored
     }
 }
 
@@ -814,7 +816,7 @@ void Engine::continueAsMain(int pc)
 namespace
 {
 const char STATE_MAGIC[8] = {'N', '2', 'C', 'S', 'T', 'A', 'T', 'E'};
-const uint32_t STATE_VERSION = 7;   // 6: integer APU phases, 7: APU output high-pass
+const uint32_t STATE_VERSION = 8;   // 6: integer APU phases, 7: APU output high-pass, 8: MMC5 nametables
 }
 
 void Engine::checkpoint(int pc)
@@ -941,6 +943,11 @@ bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string
     inIrq = false;            // a state is only taken outside interrupt handlers
     r.bytes(&apu, sizeof(APU));
     ppu->loadState(r);
+    if (mapper == 5)
+    {
+        ppu->mmc5Fill(mmc5.fillTile, mmc5.fillAttr);
+        ppu->mmc5ExramShown(mmc5.exramMode < 2);
+    }
     if (cycle < 0 || cycle >= Timing::CYCLES_PER_FRAME) cycle = 0;
     inNmi = false;
     nmiDepth = 0;

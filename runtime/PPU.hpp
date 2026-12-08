@@ -59,6 +59,16 @@ public:
     void setPagedChr(const uint8_t* chrRomData, size_t chrRomSize);
     void chrPageWrite(bool setB, int page, uint16_t bank1k, int cycle);   // page 0-7: $0000-$1FFF
     void chrLastSet(bool setB, int cycle);
+    // MMC5 nametables: $5105 picks, for each of the four tables, CIRAM A or
+    // B, ExRAM, or the fill table ($5106 tile, $5107 attribute). Logged with
+    // the cycle like the CHR pages, so a status bar can use other tables.
+    // ExRAM is the mapper's 1 KB (it stays the Engine's); it only shows
+    // while $5104 is mode 0 or 1.
+    void setMmc5Nametables(uint8_t* exramData);
+    void mmc5NametableMap(uint8_t map, int cycle);
+    void mmc5Fill(uint8_t tile, uint8_t attribute);
+    void mmc5ExramShown(bool shown) { if (exramShown != shown) { exramShown = shown; sprite0Dirty(); } }
+    void mmc5ExramWritten() { sprite0Dirty(); }
     bool renderingOn() const { return (mask & 0x18) != 0; }
     uint8_t control() const { return ctrl; }
     Mirroring mirroringMode() const { return mirroring; }
@@ -76,7 +86,7 @@ private:
     // MMC2 CHR banks: bank[half * 2 + latch], latch 0 = $FD, 1 = $FE
     struct Mmc2 { uint8_t bank[4]; uint8_t latch[2]; };
     // MMC5 CHR pages (1 KB units into the CHR ROM)
-    struct Mmc5 { uint16_t a[8], b[8]; bool lastB; };
+    struct Mmc5 { uint16_t a[8], b[8]; bool lastB; uint8_t nt; };   // nt: $5105
     struct ScrollState { uint16_t v, t; uint8_t x; bool w; uint8_t ctrl, mask; Mmc2 mmc2; Mmc5 mmc5; };
 
     uint8_t chr[0x2000];
@@ -86,6 +96,29 @@ private:
     bool chrLatched = false;             // MMC2's $FD/$FE latches are live
     bool chrPaged = false;               // MMC5 1 KB pages
     Mmc5 mmc5{};                         // MMC5 pages now (CPU side)
+    bool ntMmc5 = false;                 // MMC5 nametable slots (mmc5.nt) instead of `mirroring`
+    uint8_t* exram = nullptr;            // MMC5 ExRAM (the Engine's)
+    bool exramShown = true;              // $5104 mode 0/1: ExRAM can be a nametable
+    uint8_t fillNt[0x400] = {0};         // MMC5 fill-mode table
+    uint8_t zeroNt[0x400] = {0};         // ExRAM in modes 2/3 reads as 0 here
+    // The 1 KB a nametable (0-3) shows for an MMC5 map
+    uint8_t* mmc5Table(uint8_t map, int table)
+    {
+        switch ((map >> (table * 2)) & 3)
+        {
+        case 0: return vram;
+        case 1: return vram + 0x400;
+        case 2: return exramShown ? exram : zeroNt;
+        default: return fillNt;
+        }
+    }
+    const uint8_t* mmc5Table(uint8_t map, int table) const { return const_cast<PPU*>(this)->mmc5Table(map, table); }
+    // Nametable byte at $2000-$2FFF (any mapper), for reading / writing
+    const uint8_t* ntPtr(uint16_t address, uint8_t map) const
+    {
+        if (ntMmc5) return mmc5Table(map, (address >> 10) & 3) + (address & 0x3ff);
+        return &vram[nametableIndex(address)];
+    }
     // Pattern byte address for a fetch with MMC5 pages
     const uint8_t* pagePtr(const Mmc5& m, uint8_t ctrlNow, bool sprite, uint16_t address) const
     {
@@ -136,6 +169,8 @@ private:
         ScrollState start{};
         std::vector<Event> events;
         uint8_t vram[0x1000], palette[32], oam[256], chr[0x2000];
+        uint8_t exram[0x400], fillNt[0x400];
+        bool exramShown = true;
         Mirroring mirroring{};
         const uint8_t* chrRom = nullptr;
         size_t chrRomSize = 0;

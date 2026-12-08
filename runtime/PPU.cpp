@@ -121,6 +121,31 @@ void PPU::setPagedChr(const uint8_t* chrRomData, size_t size)
     sprite0Dirty();
 }
 
+void PPU::setMmc5Nametables(uint8_t* exramData)
+{
+    exram = exramData;
+    ntMmc5 = exram != nullptr;
+    mmc5.nt = frameStart.mmc5.nt = 0;
+    sprite0Dirty();
+}
+
+void PPU::mmc5NametableMap(uint8_t map, int cycle)
+{
+    if (mmc5.nt == map) return;
+    mmc5.nt = map;
+    sprite0Dirty();
+    events.push_back({cycle, 0x5105, map});
+}
+
+void PPU::mmc5Fill(uint8_t tile, uint8_t attribute)
+{
+    uint8_t a = (uint8_t)((attribute & 3) * 0x55);
+    if (fillNt[0] == tile && fillNt[0x3c0] == a) return;
+    std::memset(fillNt, tile, 0x3c0);
+    std::memset(fillNt + 0x3c0, a, 0x40);
+    sprite0Dirty();
+}
+
 void PPU::chrPageWrite(bool setB, int page, uint16_t bank, int cycle)
 {
     uint16_t& slot = (setB ? mmc5.b : mmc5.a)[page & 7];
@@ -183,7 +208,7 @@ uint8_t PPU::readVram(uint16_t address)
 {
     address &= 0x3fff;
     if (address < 0x2000) return chrRom ? chrByte(address) : chr[address];
-    if (address < 0x3f00) return vram[nametableIndex(address)];
+    if (address < 0x3f00) return *ntPtr(address, mmc5.nt);
     return paletteRef(address);
 }
 
@@ -191,7 +216,13 @@ void PPU::writeVram(uint16_t address, uint8_t value)
 {
     address &= 0x3fff;
     if (address < 0x2000) { if (chrIsRam) { chr[address] = value; sprite0Dirty(); } }
-    else if (address < 0x3f00) { vram[nametableIndex(address)] = value; sprite0Dirty(); }
+    else if (address < 0x3f00)
+    {
+        uint8_t* p = const_cast<uint8_t*>(ntPtr(address, mmc5.nt));
+        if (p < fillNt || p >= fillNt + sizeof(fillNt)) *p = value;   // the fill table and hidden ExRAM aren't RAM
+        if (p >= zeroNt && p < zeroNt + sizeof(zeroNt)) *p = 0;
+        sprite0Dirty();
+    }
     else paletteRef(address) = value & 0x3f;
 }
 
@@ -246,7 +277,7 @@ int PPU::computeSprite0Hit() const
         int px = (st.v & 0x1f) * 8 + st.x + x;            // across two nametables
         int nt = ((st.v >> 10) & 3) ^ ((px >> 8) & 1);
         int coarseX = (px >> 3) & 31, coarseY = (st.v >> 5) & 31, fineY = (st.v >> 12) & 7;
-        uint8_t t = vram[nametableIndex((uint16_t)(0x2000 + nt * 0x400 + coarseY * 32 + coarseX))];
+        uint8_t t = *ntPtr((uint16_t)(0x2000 + nt * 0x400 + coarseY * 32 + coarseX), st.mmc5.nt);
         uint16_t a = (uint16_t)(((st.ctrl & 0x10) ? 0x1000 : 0) + t * 16 + fineY);
         const uint8_t* p = chrPaged ? pagePtr(st.mmc5, st.ctrl, false, a)
                          : chrRom ? chrHalf(st.mmc2, a >> 12) + (a & 0x0fff) : &chr[a];
@@ -405,6 +436,9 @@ void PPU::applyEvent(ScrollState& s, const Event& e)
     case 0xb000: case 0xc000: case 0xd000: case 0xe000:   // MMC2 CHR bank
         s.mmc2.bank[(e.reg - 0xb000) >> 12] = e.value;
         break;
+    case 0x5105:                                         // MMC5 nametable slots
+        s.mmc5.nt = (uint8_t)e.value;
+        break;
     case 0x5100:                                         // MMC5: set written last
         s.mmc5.lastB = e.value != 0;
         break;
@@ -486,7 +520,7 @@ bool PPU::sameState(const ScrollState& a, const ScrollState& b)
         && std::memcmp(&a.mmc2, &b.mmc2, sizeof(Mmc2)) == 0
         && std::memcmp(a.mmc5.a, b.mmc5.a, sizeof(a.mmc5.a)) == 0
         && std::memcmp(a.mmc5.b, b.mmc5.b, sizeof(a.mmc5.b)) == 0
-        && a.mmc5.lastB == b.mmc5.lastB;
+        && a.mmc5.lastB == b.mmc5.lastB && a.mmc5.nt == b.mmc5.nt;
 }
 
 // When a write logged at this cycle takes effect in the picture: -1 before
@@ -524,6 +558,9 @@ bool PPU::sameAsDrawn(const uint32_t* fb, const uint16_t* fb565) const
         || d.chrLatched != chrLatched || d.chrPaged != chrPaged)
         return false;
     if (std::memcmp(d.vram, vram, sizeof(vram)) != 0) return false;
+    if (ntMmc5 && (d.exramShown != exramShown || std::memcmp(d.exram, exram, sizeof(d.exram)) != 0
+                   || std::memcmp(d.fillNt, fillNt, sizeof(fillNt)) != 0))
+        return false;
     if (!chrRom && std::memcmp(d.chr, chr, sizeof(chr)) != 0) return false;   // CHR-RAM / copied banks
     return true;
 }
@@ -536,6 +573,12 @@ void PPU::rememberDrawn(uint32_t* fb, uint16_t* fb565)
     d.start = frameStart;
     d.events = events;
     std::memcpy(d.vram, vram, sizeof(vram));
+    if (ntMmc5)
+    {
+        std::memcpy(d.exram, exram, sizeof(d.exram));
+        std::memcpy(d.fillNt, fillNt, sizeof(fillNt));
+        d.exramShown = exramShown;
+    }
     std::memcpy(d.palette, palette, sizeof(palette));
     std::memcpy(d.oam, oam, sizeof(oam));
     if (!chrRom) std::memcpy(d.chr, chr, sizeof(chr));
@@ -598,9 +641,22 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
     if (!spreadReady) initSpread();
 
     // Nametables as they are mirrored this frame
+    // (MMC5: the slots $5105 picks, which can change between lines)
     const uint8_t* nametable[4];
-    for (int k = 0; k < 4; k++)
-        nametable[k] = &vram[nametableIndex((uint16_t)(0x2000 + k * 0x400))];
+    int ntMapNow = -1;
+    auto pickNametables = [&]() {
+        if (ntMmc5)
+        {
+            if (ntMapNow == s.mmc5.nt) return;
+            ntMapNow = s.mmc5.nt;
+            for (int k = 0; k < 4; k++) nametable[k] = mmc5Table(s.mmc5.nt, k);
+        }
+        else if (ntMapNow < 0)
+        {
+            ntMapNow = 0;
+            for (int k = 0; k < 4; k++) nametable[k] = &vram[nametableIndex((uint16_t)(0x2000 + k * 0x400))];
+        }
+    };
 
     // Palette (index 0 = backdrop). Palette writes aren't logged, so it's the
     // same for every line; only the greyscale bit ($2001 bit 0) can change
@@ -648,6 +704,7 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
     {
         const int line = cur.line;
         applyUntil(Timing::lineStart(line));
+        pickNametables();
         bool showBg = s.mask & 0x08, showSpr = s.mask & 0x10;
         if (showBg || showSpr)
             s.v = (s.v & ~0x041f) | (s.t & 0x041f);
