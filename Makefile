@@ -4,6 +4,7 @@
 #   make dos ROM=game.nes             MS-DOS (DJGPP + SDL3 DOS)    -> build/game/dos/game.exe
 #   make dos-run ROM=game.nes         ...and start it in DOSBox
 #   make ROM=game.nes NAME=mygame     choose the program name
+#   make ROM=game.nes TITLE="My Game" choose the window title (default: NAME)
 #   make run ROM=game.nes
 #   make example / make example-dos   the bundled homebrew demo
 #   make ROM=game.nes ASM=fixed.asm   translate your own disassembly instead
@@ -73,6 +74,8 @@ SDL_LIBS    := $(shell sdl2-config --libs 2>/dev/null)
 
 GAME     := $(basename $(notdir $(ROM)))
 NAME     ?= $(GAME)
+# Window title and the name in Help > About (NAME stays the file name)
+TITLE    ?= $(NAME)
 # File-safe version of NAME (the window title keeps NAME as given)
 BIN_NAME := $(shell printf '%s' $(call sq,$(NAME)) | tr ' ' '_' | tr -cd 'A-Za-z0-9_.-')
 # 8.3 name (letters/digits/_/- only, upper case, max 8 characters): what
@@ -101,12 +104,12 @@ RECORDER := $(OUT)/recorder
 RUNTIME_SRC := $(filter-out runtime/main.cpp,$(wildcard runtime/*.cpp)) runtime/main.cpp
 RUNTIME_HDR := $(wildcard runtime/*.hpp runtime/*.inc)
 
-.PHONY: all dos dos-run run clean distclean example example-dos check-rom tools trace
+.PHONY: all dos dos-run run clean distclean example example-dos check-rom tools trace FORCE
 
 all: check-rom $(BIN)
 
 check-rom:
-	@test -n "$(ROM)" || (echo "usage: make ROM=path/to/game.nes [NAME=name]   (or: make dos ROM=...)" && exit 1)
+	@test -n "$(ROM)" || (echo "usage: make ROM=path/to/game.nes [NAME=name] [TITLE=\"Window title\"]   (or: make dos ROM=...)" && exit 1)
 
 # ---------------------------------------------------------------- disassemble
 $(OUT)/$(GAME).asm: $(ROM) $(ANNOTATIONS) | $(DISASSEMBLER)
@@ -148,9 +151,17 @@ $(GEN)/Game.cpp: $(CONVERTER_STAMP) $(DISASM) $(wildcard converter/*.py)
 	@grep -E "need attention|line [0-9]+:" $(OUT)/convert.log || true
 endif
 
-$(ROMDATA): $(ROM) tools/bin2cpp.py
+# The title is built into the program: a new TITLE must rebuild it. The
+# stamp is only rewritten (and so only newer) when the title changes.
+TITLE_STAMP := $(OUT)/.title
+FORCE:
+$(TITLE_STAMP): FORCE
 	@mkdir -p $(OUT)
-	$(PYTHON) tools/bin2cpp.py $(ROM) $(call sq,$(NAME)) $@
+	@printf '%s' $(call sq,$(TITLE)) | cmp -s - $@ 2>/dev/null || printf '%s' $(call sq,$(TITLE)) > $@
+
+$(ROMDATA): $(ROM) tools/bin2cpp.py $(TITLE_STAMP)
+	@mkdir -p $(OUT)
+	$(PYTHON) tools/bin2cpp.py $(ROM) $(call sq,$(TITLE)) $@ $(call sq,$(NAME))
 
 # ---------------------------------------------------------------- desktop (SDL2)
 $(BIN): $(GEN)/Game.cpp $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR)

@@ -7,6 +7,9 @@
 #include "SDLGui.hpp"
 #include "SDLInput.hpp"
 #include "GuiFontDejaVu.h"
+#ifndef __DJGPP__
+#include "GuiFontDejaVuHiRes.h"   // sharper text on big windows (not needed on DOS)
+#endif
 
 #include <SDL2/SDL.h>   // scancodes only
 
@@ -89,6 +92,34 @@ static inline uint16_t mix565(uint16_t d, uint16_t c, int a)
 // cell starts a line above it and the baseline is at y + 7.
 static void text(int x, int y, const std::string& s, uint16_t c)
 {
+#ifndef __DJGPP__
+    // Drawn larger than the picture: the font rendered at that size, so the
+    // text is as sharp as the window
+    const char* const* big = cvS == 2 ? guiFontX2 : cvS == 3 ? guiFontX3 : cvS == 4 ? guiFontX4 : nullptr;
+    if (big) {
+        const int gw = GUI_FONT_W * cvS, gh = GUI_FONT_H * cvS;
+        const int top = (y - 1) * cvS, y0 = cvY0 * cvS, y1 = cvY1 * cvS, xMax = cvW * cvS;
+        for (size_t i = 0; i < s.size(); i++, x += CHAR_W) {
+            unsigned char ch = (unsigned char)s[i];
+            if (ch == ' ') continue;
+            if (ch < 33 || ch > 126) ch = '?';
+            const char* g = big[ch - 32];
+            for (int row = 0; row < gh; row++) {
+                int py = top + row;
+                if (py < y0 || py >= y1) continue;
+                uint16_t* line = cv + py * cvStride;
+                for (int col = 0; col < gw; col++) {
+                    char d = g[row * gw + col];
+                    if (d == '0') continue;
+                    int a = d <= '9' ? d - '0' : d - 'a' + 10, px = x * cvS + col;
+                    if (px < 0 || px >= xMax) continue;
+                    line[px] = a == 15 ? c : mix565(line[px], c, a * 17);
+                }
+            }
+        }
+        return;
+    }
+#endif
     for (size_t i = 0; i < s.size(); i++, x += CHAR_W) {
         unsigned char ch = (unsigned char)s[i];
         if (ch == ' ') continue;
@@ -633,7 +664,7 @@ private:
 class AboutDialog : public GuiDialog
 {
 public:
-    AboutDialog(Gui& g) : GuiDialog(g, "About", 232, 190) {}
+    AboutDialog(Gui& g) : GuiDialog(g, "About", 232, 200) {}
     void draw(uint32_t) override
     {
         place();
@@ -646,6 +677,7 @@ public:
             "Esc         Menus (pauses game)",
             "Ctrl+R      Reset",
             "Ctrl+P      Pause",
+            "Ctrl+= -  M Volume up/down, mute",
             "F5-F8       Save state 1-4",
             "Ctrl+F5-F8  Load state 1-4",
             "Alt+X       Exit",
@@ -682,6 +714,7 @@ enum MenuId {
     M_LOAD1, M_LOAD2, M_LOAD3, M_LOAD4,
     M_VIDEO,
     M_INPUT1, M_INPUT2, M_ZAPPER,
+    M_VOLUP, M_VOLDOWN, M_MUTE,
     M_ABOUT
 };
 
@@ -709,6 +742,10 @@ static const std::vector<Menu>& menus()
                     { nullptr, nullptr, 0 },
                     { "Exit", "Alt+X", M_EXIT } } },
         { "Video", { { "Display Mode...", "", M_VIDEO } } },
+        { "Sound", { { "Volume Up", "Ctrl+=", M_VOLUP },
+                     { "Volume Down", "Ctrl+-", M_VOLDOWN },
+                     { nullptr, nullptr, 0 },
+                     { "Mute", "Ctrl+M", M_MUTE } } },
         { "Input", { { "Player 1...", "", M_INPUT1 }, { "Player 2...", "", M_INPUT2 },
                      { nullptr, nullptr, 0 },
                      { "Zapper (mouse)", "", M_ZAPPER } } },
@@ -724,6 +761,12 @@ static const char* itemKeys(const MenuItem& it, GuiHost& host)
 {
     if (it.id == M_PAUSE) return host.paused() ? "On" : "Ctrl+P";
     if (it.id == M_BGPAUSE) return host.pauseInBackground() ? "On" : "Off";
+    if (it.id == M_VOLUP || it.id == M_VOLDOWN) {
+        static char pct[8];
+        std::snprintf(pct, sizeof(pct), "%d%%", host.volume());
+        return it.id == M_VOLUP ? pct : it.keys;
+    }
+    if (it.id == M_MUTE) return host.muted() ? "On" : "Off";
     if (it.id >= M_LOAD1 && it.id <= M_LOAD4 && !host.stateExists(it.id - M_LOAD1 + 1)) return "empty";
     if (it.id == M_ZAPPER) {
         switch (host.zapperSetting()) {
@@ -791,20 +834,22 @@ bool Gui::toastShowing(uint32_t now) const
     return toastOn && now - toastStart < TOAST_MS;
 }
 
-// 9x9 icons: floppy disk (save), arrow out of a tray (load), X (error)
-static const char* const toastIcons[3][9] = {
+// 9x9 icons: floppy disk (save), arrow out of a tray (load), X (error), speaker (volume)
+static const char* const toastIcons[4][9] = {
     { "#######..", "#.###.#.#", "#.###.#.#", "#.....#.#", "#########",
       "#.......#", "#.#####.#", "#.......#", "#########" },
     { "....#....", "...###...", "..#####..", "....#....", "....#....",
       "#...#...#", "#.......#", "#.......#", "#########" },
     { "#.......#", ".#.....#.", "..#...#..", "...#.#...", "....#....",
       "...#.#...", "..#...#..", ".#.....#.", "#.......#" },
+    { "....#....", "...##..#.", "#####...#", "#####.#.#", "#####.#.#",
+      "#####.#.#", "#####...#", "...##..#.", "....#...." },
 };
 
 void Gui::drawToast(uint32_t now)
 {
     uint32_t age = now - toastStart;
-    static const uint16_t colors[3] = { rgb(0, 112, 40), rgb(0, 72, 160), C_ACCENT };
+    static const uint16_t colors[4] = { rgb(0, 112, 40), rgb(0, 72, 160), C_ACCENT, rgb(96, 64, 144) };
     uint16_t bg = colors[toastKind];
 
     int tw = textWidth(toastText);
@@ -835,7 +880,7 @@ void Gui::menuBox(int menu, int& x, int& y, int& w, int& h) const
         if (!it.label) continue;
         labelW = std::max(labelW, textWidth(it.label));
         // settings shown on the right: room for the longest value
-        const char* widest = it.id == M_ZAPPER ? "Auto: off" : it.keys;
+        const char* widest = it.id == M_ZAPPER ? "Auto: off" : it.id == M_VOLUP ? "100%" : it.keys;
         keysW = std::max(keysW, textWidth(widest));
     }
     w = labelW + (keysW ? keysW + 18 : 0) + 16;
@@ -895,6 +940,13 @@ void Gui::runMenuItem(int menu, int item)
         case M_INPUT1: dialog.reset(new InputDialog(*this, 0)); break;
         case M_INPUT2: dialog.reset(new InputDialog(*this, 1)); break;
         case M_ABOUT: dialog.reset(new AboutDialog(*this)); break;
+        case M_VOLUP: case M_VOLDOWN: case M_MUTE:
+            // the menu stays open, showing the new volume
+            if (it.id == M_MUTE) host.setMuted(!host.muted());
+            else host.setVolume(host.volume() + (it.id == M_VOLUP ? 10 : -10));
+            openMenu = menu;
+            hotItem = item;
+            break;
         case M_ZAPPER:
             // Auto -> On -> Off -> Auto; the menu stays open to show it
             host.setZapperSetting((host.zapperSetting() + 1) % 3);

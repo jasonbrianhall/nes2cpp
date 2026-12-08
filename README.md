@@ -24,6 +24,7 @@ it runs with no files next to it.
 ```sh
 make ROM=popeye.nes                  # -> build/popeye/popeye
 make ROM=popeye.nes NAME=Popeye      # -> build/popeye/Popeye (also the window title)
+make ROM=popeye.nes TITLE="Popeye (Arcade Edition)"   # window title only; the program keeps its name
 make run ROM=popeye.nes
 make dos ROM=popeye.nes              # -> build/popeye/dos/popeye.exe
 make dos-run ROM=popeye.nes          # ...and start it in DOSBox
@@ -48,8 +49,10 @@ Sound Blaster via `BLASTER`). Pick a video mode with `SET WARPNES_VIDEO=320x240x
 
 Controls: arrows, X = A, Z = B, Enter = Start, Right Shift = Select. Esc opens
 the menus (WarpNES style): change keys and joystick buttons for both players
-under Input, the window size or DOS video mode under Video, Reset/Pause/Exit
-under Game. The game pauses (and goes quiet) while its window is in the
+under Input, the window size or DOS video mode under Video, the volume (apart
+from the system's) under Sound, Reset/Pause/Exit under Game. Ctrl+= and
+Ctrl+- change the volume, Ctrl+M mutes. The mouse pointer hides while you
+play and shows again when you move the mouse. The game pauses (and goes quiet) while its window is in the
 background; Game > Pause in Background turns that off. F5-F8 save the game state to slot 1-4, Ctrl+F5-F8 load it.
 
 Settings and save states live in `~/.config/nes2cpp/` (or `$XDG_CONFIG_HOME/nes2cpp`):

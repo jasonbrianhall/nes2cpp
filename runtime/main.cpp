@@ -28,6 +28,7 @@
 unsigned _stklen = 1024 * 1024;
 #endif
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cctype>
@@ -54,6 +55,7 @@ unsigned _stklen = 1024 * 1024;
 extern const unsigned char kEmbeddedRom[];
 extern const unsigned long kEmbeddedRomSize;
 extern const char kGameTitle[];
+extern const char kRomName[];       // the ROM's file name (kGameTitle can be any TITLE)
 
 enum Button : uint8_t { BTN_A = 0x80, BTN_B = 0x40, BTN_SELECT = 0x20, BTN_START = 0x10,
                         BTN_UP = 0x08, BTN_DOWN = 0x04, BTN_LEFT = 0x02, BTN_RIGHT = 0x01 };
@@ -340,8 +342,11 @@ static void audioCallback(void*, Uint8* stream, int len)
     }
 }
 
-static void pushAudio(std::vector<int16_t>& samples, bool enabled)
+// gain: 0-256 (256 = the game's own level)
+static void pushAudio(std::vector<int16_t>& samples, bool enabled, int gain = 256)
 {
+    if (enabled && gain < 256)
+        for (int16_t& s : samples) s = (int16_t)((s * gain) / 256);
     if (enabled)
     {
         SDL_LockAudio();
@@ -418,6 +423,9 @@ public:
     // Zapper: aimed with the mouse, left button fires
     int zapper = 0;                       // 0 auto, 1 on, 2 off ([input] zapper)
     bool lightGunGame = false;
+    int volumePercent = 100;              // [sound] volume, 0-100
+    bool soundMuted = false;              // [sound] mute
+    int cursorShown = -1;                 // what SDL_ShowCursor was last set to
     int mouseX = -1, mouseY = -1;         // picture coordinates, -1 = none yet
     bool mouseLeftDown = false;
     int triggerHold = 0;                  // a quick click still holds the trigger for a few frames
@@ -428,6 +436,10 @@ public:
     SDL_Texture* texture = nullptr;      // the game picture (ARGB8888)
     SDL_Texture* texture565 = nullptr;   // the picture with the menus over it
     uint16_t guiBuffer[256 * 240];
+    // The menus are drawn at guiScale x the picture (up to 4), so their text
+    // is as sharp as the window: the picture is enlarged into guiBig first
+    std::vector<uint16_t> guiBig;
+    int guiScale = 0;                    // texture565's size: 256 * guiScale
     int windowScale = 3;
     bool fullscreen = false;
 #endif
@@ -442,7 +454,9 @@ public:
         inputConfig.load(settings);
         zapper = settings.getInt("input", "zapper", 0);
         if (zapper < 0 || zapper > 2) zapper = 0;
-        lightGunGame = isLightGunGame(kGameTitle);
+        lightGunGame = isLightGunGame(kGameTitle) || isLightGunGame(kRomName);
+        volumePercent = std::max(0, std::min(100, settings.getInt("sound", "volume", 100)));
+        soundMuted = settings.getInt("sound", "mute", 0) != 0;
 #ifndef __DJGPP__
         gui.setSoftwareCursor(false);     // the system pointer shows
 #endif
@@ -485,6 +499,33 @@ public:
     }
     bool zapperActive() override { return zapper == 1 || (zapper == 0 && lightGunGame); }
 
+    int volume() override { return volumePercent; }
+    void setVolume(int v) override
+    {
+        volumePercent = std::max(0, std::min(100, v));
+        if (volumePercent > 0) soundMuted = false;   // turning it up unmutes
+        settings.setInt("sound", "volume", volumePercent);
+        settings.setInt("sound", "mute", soundMuted ? 1 : 0);
+        save();
+    }
+    bool muted() override { return soundMuted; }
+    void setMuted(bool on) override
+    {
+        soundMuted = on;
+        settings.setInt("sound", "mute", on ? 1 : 0);
+        save();
+    }
+    // Volume as a gain for pushAudio (0-256); the percentage is squared so
+    // the steps sound even
+    int audioGain() const { return soundMuted ? 0 : volumePercent * volumePercent * 256 / 10000; }
+    void volumeNotice()
+    {
+        char msg[32];
+        if (soundMuted) std::snprintf(msg, sizeof(msg), "Sound muted");
+        else std::snprintf(msg, sizeof(msg), "Volume %d%%", volumePercent);
+        gui.showToast(msg, Gui::TOAST_SOUND, SDL_GetTicks());
+    }
+
     void zapperButton(const GuiEvent& ge)
     {
         if (ge.button != 1) return;
@@ -498,8 +539,15 @@ public:
         bool on = zapperActive();
         gui.setZapperMode(on);
 #ifndef __DJGPP__
-        // aiming: the crosshair replaces the system pointer over the picture
-        SDL_ShowCursor((on && playing) ? SDL_DISABLE : SDL_ENABLE);
+        // aiming: the crosshair replaces the system pointer over the picture;
+        // otherwise the pointer hides while the game plays and the mouse
+        // hasn't moved for a few seconds
+        int show = !(on && playing) && (!playing || gui.pointerWanted(SDL_GetTicks())) ? 1 : 0;
+        if (show != cursorShown)
+        {
+            cursorShown = show;
+            SDL_ShowCursor(show ? SDL_ENABLE : SDL_DISABLE);
+        }
 #endif
         if (!on) { engine.setZapper(false); return; }
         bool onPicture = mouseX >= 0 && mouseX < 256 && mouseY >= 0 && mouseY < 240;
@@ -693,6 +741,19 @@ public:
         if (sc == SDL_SCANCODE_ESCAPE) { gui.open(); return; }
         if (ctrl && sc == SDL_SCANCODE_R) { resetGame(); return; }
         if (ctrl && sc == SDL_SCANCODE_P) { isPaused = !isPaused; return; }
+        if (ctrl && (sc == SDL_SCANCODE_EQUALS || sc == SDL_SCANCODE_KP_PLUS))
+        {
+            setVolume(volumePercent + 10);
+            volumeNotice();
+            return;
+        }
+        if (ctrl && (sc == SDL_SCANCODE_MINUS || sc == SDL_SCANCODE_KP_MINUS))
+        {
+            setVolume(volumePercent - 10);
+            volumeNotice();
+            return;
+        }
+        if (ctrl && sc == SDL_SCANCODE_M) { setMuted(!soundMuted); volumeNotice(); return; }
 #ifndef __DJGPP__
         if (sc == SDL_SCANCODE_F11) { setVideoMode(fullscreen ? windowScale - 1 : 4); return; }
 #endif
@@ -870,8 +931,33 @@ public:
                 guiBuffer[p] = (uint16_t)(((c >> 8) & 0xf800) | ((c >> 5) & 0x07e0) | ((c >> 3) & 0x001f));
             }
             drawCrosshair(guiBuffer);
-            gui.draw(guiBuffer, 256, 240, 0, 240, now);
-            SDL_UpdateTexture(texture565, nullptr, guiBuffer, 256 * sizeof(uint16_t));
+            int ow = 256, oh = 240;
+            SDL_GetRendererOutputSize(renderer, &ow, &oh);
+            int sc = std::max(1, std::min(4, std::min(ow / 256, oh / 240)));
+            if (sc != guiScale || !texture565)
+            {
+                if (texture565) SDL_DestroyTexture(texture565);
+                texture565 = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING,
+                                               256 * sc, 240 * sc);
+                guiBig.assign((size_t)256 * sc * 240 * sc, 0);
+                guiScale = sc;
+            }
+            uint16_t* big = guiBuffer;
+            if (sc > 1)
+            {
+                big = guiBig.data();
+                const int bw = 256 * sc;
+                for (int y = 0; y < 240; y++)
+                {
+                    uint16_t* row = big + (size_t)y * sc * bw;
+                    const uint16_t* src = guiBuffer + y * 256;
+                    for (int x = 0; x < 256; x++)
+                        for (int k = 0; k < sc; k++) row[x * sc + k] = src[x];
+                    for (int k = 1; k < sc; k++) std::memcpy(row + k * bw, row, bw * sizeof(uint16_t));
+                }
+            }
+            gui.draw(big, 256, 240, 0, 240, now, sc);
+            SDL_UpdateTexture(texture565, nullptr, big, 256 * sc * sizeof(uint16_t));
         }
         else
             SDL_UpdateTexture(texture, nullptr, fb, 256 * sizeof(uint32_t));
@@ -1015,7 +1101,6 @@ int main(int argc, char** argv)
     fe.renderer = SDL_CreateRenderer(fe.window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     SDL_RenderSetLogicalSize(fe.renderer, 256, 240);
     fe.texture = SDL_CreateTexture(fe.renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 256, 240);
-    fe.texture565 = SDL_CreateTexture(fe.renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, 256, 240);
     if (fe.settings.getInt("video", "fullscreen", 0)) fe.setVideoMode(4);
     fe.pauseWhenInBackground = fe.settings.getInt("game", "pause_in_background", 1) != 0;
 #endif
@@ -1088,7 +1173,7 @@ int main(int argc, char** argv)
         }
         fe.updateZapper(true);
         fe.present();
-        pushAudio(engine.audio(), audioOn);
+        pushAudio(engine.audio(), audioOn, fe.audioGain());
 
         // Pace to 60.1 Hz
         nextFrame += frameSeconds;
@@ -1107,7 +1192,7 @@ int main(int argc, char** argv)
     fe.inputConfig.closeJoysticks();
     if (audioOn) SDL_CloseAudio();
 #ifndef __DJGPP__
-    SDL_DestroyTexture(fe.texture565);
+    if (fe.texture565) SDL_DestroyTexture(fe.texture565);
     SDL_DestroyTexture(fe.texture);
     SDL_DestroyRenderer(fe.renderer);
 #endif

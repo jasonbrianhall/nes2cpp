@@ -57,6 +57,12 @@ public:
     virtual bool setVideoMode(int index) = 0;
     virtual std::string videoError() { return ""; }  // why setVideoMode failed
 
+    // Sound: volume 0-100 % (of the game's own level), and mute
+    virtual int volume() { return 100; }
+    virtual void setVolume(int) {}
+    virtual bool muted() { return false; }
+    virtual void setMuted(bool) {}
+
     virtual InputConfig& input() = 0;
     virtual void inputChanged() = 0;        // save, reopen joysticks
 
@@ -99,7 +105,7 @@ public:
 
     // Short on-screen notice for save/load state ("State 1 saved"), shown
     // for a couple of seconds with an icon and a shrinking time bar
-    enum ToastKind { TOAST_SAVE, TOAST_LOAD, TOAST_ERROR };
+    enum ToastKind { TOAST_SAVE, TOAST_LOAD, TOAST_ERROR, TOAST_SOUND };
     void showToast(const std::string& text, ToastKind kind, uint32_t nowMs);
 
     // Zapper in use: the mouse aims, so moving it doesn't bring up the menu
@@ -110,6 +116,13 @@ public:
     // Draw the GUI's own mouse pointer (MS-DOS); off where the system
     // pointer shows (Linux/Windows)
     void setSoftwareCursor(bool on) { softwareCursor = on; }
+
+    // Should the mouse pointer show? Hidden while the game plays and the
+    // mouse hasn't moved for a few seconds (shown while the menus are open)
+    bool pointerWanted(uint32_t nowMs) const
+    {
+        return barOpen || dialog || pendingMessage || (mouseSeen && nowMs - lastMouseMove < 2500);
+    }
 
     GuiHost& host;
 
