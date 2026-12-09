@@ -34,6 +34,9 @@ public:
     // "D chunk address kind [detail]" lines, which the converter ignores.
     bool tracksData() const { return verbose; }
     void data(int chunk, int address, const char* kind, const char* detail = "");
+    // What a RAM byte is (recorder only): "joy", "ppu 2000", "ptr" ... saved as
+    // "V address kind [detail]" lines, for trace2asm's variable names
+    void var(int address, const char* kind, const char* detail = "");
     // A CHR ROM tile (16-byte index) drawn as background (kind 1) and/or a
     // sprite (2), and the four NES colours it was drawn in: one "T tile kind
     // colours" line per palette seen (up to MAX_TILE_PALETTES, first seen first)

@@ -50,6 +50,14 @@ both); runs of blank tiles are one .res line. OUT.chr.png is the same as a
 picture, each tile in the first palette it was seen in (tiles never seen drawn
 are grey). --chr-bin keeps the old .incbin of OUT.chr instead.
 
+RAM: the recorder also notes what RAM bytes hold (its V lines), and they get
+names: joy1/joy2 (built from controller reads), ppuctrl_copy, ppumask_copy,
+scroll_x/scroll_y, vram_buf (bytes sent to PPUADDR/PPUDATA), snd_sq1_vol ...
+(copies of sound registers), bank_regs (mapper values), ptr_XX (pointers used
+as (ptr),y), jmp_vector, nmi_counter, oam_buf (the page sent with OAMDMA), and
+tmp_XX for scratch bytes used several ways. Operands use them (oam_buf+5,
+ptr_00+1).
+
 Comments show where each instruction came from: "; T" = seen in the trace,
 "; C" = flagged as code in the CDL, "; S" = found statically from those, the
 vectors and the .ini.
@@ -229,13 +237,17 @@ def kind_of(kinds):
     return best
 
 
-def fmt_operand(ins, label_of):
+def fmt_operand(ins, label_of, ram_name=lambda a: None):
     m, lo, w = ins.mode, ins.lo, ins.operand
 
     def addr(a, zp=False):
         name = label_of(a)
         if name:
             return name
+        name = ram_name(a)
+        if name:
+            # keep absolute addressing of a zero-page variable as it was
+            return f"a:{name}" if a < 0x100 and not zp else name
         if not zp and a in IO_NAMES:
             return IO_NAMES[a]
         if zp:
@@ -249,8 +261,153 @@ def fmt_operand(ins, label_of):
         # unlabelled targets (data, or code not found) as an offset from *
         'rel': label_of(ins.branch_target) or f'*{2 + (lo - 256 if lo >= 128 else lo):+d}',
         'abs': addr(w), 'abx': f'{addr(w)},x', 'aby': f'{addr(w)},y',
-        'ind': f'({label_of(w) or f"${w:04X}"})', 'izx': f'(${lo:02X},x)', 'izy': f'(${lo:02X}),y',
+        'ind': f'({label_of(w) or ram_name(w) or f"${w:04X}"})',
+        'izx': f'({ram_name(lo) or f"${lo:02X}"},x)', 'izy': f'({ram_name(lo) or f"${lo:02X}"}),y',
     }[m]
+
+
+PPU_COPY = {'2000': ('ppuctrl_copy', 'the value written to PPUCTRL'),
+            '2001': ('ppumask_copy', 'the value written to PPUMASK'),
+            '2003': ('oamaddr_copy', 'the value written to OAMADDR'),
+            '2005x': ('scroll_x', 'first PPUSCROLL write (X scroll)'),
+            '2005y': ('scroll_y', 'second PPUSCROLL write (Y scroll)'),
+            '2006hi': ('vram_addr_hi', 'first PPUADDR write (high byte)'),
+            '2006lo': ('vram_addr_lo', 'second PPUADDR write (low byte)'),
+            '2007': ('vram_data', 'a value written to PPUDATA')}
+
+
+class RamNames:
+    """Names for RAM from the trace's V lines (what the recorder saw each byte
+    used for): controller bytes, copies of PPU/APU/mapper registers, pointers,
+    jump vectors, NMI counters, the sprite buffer and VRAM upload buffers. A
+    byte used several unrelated ways is a scratch byte (tmp_XX). Buffers and
+    pointers are one name; the bytes in them are name+offset."""
+
+    def __init__(self):
+        self.uses = {}        # addr -> {kind: set(details)}
+        self.at = {}          # addr -> (base addr, name)
+        self.notes = {}       # base addr -> comment
+        self.files = []
+
+    def load(self, path):
+        n = 0
+        for line in open(path):
+            f = line.split()
+            if len(f) < 3 or f[0] != 'V':
+                continue
+            a = int(f[1], 16)
+            self.uses.setdefault(a, {}).setdefault(f[2], set()).add(f[3] if len(f) > 3 else '')
+            n += 1
+        if n:
+            self.files.append(path)
+
+    def name(self, a):
+        hit = self.at.get(a)
+        if not hit:
+            return None
+        base, name = hit
+        return name if base == a else f"{name}+{a - base}"
+
+    def build(self):
+        taken = set()
+
+        def unique(name):
+            n, k = name, 2
+            while n in taken:
+                n, k = f"{name}_{k}", k + 1
+            taken.add(n)
+            return n
+
+        def place(base, size, name, note):
+            if any(base + k in self.at for k in range(size)):
+                return False
+            name = unique(name)
+            for k in range(size):
+                self.at[base + k] = (base, name)
+            self.notes[base] = (name, size, note)
+            return True
+
+        def category(kinds):
+            cats = set()
+            for k, d in kinds.items():
+                if k in ('ptr', 'jmpvec'):
+                    cats.add('pointer')
+                elif k == 'ppu':
+                    cats.update('vram' if x in ('2006hi', '2006lo', '2007') else 'ppureg' for x in d)
+                else:
+                    cats.add(k)
+            return cats
+
+        cats = {a: category(k) for a, k in self.uses.items()}
+        # the sprite buffer (whole page)
+        for a, k in sorted(self.uses.items()):
+            if 'oampage' in k:
+                place(a, 256, 'oam_buf', 'sprite buffer: sent to OAM with OAMDMA (4 bytes a sprite: Y, tile, attributes, X)')
+        # scratch bytes: used several unrelated ways
+        for a, c in sorted(cats.items()):
+            c = c - {'oampage'}
+            if len(c) > 1 and a not in self.at:
+                uses = ', '.join(sorted(c))
+                place(a, 1, f"tmp_{a:02X}" if a < 0x100 else f"tmp_{a:04X}", f"scratch: used as {uses}")
+        # VRAM upload buffers: runs of bytes written to PPUADDR/PPUDATA (a byte
+        # or two in between that the session didn't use still belong to it)
+        run = []
+        for a in sorted(a for a, c in cats.items() if c == {'vram'} and a not in self.at) + [None]:
+            if run and (a is None or a - run[-1] > 3 or any(b in self.at for b in range(run[-1] + 1, a))):
+                if len(run) >= 4:
+                    place(run[0], run[-1] + 1 - run[0], 'vram_buf', 'VRAM upload buffer: PPUADDR/PPUDATA values')
+                run = []
+            if a is not None:
+                run.append(a)
+        # mapper bank values: runs too
+        run = []
+        for a in sorted(a for a, c in cats.items() if c == {'mapper'} and a not in self.at) + [None]:
+            if run and (a is None or a != run[-1] + 1):
+                if len(run) >= 3:
+                    place(run[0], len(run), 'bank_regs', 'values written to the mapper (bank numbers / selects)')
+                run = []
+            if a is not None:
+                run.append(a)
+        # controller bytes: plain joy1/joy2 when a port has one, else joy1_F5 ...
+        ports = {}
+        for a, c in cats.items():
+            if c == {'joy'} and a not in self.at:
+                ports.setdefault(2 if '4017' in self.uses[a]['joy'] else 1, []).append(a)
+        for port, addrs in sorted(ports.items()):
+            for a in sorted(addrs):
+                place(a, 1, f"joy{port}" if len(addrs) == 1 else f"joy{port}_{a:02X}" if a < 0x100 else f"joy{port}_{a:04X}",
+                      f"controller {port} buttons (built from ${'4017' if port == 2 else '4016'} reads)")
+        for a, kinds in sorted(self.uses.items()):
+            if a in self.at:
+                continue
+            c = cats[a]
+            if c == {'pointer'}:
+                if 'jmpvec' in kinds:
+                    place(a, 2, 'jmp_vector' if a >= 0x100 else f"jmp_vector_{a:02X}", 'address for JMP (indirect)')
+                else:
+                    place(a, 2, f"ptr_{a:02X}" if a < 0x100 else f"ptr_{a:04X}", 'pointer (low, high) used with (ptr),y')
+            elif c == {'ppureg'} or c == {'vram'}:
+                d = sorted(kinds['ppu'])[0]
+                name, note = PPU_COPY.get(d, (f"ppu_{d}", f"value written to ${d}"))
+                place(a, 1, name, note)
+            elif c == {'apu'}:
+                reg = int(sorted(kinds['apu'])[0], 16)
+                io = IO_NAMES.get(reg, f"{reg:04X}").lower()
+                place(a, 1, io + '_copy' if io.startswith('snd') else 'snd_' + io,
+                      f"value written to {IO_NAMES.get(reg, f'${reg:04X}')}")
+            elif c == {'mapper'}:
+                reg = sorted(kinds['mapper'])[0]
+                place(a, 1, f"mapper_{reg}", f"value written to the mapper at ${reg}")
+            elif c == {'nmiinc'}:
+                place(a, 1, 'nmi_counter', 'stepped by INC in the NMI handler (frame counter or timer)')
+
+    def symbols(self):
+        out = ["; RAM, named from what the recorder saw each byte used for (V lines in the .trace)"]
+        for base in sorted(self.notes):
+            name, size, note = self.notes[base]
+            size_text = f" ({size} bytes{' seen' if name.startswith('vram_buf') else ''})" if size > 2 else ""
+            out.append(f"{name:<15} = ${base:04X}  ; {note}{size_text}")
+        return out + [""]
 
 
 class ChunkPlan:
@@ -437,7 +594,7 @@ def describe(plan, a, kind, run_end):
     return text
 
 
-def emit_chunk(rom, dis, cdl, plans, fixed, plan, mark, want_bytes, out):
+def emit_chunk(rom, dis, cdl, plans, fixed, plan, mark, want_bytes, out, ram=None):
     chunk, base, end, data = plan.chunk, plan.base, plan.end, plan.data
     kept, code = plan.kept, plan.code
 
@@ -510,7 +667,7 @@ def emit_chunk(rom, dis, cdl, plans, fixed, plan, mark, want_bytes, out):
         if pc in plan.labels:
             out.append(f"L{chunk}_{pc:04X}:")
         raw = ' '.join(f"{data[pc - base + k]:02X}" for k in range(ins.size))
-        text = f"{ins.name} {fmt_operand(ins, plan.label_of)}".rstrip()
+        text = f"{ins.name} {fmt_operand(ins, plan.label_of, ram.name if ram else (lambda a: None))}".rstrip()
         out.append(f"    {text:<24}; ${pc:04X}  {raw:<8}  {'T' if pc in traced else 'C' if pc in logged else 'S'}")
         pc += ins.size
         prev_end = pc
@@ -641,8 +798,11 @@ def main():
     for f in a.cdl:
         cdl.load(rom, f)
     use = DataUse()
+    ram = RamNames()
     for t in a.trace:
         use.load(t)
+        ram.load(t)
+    ram.build()
     if a.trace_only:
         dis.work.clear()
         for (c, addr) in dis.traced | cdl.code:
@@ -662,6 +822,8 @@ def main():
            f"{' (trace only)' if a.trace_only else ''}",
            "; T = ran in the code record, C = code in the CDL, S = found statically", ""]
     out += [f"{name:<11}= ${addr:04X}" for addr, name in sorted(IO_NAMES.items())] + [""]
+    if ram.notes:
+        out += ram.symbols()
     raw = open(a.rom, 'rb').read()
     prg_at = 16 + (512 if raw[6] & 0x04 else 0)
     chr_data = raw[prg_at + rom.prg_size:]
@@ -681,7 +843,7 @@ def main():
     settle_word_labels(plans)
     mark = bool(cdl.files or use.files)
     for c in range(rom.chunks):
-        n, t, base, size = emit_chunk(rom, dis, cdl, plans, fixed, plans[c], mark, not a.no_bytes, out)
+        n, t, base, size = emit_chunk(rom, dis, cdl, plans, fixed, plans[c], mark, not a.no_bytes, out, ram)
         total += n
         traced += t
         mem.append(f"    PRG{c}: start = ${base:04X}, size = ${size:04X}, file = %O, fill = yes;")

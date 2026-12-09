@@ -83,6 +83,7 @@ public:
     uint8_t control() const { return ctrl; }
     uint16_t vramAddress() const { return v; }       // the recorder's data log
     uint8_t oamAddress() const { return oamAddr; }
+    bool secondWrite() const { return w; }          // $2005/$2006: the next write is the second
     Mirroring mirroringMode() const { return mirroring; }
 
     // Zapper light sensor aimed at picture pixel (x, y), at this CPU cycle

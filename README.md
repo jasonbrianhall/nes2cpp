@@ -165,7 +165,12 @@ per line, sound data, mapper bank numbers, pointer tables as `.word` (carried
 on past the entries you saw used when the rest point the same way, marked as a
 guess), and jump tables. Each block gets a label for its kind (`Pal12_841A`,
 `Spr12_993E`, `Ptr0_8024`, `Jmp12_8000`) and a comment naming the code that
-reads it, and I/O registers get their names (`sta PPUDATA`). Play more of the
+reads it, and I/O registers get their names (`sta PPUDATA`). RAM gets names too, from
+what the recorder saw each byte do: `joy1`/`joy2` (built from controller
+reads), `ppuctrl_copy`, `scroll_x`, `vram_buf` (bytes sent to PPUADDR/PPUDATA),
+`snd_sq1_vol` (sound register copies), `bank_regs`, `ptr_12` (pointers used as
+`(ptr),y`), `nmi_counter`, `oam_buf` (the page sent with OAMDMA), and `tmp_XX`
+for scratch bytes used several ways. Play more of the
 game in the recorder and more of the data gets marked.
 
 The graphics come out readable too: `game.chr.s` (included by `game.s`) draws

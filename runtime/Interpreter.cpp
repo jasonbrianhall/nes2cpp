@@ -41,7 +41,7 @@ CodeLog::CodeLog(const std::string& p, bool v) : path(p), verbose(v)
                     std::find(t.colors.begin(), t.colors.end(), (uint32_t)tileColors) == t.colors.end())
                     t.colors.push_back(tileColors);
             }
-            else if (line[0] == 'D' && line[1] == ' ')
+            else if ((line[0] == 'D' || line[0] == 'V') && line[1] == ' ')
             {
                 std::string d(line);
                 while (!d.empty() && (d.back() == '\n' || d.back() == '\r')) d.pop_back();
@@ -68,6 +68,13 @@ void CodeLog::data(int chunk, int address, const char* kind, const char* detail)
 {
     char line[96];
     std::snprintf(line, sizeof(line), *detail ? "D %d %04X %s %s" : "D %d %04X %s", chunk, address & 0xffff, kind, detail);
+    if (dataUses.insert(line).second) changed = true;
+}
+
+void CodeLog::var(int address, const char* kind, const char* detail)
+{
+    char line[64];
+    std::snprintf(line, sizeof(line), *detail ? "V %04X %s %s" : "V %04X %s", address & 0xffff, kind, detail);
     if (dataUses.insert(line).second) changed = true;
 }
 
@@ -100,7 +107,7 @@ bool CodeLog::save()
     FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) { std::fprintf(stderr, "cannot write %s\n", path.c_str()); return false; }
     std::fprintf(f, "# nes2cpp code record: C = instruction, E = entry point (chunk, address), "
-                    "D = what data was used for, T = CHR tile drawn (1 background, 2 sprite) and its colours "
+                    "D = what data was used for, V = what a RAM byte holds, T = CHR tile drawn (1 background, 2 sprite) and its colours "
                     "(tools/trace2asm.py)\n");
     for (uint32_t k : code) std::fprintf(f, "C %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
     for (uint32_t k : entries) std::fprintf(f, "E %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
@@ -148,8 +155,12 @@ Op ops[256];
 // so a table copied to RAM and sent to the PPU later still counts.
 struct Flow
 {
-    uint32_t a = 0, x = 0, y = 0;
+    uint32_t a = 0, x = 0, y = 0, c = 0;   // c: the carry (controller bits are shifted through it)
     uint32_t ram[0x800] = {};
+    // The RAM address each register's value was loaded from (NO_RAM: none),
+    // to see which variables are copies of PPU/APU/mapper registers
+    static constexpr uint16_t NO_RAM = 0xffff;
+    uint16_t ra = NO_RAM, rx = NO_RAM, ry = NO_RAM;
     uint32_t wram[0x2000] = {};
     int oamPage = -1;                 // the page last sent with $4014
 };
@@ -338,14 +349,24 @@ void Engine::trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t
     Mn mn = (Mn)mnemonic;
     Mode md = (Mode)mode;
     auto romKey = [&](uint16_t at) -> uint32_t { return ((uint32_t)chunkFor(at) << 16) | at; };
+    // Controller reads get a source of their own (chunk $FFFF: not ROM)
+    const uint32_t JOY = 0xffff0000u;
     auto srcOf = [&](uint16_t at) -> uint32_t {
         if (at >= 0x8000) return romKey(at);
-        if (at < 0x2000) return f.ram[at & 0x7ff];
-        if (at >= 0x6000) return f.wram[at - 0x6000];
-        return 0;
+        if (at == 0x4016 || at == 0x4017) return JOY | at;
+        // controller bits only count until they are first stored: values worked
+        // out from them later (a player's speed) aren't controller variables
+        uint32_t t = at < 0x2000 ? f.ram[at & 0x7ff] : at >= 0x6000 ? f.wram[at - 0x6000] : 0;
+        return (t >> 16) == 0xffff ? 0 : t;
     };
     auto log = [&](uint32_t src, const char* kind, const char* detail = "") {
-        if (src) codeLog->data((int)(src >> 16), (int)(src & 0xffff), kind, detail);
+        if (src && (src >> 16) != 0xffff) codeLog->data((int)(src >> 16), (int)(src & 0xffff), kind, detail);
+    };
+    auto isRam = [](uint16_t at) { return at < 0x2000 || (at >= 0x6000 && at < 0x8000); };
+    auto ramAddr = [](uint16_t at) -> uint16_t { return at < 0x2000 ? (uint16_t)(at & 0x7ff) : at; };
+    auto var = [&](uint16_t at, const char* kind, const char* detail = "") { codeLog->var(ramAddr(at), kind, detail); };
+    auto joyVar = [&](uint16_t at, uint32_t s) {
+        if ((s >> 16) == 0xffff) { char d[8]; std::snprintf(d, sizeof d, "%04X", s & 0xffff); var(at, "joy", d); }
     };
     auto keyText = [](uint32_t k, char* buf, size_t n) {
         std::snprintf(buf, n, "%u:%04X", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
@@ -388,15 +409,34 @@ void Engine::trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t
     if (md == IZY || md == IZX)
     {
         uint8_t p = md == IZY ? lo : (uint8_t)(lo + registerX);
+        var(p, "ptr");
         uint16_t value = (uint16_t)(readData(p) | (readData((uint8_t)(p + 1)) << 8));
         pointer(f.ram[p], f.ram[(uint8_t)(p + 1)], "ptrlo", "ptrhi", value);
     }
     uint32_t src = md == IMM ? 0 : memOperand ? srcOf(ea) : 0;
 
-    auto store = [&](uint32_t s, uint8_t value) {
+    auto store = [&](uint32_t s, uint8_t value, uint16_t origin) {
+        // A RAM variable written to a register: say which (the game's copy of it)
+        if (origin != Flow::NO_RAM && !isRam(ea))
+        {
+            char d[16] = "";
+            const char* k = nullptr;
+            if (ea >= 0x2000 && ea < 0x4000)
+            {
+                uint16_t reg = 0x2000 | (ea & 7);
+                k = "ppu";
+                if (reg == 0x2005) std::snprintf(d, sizeof d, "2005%s", ppu->secondWrite() ? "y" : "x");
+                else if (reg == 0x2006) std::snprintf(d, sizeof d, "2006%s", ppu->secondWrite() ? "lo" : "hi");
+                else std::snprintf(d, sizeof d, "%04X", reg);
+            }
+            else if (ea >= 0x4000 && ea < 0x4018 && ea != 0x4014 && ea != 0x4016) { k = "apu"; std::snprintf(d, sizeof d, "%04X", ea); }
+            else if (ea >= 0x8000) { k = "mapper"; std::snprintf(d, sizeof d, "%04X", ea); }
+            if (k) codeLog->var(origin, k, d);
+        }
         if (ea < 0x2000 || (ea >= 0x6000 && ea < 0x8000))
         {
             taintAt(ea) = s;
+            joyVar(ea, s);
             if (s && ea < 0x2000 && f.oamPage >= 0 && ((ea & 0x7ff) >> 8) == f.oamPage)
             {
                 char k[8];
@@ -407,7 +447,12 @@ void Engine::trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t
             }
             return;
         }
-        if (ea == 0x4014) { f.oamPage = value < 0x20 ? (value & 7) : -1; return; }
+        if (ea == 0x4014)
+        {
+            f.oamPage = value < 0x20 ? (value & 7) : -1;
+            if (f.oamPage >= 0) var((uint16_t)(f.oamPage << 8), "oampage");
+            return;
+        }
         if (!s) return;
         char d[16];
         if (ea >= 0x2000 && ea < 0x4000)
@@ -440,22 +485,51 @@ void Engine::trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t
         }
     };
 
+    uint16_t origin = (memOperand && md != IND && isRam(ea)) ? ramAddr(ea) : Flow::NO_RAM;
     switch (mn)
     {
-    case LDA: f.a = src; break;
-    case LDX: f.x = src; break;
-    case LDY: f.y = src; break;
-    case ADC: case SBC: case AND: case ORA: case EOR: if (!f.a) f.a = src; break;
-    case STA: store(f.a, registerA); break;
-    case STX: store(f.x, registerX); break;
-    case STY: store(f.y, registerY); break;
-    case TAX: f.x = f.a; break;
-    case TAY: f.y = f.a; break;
-    case TXA: f.a = f.x; break;
-    case TYA: f.a = f.y; break;
-    case TSX: f.x = 0; break;
+    case LDA: f.a = src; f.ra = origin; break;
+    case LDX: f.x = src; f.rx = origin; break;
+    case LDY: f.y = src; f.ry = origin; break;
+    case ADC: case SBC: case AND: case ORA: case EOR:
+        if (!f.a) f.a = src;
+        if (f.ra == Flow::NO_RAM) f.ra = origin;
+        if (mn == ADC || mn == SBC) f.c = f.a;
+        break;
+    case CLC: case SEC: case PLP: f.c = 0; break;
+    case CMP: f.c = f.a; break;
+    case CPX: f.c = f.x; break;
+    case CPY: f.c = f.y; break;
+    case ASL: case LSR: case ROL: case ROR:
+    {
+        uint32_t carryIn = f.c;
+        bool rotate = mn == ROL || mn == ROR;
+        if (md == ACC)
+        {
+            f.c = f.a;
+            if (rotate && !f.a) f.a = carryIn;
+        }
+        else
+        {
+            uint32_t& t = taintAt(ea);
+            f.c = (t >> 16) == 0xffff ? 0 : t;   // a stored controller byte doesn't pass it on
+            if (rotate && !t && carryIn) { t = carryIn; joyVar(ea, carryIn); }
+        }
+        break;
+    }
+    case INC:
+        if (inNmi && isRam(ea)) var(ea, "nmiinc");     // counters the NMI steps (frame counters, timers)
+        break;
+    case STA: store(f.a, registerA, f.ra); break;
+    case STX: store(f.x, registerX, f.rx); break;
+    case STY: store(f.y, registerY, f.ry); break;
+    case TAX: f.x = f.a; f.rx = f.ra; break;
+    case TAY: f.y = f.a; f.ry = f.ra; break;
+    case TXA: f.a = f.x; f.ra = f.rx; break;
+    case TYA: f.a = f.y; f.ra = f.ry; break;
+    case TSX: f.x = 0; f.rx = Flow::NO_RAM; break;
     case PHA: f.ram[0x100 | registerS] = f.a; break;
-    case PLA: f.a = f.ram[0x100 | (uint8_t)(registerS + 1)]; break;
+    case PLA: f.a = f.ram[0x100 | (uint8_t)(registerS + 1)]; f.ra = Flow::NO_RAM; break;
     case PHP: f.ram[0x100 | registerS] = 0; break;
     case JSR: f.ram[0x100 | registerS] = 0; f.ram[0x100 | (uint8_t)(registerS - 1)] = 0; break;
     case RTS:
@@ -473,6 +547,7 @@ void Engine::trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t
             uint16_t hiAt = (uint16_t)((abs & 0xff00) | ((abs + 1) & 0xff));   // page-wrap bug
             uint16_t value = (uint16_t)(readData(abs) | (readData(hiAt) << 8));
             pointer(srcOf(abs), srcOf(hiAt), "jmplo", "jmphi", value);
+            if (isRam(abs)) var(abs, "jmpvec");
         }
         break;
     default: break;   // INC/DEC/shifts on memory keep its source
