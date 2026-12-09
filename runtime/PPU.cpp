@@ -407,6 +407,13 @@ void PPU::oamDma(const uint8_t* page)
 void PPU::startVBlank()
 {
     sprite0Held = sprite0HitCycle() >= 0;    // the frame that just ended
+    // The PPU sets OAMADDR to 0 on every rendered line (dots 257-320), so a
+    // value written before rendering (Hudson Hawk's reset code leaves $FF
+    // there) doesn't shift the next frame's OAM DMA.
+    bool rendered = (frameStart.mask & 0x18) || (mask & 0x18);
+    for (const Event& e : events)
+        if (e.reg == 0x2001 && (e.value & 0x18)) rendered = true;
+    if (rendered) oamAddr = 0;
     frameStart = {v, t, fineX, w, ctrl, mask, mmc2, mmc5};
     events.clear();
     frameCounter++;
