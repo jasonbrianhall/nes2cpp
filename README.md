@@ -38,6 +38,12 @@ next to it are still used, and the window title keeps the full name. `TRACE` tak
 them: `TRACE='traces/Super Mario Bros. 3 (U) (PRG1) [!].trace'`), alone or in
 a list with other files; `make trace` still writes to the file you named.
 
+If [UPX](https://upx.github.io/) is installed (`upx` or the `upx-ucl` package),
+`make dos` packs the EXE with it (`-9`: a 9 MB game becomes about 1 MB); it still
+runs on plain DOS with CWSDPMI built in and unpacks itself at start. Without UPX
+you get a warning and the unpacked EXE. `UPX=0` skips packing, `UPXFLAGS=--lzma`
+packs smaller but unpacks more slowly on old machines.
+
 The DOS EXE keeps the full name (`NAME=popeye_arcade` gives `popeye_arcade.exe`);
 plain DOS without long file names sees it under its short alias
 (`POPEYE~1.EXE`), so copy or rename it to an 8.3 name there. `make dos-run`

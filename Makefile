@@ -3,6 +3,7 @@
 #   make ROM=game.nes                 Linux/macOS/Windows (SDL2)   -> build/game/game
 #   make dos ROM=game.nes             MS-DOS (DJGPP + SDL3 DOS)    -> build/game/dos/game.exe
 #   make dos-run ROM=game.nes         ...and start it in DOSBox
+#                                     (the EXE is packed with UPX if it's installed; UPX=0: don't)
 #   make ROM=game.nes NAME=mygame     choose the program name
 #   make ROM=game.nes TITLE="My Game" choose the window title (default: NAME)
 #   make run ROM=game.nes
@@ -20,6 +21,11 @@ ROM         ?=
 ASM         ?=
 BUILD       ?= build
 PYTHON      ?= python3
+# Packs the DOS EXE (UPX=0: leave it unpacked). -9 (NRV): about as small as
+# --best, much faster to pack, and quick to unpack on a 486 (--lzma is
+# smaller still but slow to start there).
+UPX         ?= upx
+UPXFLAGS    ?= -9
 
 # Single-quote a string for the shell
 sq = '$(subst ','\'',$(1))'
@@ -189,6 +195,18 @@ trace: check-rom $(RECORDER)
 dos: check-rom $(GEN)/Game.cpp $(ROMDATA)
 	$(MAKE) -C msdos GEN=$(abspath $(GEN)) ROMDATA=$(abspath $(ROMDATA)) \
 	    OUT=$(abspath $(OUT)/dos) EXE=$(BIN_NAME).exe
+	@exe=$(call sq,$(DOS_EXE)); \
+	if [ $(call sq,$(UPX)) = 0 ]; then :; \
+	elif ! command -v $(call sq,$(UPX)) >/dev/null 2>&1; then \
+	    echo "warning: $(UPX) not found, so $$exe stays uncompressed" \
+	         "(install upx or upx-ucl to pack it, or UPX=0 to skip this)" >&2; \
+	elif $(call sq,$(UPX)) -q -l "$$exe" >/dev/null 2>&1; then :; \
+	else \
+	    before=$$(wc -c < "$$exe"); \
+	    if $(call sq,$(UPX)) -q $(UPXFLAGS) "$$exe" >/dev/null; then \
+	        echo "packed $$exe with $(UPX): $$before -> $$(wc -c < "$$exe") bytes"; \
+	    else echo "warning: $(UPX) failed; $$exe stays uncompressed" >&2; fi; \
+	fi
 
 # Try it in DOSBox (Sound Blaster 16, VESA)
 # (as an 8.3 copy in dos/run/: DOSBox doesn't do long file names)
