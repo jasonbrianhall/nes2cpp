@@ -177,6 +177,15 @@ NMI get those names, and a JSR into a switchable bank says which bank it
 landed in. Music data (note numbers that look up pitches, data read by the
 sound routines) gets its own `Mus` labels.
 
+Constants are explained where they're used: a value or AND/ORA mask that
+ends up in PPUCTRL, PPUMASK, SND_CHN, $4017 or MMC3's bank select (or the
+game's copy of one) gets a comment saying what it sets
+(`PPUCTRL: NMI on, BG at $1000`), masks are written in binary, and AND/CMP on
+a controller byte name the buttons. Branch targets inside a routine are
+ca65 local labels (`@loop`, `@skip`), and RAM used as `base,x` / `base,y` is
+named as an array (`arr_0628`, with the indexes seen), with arrays that the
+same routines index together listed as one group (an object table).
+
 Text: `make tbl ROM=game.nes` writes `build/game/game.tbl.draft`, every tile
 the recorder saw drawn as background with its picture and an empty `NN=`;
 fill in the characters and save it next to the ROM as `game.tbl` (or pass

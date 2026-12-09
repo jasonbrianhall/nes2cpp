@@ -41,6 +41,9 @@ public:
     // (context: main, nmi or irq): which bank the call landed in, and where
     // each routine runs
     void call(int chunk, int address, int targetChunk, int target, const char* context);
+    // An indexed RAM access (lda base,x): the range of indexes seen for each
+    // base and register, saved as "A base x|y min max" lines (RAM arrays)
+    void array(int base, char reg, int index);
     // A CHR ROM tile (16-byte index) drawn as background (kind 1) and/or a
     // sprite (2), and the four NES colors it was drawn in: one "T tile kind
     // colors" line per palette seen (up to MAX_TILE_PALETTES, first seen first)
@@ -60,6 +63,7 @@ private:
     static constexpr size_t MAX_TILE_PALETTES = 8;
     struct Tile { uint8_t kind = 0; std::vector<uint32_t> colors; };
     std::map<uint32_t, Tile> tiles;       // "T ..." lines
+    std::map<uint32_t, std::pair<uint8_t, uint8_t>> arrays;   // (base << 8 | reg) -> index min, max
     std::set<int> ramCode;
     size_t loaded = 0, addedCount = 0;
     bool changed = false;

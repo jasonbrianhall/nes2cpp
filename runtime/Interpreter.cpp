@@ -32,6 +32,14 @@ CodeLog::CodeLog(const std::string& p, bool v) : path(p), verbose(v)
         unsigned address;
         while (std::fgets(line, sizeof(line), f))
         {
+            unsigned arrBase, arrMin, arrMax;
+            char arrReg;
+            if (line[0] == 'A' && std::sscanf(line, "A %x %c %u %u", &arrBase, &arrReg, &arrMin, &arrMax) == 4)
+            {
+                array((int)arrBase, arrReg, (int)arrMin);
+                array((int)arrBase, arrReg, (int)arrMax);
+                continue;
+            }
             unsigned tileIndex, tileKind, tileColors;
             if (line[0] == 'T' && std::sscanf(line, "T %x %u %x", &tileIndex, &tileKind, &tileColors) == 3)
             {
@@ -85,6 +93,15 @@ void CodeLog::call(int chunk, int address, int targetChunk, int target, const ch
     if (dataUses.insert(line).second) changed = true;
 }
 
+void CodeLog::array(int base, char reg, int index)
+{
+    uint32_t k = ((uint32_t)(base & 0xffff) << 8) | (uint8_t)reg;
+    auto it = arrays.find(k);
+    if (it == arrays.end()) { arrays[k] = {(uint8_t)index, (uint8_t)index}; changed = true; return; }
+    if (index < it->second.first) { it->second.first = (uint8_t)index; changed = true; }
+    if (index > it->second.second) { it->second.second = (uint8_t)index; changed = true; }
+}
+
 void CodeLog::tile(uint32_t index, uint8_t kind, const uint8_t colors[4])
 {
     uint32_t c = ((uint32_t)colors[0] << 24) | ((uint32_t)colors[1] << 16) | ((uint32_t)colors[2] << 8) | colors[3];
@@ -114,11 +131,14 @@ bool CodeLog::save()
     FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) { std::fprintf(stderr, "cannot write %s\n", path.c_str()); return false; }
     std::fprintf(f, "# nes2cpp code record: C = instruction, E = entry point (chunk, address), "
-                    "D = what data was used for, V = what a RAM byte holds, J = a call as it ran, T = CHR tile drawn (1 background, 2 sprite) and its colors "
+                    "D = what data was used for, V = what a RAM byte holds, J = a call as it ran, A = RAM array indexes, T = CHR tile drawn (1 background, 2 sprite) and its colors "
                     "(tools/trace2asm.py)\n");
     for (uint32_t k : code) std::fprintf(f, "C %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
     for (uint32_t k : entries) std::fprintf(f, "E %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
     for (const std::string& d : dataUses) std::fprintf(f, "%s\n", d.c_str());
+    for (const auto& a : arrays)
+        std::fprintf(f, "A %04X %c %u %u\n", (unsigned)(a.first >> 8), (char)(a.first & 0xff),
+                     (unsigned)a.second.first, (unsigned)a.second.second);
     for (const auto& t : tiles)
         for (uint32_t c : t.second.colors)
             std::fprintf(f, "T %X %u %08X\n", (unsigned)t.first, (unsigned)t.second.kind, (unsigned)c);
@@ -138,8 +158,8 @@ bool CodeLog::save()
         size_t drawn = 0, palettes = 0;
         for (const auto& t : tiles) { drawn++; palettes += t.second.colors.size(); }
         std::fprintf(stderr, "recorder: %zu instructions, %zu entry points, %zu calls, %zu data uses, %zu RAM notes, "
-                             "%zu tiles drawn (%zu palettes) in %s\n",
-                     code.size(), entries.size(), calls, dataLines, ramLines, drawn, palettes, path.c_str());
+                             "%zu arrays, %zu tiles drawn (%zu palettes) in %s\n",
+                     code.size(), entries.size(), calls, dataLines, ramLines, arrays.size(), drawn, palettes, path.c_str());
     }
     return true;
 }
@@ -433,6 +453,13 @@ void Engine::trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t
         pointer(f.ram[p], f.ram[(uint8_t)(p + 1)], "ptrlo", "ptrhi", value);
     }
     uint32_t src = md == IMM ? 0 : memOperand ? srcOf(ea) : 0;
+    // RAM arrays: base address and the indexes used with it
+    if ((md == ABX || md == ABY || md == ZPX || md == ZPY) && (mn != JMP && mn != JSR))
+    {
+        uint16_t base = (md == ZPX || md == ZPY) ? lo : abs;
+        if (isRam(base) && isRam(ea))
+            codeLog->array(ramAddr(base), (md == ABX || md == ZPX) ? 'x' : 'y', (md == ABX || md == ZPX) ? registerX : registerY);
+    }
 
     auto store = [&](uint32_t s, uint8_t value, uint16_t origin) {
         // A RAM variable written to a register: say which (the game's copy of it)
@@ -553,6 +580,8 @@ void Engine::trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t
             uint32_t& t = taintAt(ea);
             f.c = (t >> 16) == 0xffff ? 0 : t;   // a stored controller byte doesn't pass it on
             if (rotate && !t && carryIn) { t = carryIn; joyVar(ea, carryIn); }
+            // the first controller bit read (A) ends up in bit 7 with ROL, bit 0 with ROR
+            if (rotate && (carryIn >> 16) == 0xffff && isRam(ea)) var(ea, "joyorder", mn == ROL ? "rol" : "ror");
         }
         break;
     }

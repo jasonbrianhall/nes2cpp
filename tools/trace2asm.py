@@ -78,6 +78,15 @@ text" (with a run of three letters) for data it didn't see used that way.
 tile the record saw drawn as background, with its picture, and an empty
 "NN=" for you to fill in.
 
+Constants: immediates are explained by where the value goes (PPUCTRL,
+PPUMASK, SND_CHN, $4017, MMC3 bank select, or the game's RAM copy of one),
+in straight-line code only; AND/ORA/EOR masks are in binary; AND/CMP on a
+controller byte name the buttons (bit order from the record). Branch targets
+used only inside a routine are cheap local labels (@loop / @skip); the
+address after a JSR only gets a label if something refers to it. Arrays:
+RAM indexed with X or Y (A lines in the record) is named arr_XXXX with the
+indexes seen, and arrays the same routine indexes together are grouped.
+
 Comments show where each instruction came from: "; T" = seen in the trace,
 "; C" = flagged as code in the CDL, "; S" = found statically from those, the
 vectors and the .ini.
@@ -282,7 +291,8 @@ def fmt_operand(ins, label_of, ram_name=lambda a: None):
         return f"a:${a:04X}" if a < 0x100 else f"${a:04X}"
 
     return {
-        'imp': '', 'acc': 'a', 'imm': f'#${lo:02X}',
+        'imp': '', 'acc': 'a',
+        'imm': f'#%{lo:08b}' if ins.name in ('and', 'ora', 'eor') else f'#${lo:02X}',
         'zp': addr(lo, True), 'zpx': f'{addr(lo, True)},x', 'zpy': f'{addr(lo, True)},y',
         # unlabelled targets (data, or code not found) as an offset from *
         'rel': label_of(ins.branch_target) or f'*{2 + (lo - 256 if lo >= 128 else lo):+d}',
@@ -311,14 +321,24 @@ class RamNames:
 
     def __init__(self):
         self.uses = {}        # addr -> {kind: set(details)}
+        self.arrays = {}      # base addr -> {'x'|'y': (min index, max index)} (A lines)
         self.at = {}          # addr -> (base addr, name)
         self.notes = {}       # base addr -> comment
+        self.array_regs = {}  # named array base -> {'x', 'y'}
+        self.groups = {}      # array base -> other bases indexed together with it
+        self.group_of = {}    # array base -> sorted bases of its whole group
         self.files = []
 
     def load(self, path):
         n = 0
         for line in open(path):
             f = line.split()
+            if len(f) == 5 and f[0] == 'A':
+                regs = self.arrays.setdefault(int(f[1], 16), {})
+                lo, hi = int(f[3]), int(f[4])
+                old = regs.get(f[2])
+                regs[f[2]] = (min(lo, old[0]), max(hi, old[1])) if old else (lo, hi)
+                continue
             if len(f) < 3 or f[0] != 'V':
                 continue
             a = int(f[1], 16)
@@ -356,6 +376,8 @@ class RamNames:
         def category(kinds):
             cats = set()
             for k, d in kinds.items():
+                if k == 'joyorder':
+                    continue
                 if k in ('ptr', 'jmpvec'):
                     cats.add('pointer')
                 elif k == 'ppu':
@@ -374,7 +396,10 @@ class RamNames:
             c = c - {'oampage'}
             if len(c) > 1 and a not in self.at:
                 uses = ', '.join(sorted(c))
-                place(a, 1, f"tmp_{a:02X}" if a < 0x100 else f"tmp_{a:04X}", f"scratch: used as {uses}")
+                # used as a pointer too: the next byte is its high byte
+                two = 'pointer' in c and a + 1 not in self.at and cats.get(a + 1, {'pointer'}) <= {'pointer'}
+                place(a, 2 if two else 1, f"tmp_{a:02X}" if a < 0x100 else f"tmp_{a:04X}",
+                      f"scratch: used as {uses}" + (" (with the next byte as a pointer)" if two else ""))
         # VRAM upload buffers: runs of bytes written to PPUADDR/PPUDATA (a byte
         # or two in between that the session didn't use still belong to it)
         run = []
@@ -426,12 +451,44 @@ class RamNames:
                 place(a, 1, f"mapper_{reg}", f"value written to the mapper at ${reg}")
             elif c == {'nmiinc'}:
                 place(a, 1, 'nmi_counter', 'stepped by INC in the NMI handler (frame counter or timer)')
+        # arrays: RAM read or written as base,x / base,y with more than one index
+        bases = sorted(self.arrays)
+        for i, b in enumerate(bases):
+            regs = self.arrays[b]
+            top = max(hi for lo, hi in regs.values())
+            if top < 1 or b in self.at:
+                continue
+            size = top + 1
+            nxt = bases[i + 1] if i + 1 < len(bases) else 0x10000
+            size = min(size, nxt - b)
+            for k in range(1, size):           # stop at bytes that have a name already
+                if b + k in self.at:
+                    size = k
+                    break
+            if size < 2:
+                continue
+            seen = ", ".join(f"{lo}-{hi} by {r.upper()}" for r, (lo, hi) in sorted(regs.items()))
+            cut = "; the higher ones reach past the next name" if size < top + 1 else ""
+            place(b, size, f"arr_{b:02X}" if b < 0x100 else f"arr_{b:04X}",
+                  f"array: indexes {seen} seen{cut}")
+            self.array_regs[b] = set(regs)
+
+    def joy_order(self, a):
+        """'rol' (first button read, A, in bit 7) or 'ror' (in bit 0) for a controller byte, if seen."""
+        d = self.uses.get(a, {}).get('joyorder', set())
+        return next(iter(d)) if len(d) == 1 else None
 
     def symbols(self):
         out = ["; RAM, named from what the recorder saw each byte used for (V lines in the .trace)"]
         for base in sorted(self.notes):
             name, size, note = self.notes[base]
             size_text = f" ({size} bytes{' seen' if name.startswith('vram_buf') else ''})" if size > 2 else ""
+            if base in self.array_regs:
+                size_text = f" ({size} entries)"
+                group = self.group_of.get(base)
+                if group and group[0] == base:
+                    out.append(f"; parallel arrays, used by the same routines with the same index and "
+                               f"{size} entries each: " + ", ".join(self.notes[g][0] for g in group))
             out.append(f"{name:<15} = ${base:04X}  ; {note}{size_text}")
         return out + [""]
 
@@ -465,6 +522,8 @@ class ChunkPlan:
                 self.labels.add(tgt)
 
         self.names = {}       # addr -> Reset / NMI / IRQ
+        self.local = {}       # addr -> @loop / @skip (cheap local labels)
+        self.notes = {}       # addr -> what an immediate means
         self.headers = {}     # addr -> comment lines over a routine
         self.call_note = {}   # jsr addr -> where it landed
         self.call_bank = {}   # jsr addr -> the one chunk it always landed in
@@ -511,6 +570,8 @@ class ChunkPlan:
     def label_of(self, a):
         if a in self.names:
             return self.names[a]
+        if a in self.local:
+            return self.local[a]
         if a in self.labels:
             return f"L{self.chunk}_{a:04X}"
         if a in self.data_labels:
@@ -750,6 +811,236 @@ def mark_sound_data(plans, sound_code):
                 plan.kind[a] = 'music'
 
 
+BITS = {
+    'PPUCTRL': ['nametable bit 0', 'nametable bit 1', 'VRAM +32', 'sprite table $1000', 'BG table $1000',
+                '8x16 sprites', 'PPU slave', 'NMI'],
+    'PPUMASK': ['grayscale', 'BG in left 8 px', 'sprites in left 8 px', 'BG', 'sprites',
+                'red emphasis', 'green emphasis', 'blue emphasis'],
+    'SND_CHN': ['SQ1', 'SQ2', 'TRI', 'NOISE', 'DMC', 'bit 5', 'bit 6', 'bit 7'],
+    'APU_FRAME': ['bit 0', 'bit 1', 'bit 2', 'bit 3', 'bit 4', 'bit 5', 'frame IRQ off', '5-step'],
+    'MMC3_SELECT': ['register bit 0', 'register bit 1', 'register bit 2', 'bit 3', 'bit 4', 'bit 5',
+                    'PRG mode 1', 'CHR mode 1'],
+}
+BUTTONS_ROL = ['Right', 'Left', 'Down', 'Up', 'Start', 'Select', 'B', 'A']   # bit 0 .. bit 7
+
+
+def decode_value(reg, v):
+    """What a whole value written to a register means."""
+    if reg == 'PPUCTRL':
+        parts = ['NMI on' if v & 0x80 else 'NMI off']
+        parts.append('8x16 sprites' if v & 0x20 else f"sprites at ${'1000' if v & 8 else '0000'}")
+        parts.append(f"BG at ${'1000' if v & 0x10 else '0000'}")
+        parts.append(f"VRAM +{32 if v & 4 else 1}")
+        parts.append(f"nametable ${0x2000 + (v & 3) * 0x400:04X}")
+        return ', '.join(parts)
+    if reg == 'PPUMASK':
+        on = [n for n, b in (('BG', 8), ('sprites', 16)) if v & b]
+        parts = [(' + '.join(on) + ' on') if on else 'rendering off']
+        if v & 0x18:
+            hidden = [n for n, b in (('BG', 2), ('sprites', 4)) if not v & b]
+            if hidden:
+                parts.append('left 8 px hides ' + ' + '.join(hidden))
+        parts += [n for k, n in ((0, 'grayscale'), (5, 'red emphasis'), (6, 'green emphasis'), (7, 'blue emphasis'))
+                  if v >> k & 1]
+        return ', '.join(parts)
+    if reg == 'SND_CHN':
+        on = [BITS['SND_CHN'][k] for k in range(5) if v >> k & 1]
+        return ('channels on: ' + ', '.join(on)) if on else 'all channels off'
+    if reg == 'APU_FRAME':
+        return ('5-step' if v & 0x80 else '4-step') + (', frame IRQ off' if v & 0x40 else '')
+    if reg == 'MMC3_SELECT':
+        what = ['R0: 2 KB CHR', 'R1: 2 KB CHR', 'R2: 1 KB CHR', 'R3: 1 KB CHR', 'R4: 1 KB CHR', 'R5: 1 KB CHR',
+                'R6: 8 KB PRG', 'R7: 8 KB PRG'][v & 7]
+        return f"bank register {what}, PRG mode {v >> 6 & 1}, CHR mode {v >> 7 & 1}"
+    return None
+
+
+def mask_text(reg, op, m, buttons=None):
+    """What AND/ORA/EOR with an immediate does to a register's bits."""
+    names = buttons or BITS[reg]
+    if op == 'and':
+        if buttons:
+            return 'buttons: ' + ', '.join(names[k] for k in range(8) if m >> k & 1)
+        bits = [names[k] for k in range(8) if not m >> k & 1]
+        return ('clears ' + ', '.join(bits)) if bits else None
+    bits = [names[k] for k in range(8) if m >> k & 1]
+    if not bits:
+        return None
+    return ('sets ' if op == 'ora' else 'flips ') + ', '.join(bits)
+
+
+def annotate_constants(rom, plans, ram):
+    """Comments on immediates by where the value goes: a value (or the AND/ORA
+    that change it) stored to PPUCTRL, PPUMASK, SND_CHN, $4017, MMC3's bank
+    select or the game's RAM copy of one; button names on AND/CMP of a
+    controller byte. Followed in straight-line code only (reset at labels and
+    jumps), so a note is only made where the path is certain."""
+    copies = {}
+    for a, (base, name) in ram.at.items():
+        if base == a and name.startswith('ppuctrl_copy'):
+            copies[a] = 'PPUCTRL'
+        elif base == a and name.startswith('ppumask_copy'):
+            copies[a] = 'PPUMASK'
+        elif base == a and name.startswith('snd_chn_copy'):
+            copies[a] = 'SND_CHN'
+
+    def reg_of(ins):
+        if ins.mode not in ('abs', 'zp'):
+            return None
+        a = ins.operand if ins.mode == 'abs' else ins.lo
+        if a == 0x2000:
+            return 'PPUCTRL'
+        if a == 0x2001:
+            return 'PPUMASK'
+        if a == 0x4015:
+            return 'SND_CHN'
+        if a == 0x4017:
+            return 'APU_FRAME'
+        if rom.mapper == 4 and 0x8000 <= a <= 0x9fff and not a & 1:
+            return 'MMC3_SELECT'
+        return copies.get(a)
+
+    for plan in plans:
+        plan.notes = {}
+        a_ins, a_value, joy = [], None, None
+        for pc in sorted(plan.kept):
+            ins = plan.kept[pc]
+            if pc in plan.labels or pc in plan.headers:
+                a_ins, a_value, joy = [], None, None
+            n, m = ins.name, ins.mode
+            if n == 'lda':
+                a_ins, joy = [pc], None
+                a_value = ins.lo if m == 'imm' else None
+                if m in ('zp', 'abs'):
+                    src = ins.lo if m == 'zp' else ins.operand
+                    if ram.uses.get(src, {}).get('joy') and ram.joy_order(src):
+                        joy = ram.joy_order(src)
+            elif n in ('and', 'ora', 'eor') and m == 'imm':
+                a_ins.append(pc)
+                if joy and n == 'and':
+                    names = BUTTONS_ROL if joy == 'rol' else BUTTONS_ROL[::-1]
+                    plan.notes[pc] = mask_text(None, 'and', ins.lo, names)
+                if a_value is not None:
+                    a_value = a_value & ins.lo if n == 'and' else a_value | ins.lo if n == 'ora' else a_value ^ ins.lo
+            elif n == 'cmp' and m == 'imm' and joy:
+                names = BUTTONS_ROL if joy == 'rol' else BUTTONS_ROL[::-1]
+                held = [names[k] for k in range(8) if ins.lo >> k & 1]
+                plan.notes[pc] = 'buttons: ' + (', '.join(held) if held else 'none')
+            elif n in ('sta', 'stx', 'sty') and n == 'sta':
+                reg = reg_of(ins)
+                if reg:
+                    for k in a_ins:
+                        prev = plan.kept[k]
+                        if prev.mode != 'imm' or k in plan.notes:
+                            continue
+                        text = decode_value(reg, prev.lo) if prev.name == 'lda' else mask_text(reg, prev.name, prev.lo)
+                        if text:
+                            plan.notes[k] = f"{reg}: {text}"
+            elif n in ('cmp', 'bit', 'sta', 'stx', 'sty', 'cpx', 'cpy', 'ldx', 'ldy', 'inx', 'iny', 'dex', 'dey',
+                       'tax', 'tay', 'clc', 'sec', 'cli', 'sei', 'clv', 'cld', 'sed', 'nop', 'pha', 'php') \
+                    or n in BRANCHES:
+                pass                                        # A unchanged
+            else:
+                a_ins, a_value, joy = [], None, None
+            if n in ('jmp', 'jsr', 'rts', 'rti', 'brk'):
+                a_ins, a_value, joy = [], None, None
+
+
+def group_arrays(plans, ram):
+    """Arrays the same routine indexes with the same register and that have
+    the same size: one object table split into parallel arrays."""
+    used = {}
+    for plan in plans:
+        for pc, ins in plan.kept.items():
+            if ins.mode not in ('abx', 'aby', 'zpx', 'zpy'):
+                continue
+            base = ins.lo if ins.mode in ('zpx', 'zpy') else ins.operand
+            if base not in ram.array_regs:
+                continue
+            reg = 'x' if ins.mode in ('abx', 'zpx') else 'y'
+            routine = READER.get((plan.chunk, pc))
+            if routine:
+                used.setdefault((routine, reg), set()).add(base)
+    size = {b: ram.notes[b][1] for b in ram.array_regs}
+    for bases in used.values():
+        for b in bases:
+            same = {o for o in bases if o != b and size[o] == size[b]}
+            if same:
+                ram.groups.setdefault(b, set()).update(same)
+    # whole groups (connected through shared routines)
+    for b in sorted(ram.groups):
+        if b in ram.group_of:
+            continue
+        group, work = set(), [b]
+        while work:
+            x = work.pop()
+            if x not in group:
+                group.add(x)
+                work += ram.groups.get(x, ())
+        for x in group:
+            ram.group_of[x] = sorted(group)
+
+
+def local_labels(plans, dis):
+    """Branch targets only reached from inside their routine become ca65 cheap
+    local labels (@loop for a backward branch, @skip otherwise), where no
+    global label falls between the branch and the target (a global label
+    starts a new scope for them)."""
+    import bisect
+    pinned_targets = set()
+    for plan in plans:
+        for a, kind in plan.words.items():
+            pinned_targets.add(plan.word_value(a) + (1 if kind == 'rtsjump' else 0))
+    for plan in plans:
+        refs = {}
+        pinned = set(dis.entries.get(plan.chunk, ())) | set(plan.headers) | set(plan.names) | pinned_targets
+        for pc, ins in plan.kept.items():
+            if ins.name in BRANCHES:
+                refs.setdefault(ins.branch_target, []).append(pc)
+            elif ins.name == 'jmp' and ins.mode == 'abs':
+                refs.setdefault(ins.operand, []).append(pc)
+            elif ins.mode in ('abs', 'abx', 'aby', 'ind') and ins.operand in plan.labels:
+                pinned.add(ins.operand)        # used as data or through JSR: keep it global
+        overlapped = {a for a in plan.code if a not in plan.kept}
+        # The address after a JSR is where its RTS comes back: the code record
+        # logs it as an entry (the converter needs that), but nothing in the
+        # listing names it, so it gets no label
+        returns = {ins.next for ins in plan.kept.values() if ins.name == 'jsr'}
+        referenced = set(refs) | pinned_targets | set(plan.headers) | set(plan.names)
+        for pc, ins in plan.kept.items():
+            if ins.mode in ('abs', 'abx', 'aby', 'ind'):
+                referenced.add(ins.operand)
+        for other in plans:
+            for pc, tc in other.call_bank.items():
+                if tc == plan.chunk:
+                    referenced.add(window_addr(plan, other.kept[pc].operand))
+        plan.labels -= {t for t in returns if t not in referenced}
+        cand = {t for t in plan.labels if t in refs and t not in pinned and t in plan.kept}
+        while True:
+            glob = sorted((plan.labels - cand) | plan.data_labels | set(plan.names) | overlapped)
+            bad = set()
+            for t in cand:
+                for p in refs[t]:
+                    lo, hi = (p + 1, t) if t > p else (t + 1, p + 1)
+                    i = bisect.bisect_left(glob, lo)
+                    if i < len(glob) and glob[i] < hi:
+                        bad.add(t)
+                        break
+            if not bad:
+                break
+            cand -= bad
+        glob = sorted((plan.labels - cand) | plan.data_labels | set(plan.names) | overlapped)
+        used = {}
+        plan.local = {}
+        for t in sorted(cand):
+            i = bisect.bisect_right(glob, t)
+            scope = glob[i - 1] if i else -1
+            base = '@loop' if any(p >= t for p in refs[t]) else '@skip'
+            k = used.get((scope, base), 0) + 1
+            used[(scope, base)] = k
+            plan.local[t] = base if k == 1 else f"{base}{k}"
+
+
 def settle_word_labels(plans):
     """A label wanted on a .word's high byte is written as start+1: label the start."""
     for p in plans:
@@ -911,6 +1202,8 @@ def emit_chunk(rom, dis, cdl, plans, fixed, plan, mark, want_bytes, out, ram=Non
             if name and window_addr(target, ins.operand) == ins.operand:
                 text = f"jsr {name}"
         note = f"  {plan.call_note[pc]}" if pc in plan.call_note else ""
+        if pc in plan.notes:
+            note += f"  {plan.notes[pc]}"
         out.append(f"    {text:<24}; ${pc:04X}  {raw:<8}  {'T' if pc in traced else 'C' if pc in logged else 'S'}{note}")
         pc += ins.size
         prev_end = pc
@@ -1159,6 +1452,19 @@ def main():
         dis.add_vectors()
         dis.run_to_fixpoint()
 
+    plans = [ChunkPlan(rom, dis, cdl, use, c) for c in range(rom.chunks)]
+    fixed = rom.chunks - 1 if rom.mapper == 4 else rom.fixed if rom.uxrom_like else None
+    extend_tables(plans, fixed)
+    mark_sound_data(plans, analyze_routines(rom, plans, fixed, use))
+    add_pointer_labels(plans, fixed)
+    settle_word_labels(plans)
+    group_arrays(plans, ram)
+    annotate_constants(rom, plans, ram)
+    mark = bool(cdl.files or use.files)
+    for c in range(rom.chunks):         # a first pass places the labels on data blocks
+        emit_chunk(rom, dis, cdl, plans, fixed, plans[c], mark, not a.no_bytes, [], ram)
+    local_labels(plans, dis)
+
     out = [f"; {os.path.basename(a.rom)}: mapper {rom.mapper}, {rom.prg_size // 1024} KB PRG, "
            f"{rom.chunks} chunk(s)",
            f"; from: {', '.join(os.path.basename(t) for t in a.trace + a.cdl) or 'vectors only'}"
@@ -1179,13 +1485,6 @@ def main():
     total = traced = 0
     mem = ["MEMORY {", "    HDR: start = $0000, size = $%04X, file = %%O, fill = yes;" % prg_at]
     seg = ["SEGMENTS {", "    HEADER: load = HDR, type = ro;"]
-    plans = [ChunkPlan(rom, dis, cdl, use, c) for c in range(rom.chunks)]
-    fixed = rom.chunks - 1 if rom.mapper == 4 else rom.fixed if rom.uxrom_like else None
-    extend_tables(plans, fixed)
-    mark_sound_data(plans, analyze_routines(rom, plans, fixed, use))
-    add_pointer_labels(plans, fixed)
-    settle_word_labels(plans)
-    mark = bool(cdl.files or use.files)
     for c in range(rom.chunks):
         n, t, base, size = emit_chunk(rom, dis, cdl, plans, fixed, plans[c], mark, not a.no_bytes, out, ram)
         total += n
