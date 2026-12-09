@@ -168,6 +168,13 @@ guess), and jump tables. Each block gets a label for its kind (`Pal12_841A`,
 reads it, and I/O registers get their names (`sta PPUDATA`). Play more of the
 game in the recorder and more of the data gets marked.
 
+The graphics come out readable too: `game.chr.s` (included by `game.s`) draws
+every tile as 8x8 colour numbers in a comment over its bytes, says whether the
+game drew it as background or a sprite and every palette it was drawn in, and
+folds runs of blank tiles into one line; `game.chr.png` is a tile sheet in the
+first palette each tile was seen in (tiles you haven't seen drawn are grey). `--chr-bin` (or
+`ASMFLAGS=--chr-bin`) includes the raw `game.chr` instead.
+
 `--trace-only` treats only code that actually ran (trace or CDL) as code;
 `--no-bytes` leaves the data out (read-only listing).
 

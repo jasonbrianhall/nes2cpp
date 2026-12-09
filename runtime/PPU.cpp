@@ -776,6 +776,10 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
                         mmc2Fetched(s.mmc2, (uint16_t)(base + 8));
                 }
                 else { p0 = chr[base]; p1 = chr[base + 8]; }
+                if (!tileUse.empty())
+                    markTile(chrPaged ? pagePtr(s.mmc5, s.ctrl, true, base)
+                             : chrRom ? chrHalf(s.mmc2, base >> 12) + (base & 0x0fff) : &chr[base],
+                             2, 0x10 + (attr & 3) * 4);
                 if (!(p0 | p1)) continue;
                 if (sx < sprLo) sprLo = sx;
                 if (sx + 7 > sprHi) sprHi = sx + 7 > 255 ? 255 : sx + 7;
@@ -822,6 +826,8 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
                     uint8_t tile = rowOf[which][coarseX];
                     const uint8_t* pattern = page[tile >> 6] + (tile & 63) * 16 + fineY;
                     uint8_t p0 = pattern[0], p1 = pattern[8];
+                    if (!tileUse.empty())
+                        markTile(pattern, 1, ((attrOf[which][coarseX >> 2] >> (shiftY | (coarseX & 2))) & 3) << 2);
                     if (p0 | p1)
                     {
                         uint8_t attr = attrOf[which][coarseX >> 2];
@@ -857,6 +863,8 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
                             ? pagePtr(s.mmc5, s.ctrl, false, (uint16_t)(patternBase + tile * 16 + fineY))
                             : &chrBg[tile * 16 + fineY];
                         uint8_t p0 = pattern[0], p1 = pattern[8];
+                        if (!tileUse.empty())
+                            markTile(pattern, 1, ((attrOf[which][coarseX >> 2] >> (shiftY | (coarseX & 2))) & 3) << 2);
                         if (p0 | p1)
                         {
                             uint8_t attr = attrOf[which][coarseX >> 2];

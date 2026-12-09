@@ -32,7 +32,16 @@ CodeLog::CodeLog(const std::string& p, bool v) : path(p), verbose(v)
         unsigned address;
         while (std::fgets(line, sizeof(line), f))
         {
-            if (line[0] == 'D' && line[1] == ' ')
+            unsigned tileIndex, tileKind, tileColors;
+            if (line[0] == 'T' && std::sscanf(line, "T %x %u %x", &tileIndex, &tileKind, &tileColors) == 3)
+            {
+                Tile& t = tiles[tileIndex];
+                t.kind |= (uint8_t)tileKind;
+                if (t.colors.size() < MAX_TILE_PALETTES &&
+                    std::find(t.colors.begin(), t.colors.end(), (uint32_t)tileColors) == t.colors.end())
+                    t.colors.push_back(tileColors);
+            }
+            else if (line[0] == 'D' && line[1] == ' ')
             {
                 std::string d(line);
                 while (!d.empty() && (d.back() == '\n' || d.back() == '\r')) d.pop_back();
@@ -62,6 +71,18 @@ void CodeLog::data(int chunk, int address, const char* kind, const char* detail)
     if (dataUses.insert(line).second) changed = true;
 }
 
+void CodeLog::tile(uint32_t index, uint8_t kind, const uint8_t colors[4])
+{
+    uint32_t c = ((uint32_t)colors[0] << 24) | ((uint32_t)colors[1] << 16) | ((uint32_t)colors[2] << 8) | colors[3];
+    Tile& t = tiles[index];
+    if ((t.kind | kind) != t.kind) { t.kind |= kind; changed = true; }
+    if (t.colors.size() < MAX_TILE_PALETTES && std::find(t.colors.begin(), t.colors.end(), c) == t.colors.end())
+    {
+        t.colors.push_back(c);
+        changed = true;
+    }
+}
+
 void CodeLog::ram(int address)
 {
     if (ramCode.insert(address).second && verbose)
@@ -79,10 +100,14 @@ bool CodeLog::save()
     FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) { std::fprintf(stderr, "cannot write %s\n", path.c_str()); return false; }
     std::fprintf(f, "# nes2cpp code record: C = instruction, E = entry point (chunk, address), "
-                    "D = what data was used for (tools/trace2asm.py)\n");
+                    "D = what data was used for, T = CHR tile drawn (1 background, 2 sprite) and its colours "
+                    "(tools/trace2asm.py)\n");
     for (uint32_t k : code) std::fprintf(f, "C %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
     for (uint32_t k : entries) std::fprintf(f, "E %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
     for (const std::string& d : dataUses) std::fprintf(f, "%s\n", d.c_str());
+    for (const auto& t : tiles)
+        for (uint32_t c : t.second.colors)
+            std::fprintf(f, "T %X %u %08X\n", (unsigned)t.first, (unsigned)t.second.kind, (unsigned)c);
     bool ok = std::fclose(f) == 0;
     if (ok)
     {

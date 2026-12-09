@@ -26,6 +26,7 @@ Options:
                  "; data" (read by the game) or "; unused" (never touched)
   --trace-only   only treat instructions that actually ran (trace or CDL) as
                  code (no static flow-following, no jump-table guessing)
+  --chr-bin      include the CHR as binary (OUT.chr) instead of OUT.chr.s
   --no-bytes     skip the .byte data between code (a smaller, read-only listing;
                  it will no longer reassemble)
 
@@ -39,6 +40,15 @@ entries are the target - 1). Each block gets a label named after its kind
 (Pal12_841A, Spr12_993E, Ptr0_8024, Jmp12_8000 ...) and a comment saying who
 reads it; bytes never seen used are marked "; not seen used". I/O registers
 get their usual names (PPUCTRL, PPUDATA, OAMDMA, SQ1_VOL ...).
+
+CHR: the graphics are written as source too (OUT.chr.s, .included from
+OUT.s): every tile is drawn in a comment as 8x8 digits (. = colour 0, 1-3)
+above its 16 bytes, with its number in the pattern table and, from the
+recorder's T lines, whether the game drew it as background or a sprite and
+every palette it was drawn in (a Goomba above ground and underground lists
+both); runs of blank tiles are one .res line. OUT.chr.png is the same as a
+picture, each tile in the first palette it was seen in (tiles never seen drawn
+are grey). --chr-bin keeps the old .incbin of OUT.chr instead.
 
 Comments show where each instruction came from: "; T" = seen in the trace,
 "; C" = flagged as code in the CDL, "; S" = found statically from those, the
@@ -176,11 +186,18 @@ class DataUse:
     def __init__(self):
         self.uses = {}
         self.files = []
+        self.tiles = {}       # CHR tile index -> (kind bits: 1 background, 2 sprite; [4 NES colours])
 
     def load(self, path):
         n = 0
         for line in open(path):
             f = line.split()
+            if len(f) == 4 and f[0] == 'T':
+                t, kind, col = int(f[1], 16), int(f[2]), int(f[3], 16)
+                k, pals = self.tiles.get(t, (0, []))
+                pal = [(col >> s) & 0x3f for s in (24, 16, 8, 0)]
+                self.tiles[t] = (k | kind, pals + [pal] if pal not in pals else pals)
+                continue
             if len(f) < 4 or f[0] != 'D':
                 continue
             key = (int(f[1]), int(f[2], 16))
@@ -502,6 +519,108 @@ def emit_chunk(rom, dis, cdl, plans, fixed, plan, mark, want_bytes, out):
     return len(kept), n_t, base, len(data)
 
 
+NES_RGB = [
+    0x7c7c7c, 0x0000fc, 0x0000bc, 0x4428bc, 0x940084, 0xa80020, 0xa81000, 0x881400,
+    0x503000, 0x007800, 0x006800, 0x005800, 0x004058, 0x000000, 0x000000, 0x000000,
+    0xbcbcbc, 0x0078f8, 0x0058f8, 0x6844fc, 0xd800cc, 0xe40058, 0xf83800, 0xe45c10,
+    0xac7c00, 0x00b800, 0x00a800, 0x00a844, 0x008888, 0x000000, 0x000000, 0x000000,
+    0xf8f8f8, 0x3cbcfc, 0x6888fc, 0x9878f8, 0xf878f8, 0xf85898, 0xf87858, 0xfca044,
+    0xf8b800, 0xb8f818, 0x58d854, 0x58f898, 0x00e8d8, 0x787878, 0x000000, 0x000000,
+    0xfcfcfc, 0xa4e4fc, 0xb8b8f8, 0xd8b8f8, 0xf8b8f8, 0xf8a4c0, 0xf0d0b0, 0xfce0a8,
+    0xf8d878, 0xd8f878, 0xb8f8b8, 0xb8f8d8, 0x00fcfc, 0xf8d8f8, 0x000000, 0x000000,
+]
+KIND_TEXT = {0: 'not seen drawn', 1: 'background', 2: 'sprite', 3: 'background + sprite'}
+
+
+def tile_pixels(chr_data, t):
+    """8 rows of 8 colour numbers (0-3)."""
+    lo, hi = chr_data[t * 16:t * 16 + 8], chr_data[t * 16 + 8:t * 16 + 16]
+    return [[((lo[r] >> (7 - c)) & 1) | (((hi[r] >> (7 - c)) & 1) << 1) for c in range(8)] for r in range(8)]
+
+
+def write_chr_source(chr_data, tiles, path):
+    """The CHR as ca65 source: each tile drawn in a comment over its bytes."""
+    out = ["; CHR ROM as source: each tile is drawn as 8x8 colour numbers (. = 0) over its",
+           "; 16 bytes (8 low-bit rows, then 8 high-bit rows). 'tile $xx' is its number in",
+           "; the 4 KB pattern table it sits in. From the code record: how the game drew it",
+           "; (background / sprite) and the NES colours of each palette it was drawn in.", ""]
+    n = len(chr_data) // 16
+    t = 0
+    while t < n:
+        if t % 256 == 0:
+            out.append(f"; ==== CHR ${t * 16:05X}-${t * 16 + 0xfff:05X}: 4 KB page {t // 256} "
+                       f"(8 KB bank {t // 512}, {'$1000' if t % 512 >= 256 else '$0000'} half) ====")
+        blank = t
+        while blank < n and not any(chr_data[blank * 16:blank * 16 + 16]) and (blank == t or blank % 256):
+            blank += 1
+        if blank - t >= 2:
+            seen = [k for k in range(t, blank) if tiles.get(k, (0,))[0]]
+            note = f"; {len(seen)} of them drawn" if seen else ""
+            out.append(f"; tiles ${t % 256:02X}-${(blank - 1) % 256:02X}: blank{note}")
+            out.append(f"    .res {(blank - t) * 16}, $00")
+            t = blank
+            continue
+        kind, palettes = tiles.get(t, (0, []))
+        head = f"; tile ${t % 256:02X}  (${t * 16:05X})  {KIND_TEXT[kind]}"
+        if palettes:
+            head += ("  colours " if len(palettes) == 1 else f"  {len(palettes)} palettes: ") + \
+                " / ".join(",".join(f"${c:02X}" for c in pal) for pal in palettes)
+        out.append(head)
+        for row in tile_pixels(chr_data, t):
+            out.append(";   " + "".join('.' if p == 0 else str(p) for p in row))
+        b = chr_data[t * 16:t * 16 + 16]
+        out.append("    .byte " + ",".join(f"${x:02X}" for x in b[:8]))
+        out.append("    .byte " + ",".join(f"${x:02X}" for x in b[8:]))
+        t += 1
+    with open(path, 'w') as f:
+        f.write("\n".join(out) + "\n")
+
+
+def write_png(path, width, height, rgb_rows):
+    import struct
+    import zlib
+    raw = b''.join(b'\x00' + bytes(r) for r in rgb_rows)
+
+    def chunk(tag, data):
+        c = struct.pack('>I', len(data)) + tag + data
+        return c + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
+    png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+           + chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
+    with open(path, 'wb') as f:
+        f.write(png)
+
+
+def write_chr_png(chr_data, tiles, path, scale=2):
+    """Tile sheet: one row per 8 KB bank (two 16x16-tile pattern tables side by
+    side), tiles in the colours they were drawn in, unseen ones grey, a grid
+    between tiles."""
+    n = len(chr_data) // 16
+    banks = max(1, (n + 511) // 512)
+    cell = 8 * scale + 1
+    gap = 4
+    width = 2 * 16 * cell + gap + 1
+    height = banks * (16 * cell + gap) + 1
+    grid = (40, 40, 48)
+    img = [bytearray(bytes(grid) * width) for _ in range(height)]
+    greys = [(0, 0, 0), (96, 96, 96), (160, 160, 160), (224, 224, 224)]
+    for t in range(n):
+        bank, page, idx = t // 512, (t // 256) % 2, t % 256
+        x0 = page * (16 * cell + gap) + (idx % 16) * cell + 1
+        y0 = bank * (16 * cell + gap) + (idx // 16) * cell + 1
+        kind, palettes = tiles.get(t, (0, []))
+        colors = palettes[0] if palettes else None        # the first palette it was seen in
+        pal = [((NES_RGB[c] >> 16) & 255, (NES_RGB[c] >> 8) & 255, NES_RGB[c] & 255) for c in colors] if colors else greys
+        for r, row in enumerate(tile_pixels(chr_data, t)):
+            for c, p in enumerate(row):
+                rgb = pal[p]
+                for dy in range(scale):
+                    line = img[y0 + r * scale + dy]
+                    for dx in range(scale):
+                        o = (x0 + c * scale + dx) * 3
+                        line[o:o + 3] = bytes(rgb)
+    write_png(path, width, height, img)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('rom')
@@ -511,6 +630,7 @@ def main():
     ap.add_argument('--ini')
     ap.add_argument('--trace-only', action='store_true')
     ap.add_argument('--no-bytes', action='store_true')
+    ap.add_argument('--chr-bin', action='store_true')
     a = ap.parse_args()
 
     rom = Rom(a.rom)
@@ -569,7 +689,15 @@ def main():
     if chr_data:
         chr_path = stem + ".chr"
         open(chr_path, 'wb').write(chr_data)
-        out += ['.segment "CHR"', f'    .incbin "{os.path.basename(chr_path)}"', ""]
+        write_chr_png(chr_data, use.tiles, chr_path + ".png")
+        if a.chr_bin:
+            out += ['.segment "CHR"', f'    .incbin "{os.path.basename(chr_path)}"', ""]
+        else:
+            write_chr_source(chr_data, use.tiles, chr_path + ".s")
+            out += ['.segment "CHR"', f'    .include "{os.path.basename(chr_path)}.s"', ""]
+        drawn = sum(1 for t in use.tiles.values() if t[0])
+        print(f"wrote {chr_path}.s and {chr_path}.png: {len(chr_data) // 16} tiles"
+              + (f", {drawn} seen drawn" if use.tiles else ""))
         mem.append(f"    CHR: start = $0000, size = ${len(chr_data):X}, file = %O, fill = yes;")
         seg.append("    CHR: load = CHR, type = ro;")
     with open(a.out, 'w') as f:

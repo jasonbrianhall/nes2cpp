@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 struct StateWriter;
@@ -88,6 +89,14 @@ public:
     // of the frame
     bool lightAt(int x, int y, int cycle);
 
+    // Recorder (make trace): which CHR ROM tiles get drawn, as background
+    // (kind 1) or sprite (2), and the colours of the last palette used.
+    // Off (empty) in converted games.
+    struct TileUse { uint8_t kind; uint8_t colors[4]; };
+    void trackTiles() { if (!chrIsRam && tileUse.empty()) tileUse.assign((chrRom ? chrRomSize : sizeof(chr)) / 16, TileUse{0, {0, 0, 0, 0}}); }
+    std::vector<TileUse> tileUse;
+    std::vector<uint32_t> tilesChanged;    // indices changed since the caller last cleared it
+
     // Save states
     void saveState(StateWriter& out) const;
     void loadState(StateReader& in);
@@ -158,6 +167,20 @@ private:
         return chrHalf(mmc2, address >> 12)[address & 0x0fff];
     }
     static void mmc2Fetched(Mmc2& m, uint16_t address);
+    void markTile(const uint8_t* pattern, int kind, int palBase)
+    {
+        size_t off;
+        if (chrRom && pattern >= chrRom && pattern < chrRom + chrRomSize) off = (size_t)(pattern - chrRom);
+        else if (!chrRom && pattern >= chr && pattern < chr + sizeof(chr)) off = (size_t)(pattern - chr);
+        else return;
+        TileUse& u = tileUse[off / 16];
+        uint8_t c[4] = {paletteRef(0), paletteRef((uint16_t)(palBase + 1)), paletteRef((uint16_t)(palBase + 2)),
+                        paletteRef((uint16_t)(palBase + 3))};
+        if ((u.kind & kind) && std::memcmp(u.colors, c, 4) == 0) return;
+        tilesChanged.push_back((uint32_t)(off / 16));
+        u.kind |= kind;
+        std::memcpy(u.colors, c, 4);
+    }
     Mirroring mirroring;
     uint8_t vram[0x1000];
     uint8_t palette[32];

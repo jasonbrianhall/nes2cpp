@@ -1,4 +1,5 @@
 #include "Engine.hpp"
+#include "Interpreter.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -625,8 +626,14 @@ void Engine::irq()
 
 void Engine::endFrame()
 {
+    if (codeLog && codeLog->tracksData()) ppu->trackTiles();   // recorder: which tiles get drawn
     if (rgb565) ppu->render(nullptr, frame565);
     else ppu->render(frame);
+    if (!ppu->tilesChanged.empty())
+    {
+        for (uint32_t t : ppu->tilesChanged) codeLog->tile(t, ppu->tileUse[t].kind, ppu->tileUse[t].colors);
+        ppu->tilesChanged.clear();
+    }
     ppu->startVBlank();
     apu.endFrame(audioSamples);
     frames++;

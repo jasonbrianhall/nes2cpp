@@ -8,8 +8,10 @@
 // (converter/banked.py --trace reads the same format).
 
 #include <cstdint>
+#include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 class CodeLog
 {
@@ -32,6 +34,10 @@ public:
     // "D chunk address kind [detail]" lines, which the converter ignores.
     bool tracksData() const { return verbose; }
     void data(int chunk, int address, const char* kind, const char* detail = "");
+    // A CHR ROM tile (16-byte index) drawn as background (kind 1) and/or a
+    // sprite (2), and the four NES colours it was drawn in: one "T tile kind
+    // colours" line per palette seen (up to MAX_TILE_PALETTES, first seen first)
+    void tile(uint32_t index, uint8_t kind, const uint8_t colors[4]);
 
     bool hasChanges() const { return changed; }
     size_t added() const { return addedCount; }
@@ -44,6 +50,9 @@ private:
     bool verbose;
     std::set<uint32_t> code, entries;
     std::set<std::string> dataUses;       // "D ..." lines
+    static constexpr size_t MAX_TILE_PALETTES = 8;
+    struct Tile { uint8_t kind = 0; std::vector<uint32_t> colors; };
+    std::map<uint32_t, Tile> tiles;       // "T ..." lines
     std::set<int> ramCode;
     size_t loaded = 0, addedCount = 0;
     bool changed = false;
