@@ -170,7 +170,19 @@ what the recorder saw each byte do: `joy1`/`joy2` (built from controller
 reads), `ppuctrl_copy`, `scroll_x`, `vram_buf` (bytes sent to PPUADDR/PPUDATA),
 `snd_sq1_vol` (sound register copies), `bank_regs`, `ptr_12` (pointers used as
 `(ptr),y`), `nmi_counter`, `oam_buf` (the page sent with OAMDMA), and `tmp_XX`
-for scratch bytes used several ways. Play more of the
+for scratch bytes used several ways. Every routine gets a header: where it's called
+from, where it runs (main code, NMI, IRQ), which hardware it touches (PPU,
+sprite DMA, controllers, sound, bank switching) and what it calls; Reset and
+NMI get those names, and a JSR into a switchable bank says which bank it
+landed in. Music data (note numbers that look up pitches, data read by the
+sound routines) gets its own `Mus` labels.
+
+Text: `make tbl ROM=game.nes` writes `build/game/game.tbl.draft`, every tile
+the recorder saw drawn as background with its picture and an empty `NN=`;
+fill in the characters and save it next to the ROM as `game.tbl` (or pass
+`TBL=file`). `make asm` then shows text over the data it decodes:
+`text` where the recorder saw the bytes go to the screen, `maybe text` for
+data it didn't see used that way. Only your table is used. Play more of the
 game in the recorder and more of the data gets marked.
 
 The graphics come out readable too: `game.chr.s` (included by `game.s`) draws

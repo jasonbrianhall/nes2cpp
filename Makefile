@@ -15,6 +15,7 @@
 # statically, helped by a code record you make by playing the game once:
 #   make trace ROM=game.nes           play, Alt+X to quit; saved to game.trace
 #   make asm ROM=game.nes             ca65 source from game.trace: build/game/game.s
+#   make tbl ROM=game.nes             draft table file for text (fill in, save as game.tbl)
 #   make ROM=game.nes                 converts using game.ini + game.trace
 #   CONVERTER=asm                     old path: retrodisasm + converter/main.py (NROM only)
 
@@ -111,7 +112,7 @@ RECORDER := $(OUT)/recorder
 RUNTIME_SRC := $(filter-out runtime/main.cpp,$(wildcard runtime/*.cpp)) runtime/main.cpp
 RUNTIME_HDR := $(wildcard runtime/*.hpp runtime/*.inc)
 
-.PHONY: all dos dos-run run clean distclean example example-dos check-rom tools trace asm FORCE
+.PHONY: all dos dos-run run clean distclean example example-dos check-rom tools trace asm tbl FORCE
 
 all: check-rom $(BIN)
 
@@ -198,13 +199,25 @@ trace: check-rom $(RECORDER)
 # with make trace. ASM_OUT=path.s to put it elsewhere, ASMFLAGS="--trace-only"
 # or "--no-bytes" for trace2asm's options.
 ASM_OUT  ?= $(OUT)/$(GAME).s
+# Table file for text (NN=char lines): game.tbl next to the ROM, or TBL=file
+TBL      ?= $(wildcard $(basename $(ROM)).tbl)
 asm: check-rom
 	@mkdir -p $(dir $(ASM_OUT))
 	@test -n "$(wildcard $(TRACE))$(PLAY_TRACE)" || \
 	    echo "no code record ($(TRACE)): only code reachable from the vectors is found. Run make trace ROM=$(ROM) first."
 	$(PYTHON) tools/trace2asm.py $(ROM) $(ASM_OUT) $(foreach t,$(wildcard $(TRACE)),--trace $(t)) \
-	    $(if $(PLAY_TRACE),--trace $(PLAY_TRACE)) $(if $(ANNOTATIONS),--ini $(ANNOTATIONS)) $(ASMFLAGS)
+	    $(if $(PLAY_TRACE),--trace $(PLAY_TRACE)) $(if $(ANNOTATIONS),--ini $(ANNOTATIONS)) \
+	    $(if $(TBL),--tbl $(call sq,$(TBL))) $(ASMFLAGS)
 	@echo "rebuild it: cd $(dir $(ASM_OUT)) && ca65 $(notdir $(ASM_OUT)) -o $(notdir $(basename $(ASM_OUT))).o && ld65 -C $(notdir $(basename $(ASM_OUT))).cfg $(notdir $(basename $(ASM_OUT))).o -o rebuilt.nes"
+
+# Draft table file for text: every tile the code record saw drawn as
+# background, with its picture; fill in the characters and save it as game.tbl
+tbl: check-rom
+	@mkdir -p $(OUT)
+	$(PYTHON) tools/trace2asm.py $(ROM) $(OUT)/tbl-draft.s $(foreach t,$(wildcard $(TRACE)),--trace $(t)) \
+	    $(if $(PLAY_TRACE),--trace $(PLAY_TRACE)) --no-bytes --make-tbl $(OUT)/$(GAME).tbl.draft >/dev/null
+	@rm -f $(OUT)/tbl-draft.s $(OUT)/tbl-draft.cfg $(OUT)/tbl-draft.chr $(OUT)/tbl-draft.chr.s $(OUT)/tbl-draft.chr.png
+	@echo "wrote $(OUT)/$(GAME).tbl.draft: fill in the characters and save it next to the ROM as $(basename $(ROM)).tbl"
 
 # ---------------------------------------------------------------- MS-DOS (DJGPP + SDL3)
 dos: check-rom $(GEN)/Game.cpp $(ROMDATA)

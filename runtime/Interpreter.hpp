@@ -37,6 +37,10 @@ public:
     // What a RAM byte is (recorder only): "joy", "ppu 2000", "ptr" ... saved as
     // "V address kind [detail]" lines, for trace2asm's variable names
     void var(int address, const char* kind, const char* detail = "");
+    // A JSR as it ran: "J callerChunk callerAddress targetChunk target context"
+    // (context: main, nmi or irq): which bank the call landed in, and where
+    // each routine runs
+    void call(int chunk, int address, int targetChunk, int target, const char* context);
     // A CHR ROM tile (16-byte index) drawn as background (kind 1) and/or a
     // sprite (2), and the four NES colours it was drawn in: one "T tile kind
     // colours" line per palette seen (up to MAX_TILE_PALETTES, first seen first)

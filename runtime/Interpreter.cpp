@@ -41,7 +41,7 @@ CodeLog::CodeLog(const std::string& p, bool v) : path(p), verbose(v)
                     std::find(t.colors.begin(), t.colors.end(), (uint32_t)tileColors) == t.colors.end())
                     t.colors.push_back(tileColors);
             }
-            else if ((line[0] == 'D' || line[0] == 'V') && line[1] == ' ')
+            else if ((line[0] == 'D' || line[0] == 'V' || line[0] == 'J') && line[1] == ' ')
             {
                 std::string d(line);
                 while (!d.empty() && (d.back() == '\n' || d.back() == '\r')) d.pop_back();
@@ -78,6 +78,13 @@ void CodeLog::var(int address, const char* kind, const char* detail)
     if (dataUses.insert(line).second) changed = true;
 }
 
+void CodeLog::call(int chunk, int address, int targetChunk, int target, const char* context)
+{
+    char line[64];
+    std::snprintf(line, sizeof(line), "J %d %04X %d %04X %s", chunk, address & 0xffff, targetChunk, target & 0xffff, context);
+    if (dataUses.insert(line).second) changed = true;
+}
+
 void CodeLog::tile(uint32_t index, uint8_t kind, const uint8_t colors[4])
 {
     uint32_t c = ((uint32_t)colors[0] << 24) | ((uint32_t)colors[1] << 16) | ((uint32_t)colors[2] << 8) | colors[3];
@@ -107,7 +114,7 @@ bool CodeLog::save()
     FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) { std::fprintf(stderr, "cannot write %s\n", path.c_str()); return false; }
     std::fprintf(f, "# nes2cpp code record: C = instruction, E = entry point (chunk, address), "
-                    "D = what data was used for, V = what a RAM byte holds, T = CHR tile drawn (1 background, 2 sprite) and its colours "
+                    "D = what data was used for, V = what a RAM byte holds, J = a call as it ran, T = CHR tile drawn (1 background, 2 sprite) and its colours "
                     "(tools/trace2asm.py)\n");
     for (uint32_t k : code) std::fprintf(f, "C %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
     for (uint32_t k : entries) std::fprintf(f, "E %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
@@ -125,8 +132,15 @@ bool CodeLog::save()
     changed = false;
     addedCount = code.size() - loaded;
     if (verbose)
-        std::fprintf(stderr, "recorder: %zu instructions, %zu entry points in %s\n",
-                     code.size(), entries.size(), path.c_str());
+    {
+        size_t dataLines = 0, ramLines = 0, calls = 0;
+        for (const std::string& d : dataUses) (d[0] == 'V' ? ramLines : d[0] == 'J' ? calls : dataLines)++;
+        size_t drawn = 0, palettes = 0;
+        for (const auto& t : tiles) { drawn++; palettes += t.second.colors.size(); }
+        std::fprintf(stderr, "recorder: %zu instructions, %zu entry points, %zu calls, %zu data uses, %zu RAM notes, "
+                             "%zu tiles drawn (%zu palettes) in %s\n",
+                     code.size(), entries.size(), calls, dataLines, ramLines, drawn, palettes, path.c_str());
+    }
     return true;
 }
 
@@ -161,6 +175,11 @@ struct Flow
     // to see which variables are copies of PPU/APU/mapper registers
     static constexpr uint16_t NO_RAM = 0xffff;
     uint16_t ra = NO_RAM, rx = NO_RAM, ry = NO_RAM;
+    // Sound index: the ROM byte that was the index when a register's value
+    // was looked up (lda table,y with y from note data), carried through RAM:
+    // when the value reaches a sound register, that byte is music data
+    uint32_t ia = 0, ix = 0, iy = 0;
+    uint32_t ramIdx[0x800] = {};
     uint32_t wram[0x2000] = {};
     int oamPage = -1;                 // the page last sent with $4014
 };
@@ -486,14 +505,34 @@ void Engine::trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t
     };
 
     uint16_t origin = (memOperand && md != IND && isRam(ea)) ? ramAddr(ea) : Flow::NO_RAM;
+    auto romOnly = [](uint32_t t) -> uint32_t { return (t >> 16) == 0xffff ? 0 : t; };
+    uint32_t viaIndex = 0;                 // index source of the value this instruction reads
+    if (memOperand && md != IND)
+    {
+        if (md == ABX || md == ZPX || md == IZX) viaIndex = romOnly(f.x);
+        else if (md == ABY || md == ZPY || md == IZY) viaIndex = romOnly(f.y);
+        if (!viaIndex && ea < 0x2000) viaIndex = f.ramIdx[ea & 0x7ff];
+    }
+    // A store: to RAM the index source goes with the value; to a sound
+    // register, the index byte is logged as music data
+    auto soundIndex = [&](uint32_t idx) {
+        if (ea < 0x2000) { f.ramIdx[ea & 0x7ff] = idx; return; }
+        if (idx && ea >= 0x4000 && ea < 0x4014)
+        {
+            char d[8];
+            std::snprintf(d, sizeof d, "%04X", ea);
+            log(idx, "sndidx", d);
+        }
+    };
     switch (mn)
     {
-    case LDA: f.a = src; f.ra = origin; break;
-    case LDX: f.x = src; f.rx = origin; break;
-    case LDY: f.y = src; f.ry = origin; break;
+    case LDA: f.a = src; f.ra = origin; f.ia = viaIndex; break;
+    case LDX: f.x = src; f.rx = origin; f.ix = viaIndex; break;
+    case LDY: f.y = src; f.ry = origin; f.iy = viaIndex; break;
     case ADC: case SBC: case AND: case ORA: case EOR:
         if (!f.a) f.a = src;
         if (f.ra == Flow::NO_RAM) f.ra = origin;
+        if (!f.ia) f.ia = viaIndex;
         if (mn == ADC || mn == SBC) f.c = f.a;
         break;
     case CLC: case SEC: case PLP: f.c = 0; break;
@@ -520,18 +559,23 @@ void Engine::trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t
     case INC:
         if (inNmi && isRam(ea)) var(ea, "nmiinc");     // counters the NMI steps (frame counters, timers)
         break;
-    case STA: store(f.a, registerA, f.ra); break;
-    case STX: store(f.x, registerX, f.rx); break;
-    case STY: store(f.y, registerY, f.ry); break;
-    case TAX: f.x = f.a; f.rx = f.ra; break;
-    case TAY: f.y = f.a; f.ry = f.ra; break;
-    case TXA: f.a = f.x; f.ra = f.rx; break;
-    case TYA: f.a = f.y; f.ra = f.ry; break;
+    case STA: store(f.a, registerA, f.ra); soundIndex(f.ia); break;
+    case STX: store(f.x, registerX, f.rx); soundIndex(f.ix); break;
+    case STY: store(f.y, registerY, f.ry); soundIndex(f.iy); break;
+    case TAX: f.x = f.a; f.rx = f.ra; f.ix = f.ia; break;
+    case TAY: f.y = f.a; f.ry = f.ra; f.iy = f.ia; break;
+    case TXA: f.a = f.x; f.ra = f.rx; f.ia = f.ix; break;
+    case TYA: f.a = f.y; f.ra = f.ry; f.ia = f.iy; break;
     case TSX: f.x = 0; f.rx = Flow::NO_RAM; break;
     case PHA: f.ram[0x100 | registerS] = f.a; break;
-    case PLA: f.a = f.ram[0x100 | (uint8_t)(registerS + 1)]; f.ra = Flow::NO_RAM; break;
+    case PLA: f.a = f.ram[0x100 | (uint8_t)(registerS + 1)]; f.ra = Flow::NO_RAM; f.ia = 0; break;
     case PHP: f.ram[0x100 | registerS] = 0; break;
-    case JSR: f.ram[0x100 | registerS] = 0; f.ram[0x100 | (uint8_t)(registerS - 1)] = 0; break;
+    case JSR:
+        f.ram[0x100 | registerS] = 0;
+        f.ram[0x100 | (uint8_t)(registerS - 1)] = 0;
+        if (pc >= 0x8000 && abs >= 0x8000)
+            codeLog->call(chunkFor(pc), pc, chunkFor(abs), abs, inIrq ? "irq" : inNmi ? "nmi" : "main");
+        break;
     case RTS:
     {
         // A jump table: pushed address - 1 from ROM, then RTS

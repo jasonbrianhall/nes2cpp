@@ -27,6 +27,8 @@ Options:
   --trace-only   only treat instructions that actually ran (trace or CDL) as
                  code (no static flow-following, no jump-table guessing)
   --chr-bin      include the CHR as binary (OUT.chr) instead of OUT.chr.s
+  --tbl FILE     show text in data, from this table file (NN=char lines)
+  --make-tbl F   write a draft table: background tiles with their pictures
   --no-bytes     skip the .byte data between code (a smaller, read-only listing;
                  it will no longer reassemble)
 
@@ -58,6 +60,24 @@ as (ptr),y), jmp_vector, nmi_counter, oam_buf (the page sent with OAMDMA), and
 tmp_XX for scratch bytes used several ways. Operands use them (oam_buf+5,
 ptr_00+1).
 
+Routines: every JSR target (and Reset / NMI / IRQ, which get those names) has
+a header: where it is called from, where it runs (main code, NMI, IRQ: from
+the record's J lines), which hardware it touches itself (PPU registers, sprite
+DMA, controllers, sound registers, bank switching: read off its instructions)
+and what it calls. A JSR into a switchable bank says which bank it landed in.
+Music: data used to look up values sent to the sound registers (note numbers
+indexing a pitch table), and data read only by routines that write the sound
+registers, is marked music / sound data (Mus labels).
+
+Text: with --tbl FILE (a table file: "41=A" lines, the usual format; "*NN"
+for a newline byte), runs of data bytes that are all in the table and read
+as words are shown as text in a comment over their block. Only the table
+is used: "text" when the record saw the bytes sent to the nametable, "maybe
+text" (with a run of three letters) for data it didn't see used that way.
+--make-tbl FILE writes a draft table instead: every
+tile the record saw drawn as background, with its picture, and an empty
+"NN=" for you to fill in.
+
 Comments show where each instruction came from: "; T" = seen in the trace,
 "; C" = flagged as code in the CDL, "; S" = found statically from those, the
 vectors and the .ini.
@@ -65,6 +85,7 @@ vectors and the .ini.
 
 import argparse
 import os
+import re
 import sys
 from collections import Counter
 
@@ -167,6 +188,7 @@ KINDS = [
     ('nametable', 'Nt', ('nt',)),
     ('chr', 'Chr', ('chr',)),
     ('sound', 'Snd', ('apu',)),
+    ('music', 'Mus', ('sndidx',)),
     ('ppu', 'Vaddr', ('ppu',)),
     ('banks', 'Bank', ('mapper',)),
     ('data', 'D', ('read',)),
@@ -195,6 +217,7 @@ class DataUse:
         self.uses = {}
         self.files = []
         self.tiles = {}       # CHR tile index -> (kind bits: 1 background, 2 sprite; [4 NES colours])
+        self.calls = set()    # (caller chunk, caller addr, target chunk, target addr, context) from J lines
 
     def load(self, path):
         n = 0
@@ -205,6 +228,9 @@ class DataUse:
                 k, pals = self.tiles.get(t, (0, []))
                 pal = [(col >> s) & 0x3f for s in (24, 16, 8, 0)]
                 self.tiles[t] = (k | kind, pals + [pal] if pal not in pals else pals)
+                continue
+            if len(f) == 6 and f[0] == 'J':
+                self.calls.add((int(f[1]), int(f[2], 16), int(f[3]), int(f[4], 16), f[5]))
                 continue
             if len(f) < 4 or f[0] != 'D':
                 continue
@@ -438,6 +464,10 @@ class ChunkPlan:
             if tgt is not None and tgt in self.kept:
                 self.labels.add(tgt)
 
+        self.names = {}       # addr -> Reset / NMI / IRQ
+        self.headers = {}     # addr -> comment lines over a routine
+        self.call_note = {}   # jsr addr -> where it landed
+        self.call_bank = {}   # jsr addr -> the one chunk it always landed in
         self.in_code = set()
         for ins in self.kept.values():
             self.in_code.update(range(ins.addr, ins.next))
@@ -479,6 +509,8 @@ class ChunkPlan:
         return self.data[a - self.base] | (self.data[a + 1 - self.base] << 8)
 
     def label_of(self, a):
+        if a in self.names:
+            return self.names[a]
         if a in self.labels:
             return f"L{self.chunk}_{a:04X}"
         if a in self.data_labels:
@@ -533,6 +565,191 @@ def add_pointer_labels(plans, fixed):
                 break
 
 
+def window_addr(plan, a):
+    """An address as it sits in this plan's window (8 KB banks can be mapped in several)."""
+    return plan.base + (a - 0x8000) % len(plan.data) if a >= 0x8000 else a
+
+
+def plan_for(plans, plan, fixed, target):
+    """Which plan a call from `plan` to `target` lands in when it can be told statically."""
+    if plan.base <= target < plan.end:
+        return plan
+    if fixed is not None and plans[fixed].base <= target < plans[fixed].end:
+        return plans[fixed]
+    return None
+
+
+def body_facts(plan, ins):
+    """What one instruction does to the hardware, by its operand address."""
+    if ins.mode not in ('abs', 'abx', 'aby'):
+        return []
+    a = ins.operand
+    store = ins.name in ('sta', 'stx', 'sty', 'inc', 'dec', 'asl', 'lsr', 'rol', 'ror')
+    load = ins.name in ('lda', 'ldx', 'ldy', 'bit', 'cmp', 'and', 'ora', 'eor', 'adc', 'sbc')
+    if 0x2000 <= a < 0x2008 or (0x2008 <= a < 0x4000 and store):
+        return [('PPU', IO_NAMES.get(0x2000 | (a & 7)))]
+    if a == 0x4014 and store:
+        return [('sprite DMA', 'OAMDMA')]
+    if a in (0x4016, 0x4017) and load:
+        return [('controllers', IO_NAMES[a])]
+    if a == 0x4016 and store:
+        return [('controllers', 'JOY1 strobe')]
+    if a == 0x4017 and store:
+        return [('sound', 'APU frame counter ($4017)')]
+    if 0x4000 <= a <= 0x4017 and store:
+        return [('sound', IO_NAMES.get(a, f"${a:04X}"))]
+    if a >= 0x8000 and store:
+        return [('bank switching', f"${a:04X}")]
+    return []
+
+
+def analyse_routines(rom, plans, fixed, use):
+    """Routines (JSR targets, the vectors, calls seen in the code record): who
+    calls them, where they run (main code / NMI / IRQ, from the record), what
+    hardware they touch themselves, what they call. Also notes the bank each
+    cross-bank JSR landed in, and returns the instructions inside routines
+    that write the sound registers (their data reads are sound data)."""
+    entries = {}          # (chunk, addr) -> {'callers': set, 'ctx': set, 'name': str}
+
+    def entry(plan, a):
+        return entries.setdefault((plan.chunk, a), {'callers': set(), 'ctx': set(), 'name': None})
+
+    # the vectors, in the bank that holds them at power-on
+    vec_chunk = rom.power_on_chunk() if hasattr(rom, 'power_on_chunk') else rom.chunks - 1
+    vp = plans[vec_chunk]
+    # (the IRQ vector is named, but "runs in: IRQ" only comes from the record)
+    for vec, name, ctx in ((0xfffc, 'Reset', 'main'), (0xfffa, 'NMI', 'nmi'), (0xfffe, 'IRQ', None)):
+        if vp.base <= vec < vp.end:
+            target = vp.data[vec - vp.base] | (vp.data[vec + 1 - vp.base] << 8)
+            if target in vp.kept:
+                e = entry(vp, target)
+                if ctx:
+                    e['ctx'].add(ctx)
+                if target not in vp.names:
+                    vp.names[target] = name
+                    vp.labels.add(target)
+                else:
+                    e.setdefault('also', []).append(name)
+    # static JSRs
+    for plan in plans:
+        for a, ins in plan.kept.items():
+            if ins.name == 'jsr':
+                p = plan_for(plans, plan, fixed, ins.operand)
+                if p is not None and ins.operand in p.kept:
+                    entry(p, ins.operand)['callers'].add((plan.chunk, a))
+    # JSRs as they ran: the bank each landed in and the context
+    landed = {}
+    for (cc, ca, tc, ta, ctx) in use.calls:
+        if tc >= len(plans) or cc >= len(plans):
+            continue
+        p, cp = plans[tc], plans[cc]
+        ta, ca = window_addr(p, ta), window_addr(cp, ca)
+        if ta not in p.kept:
+            continue
+        e = entry(p, ta)
+        e['callers'].add((cc, ca))
+        e['ctx'].add(ctx)
+        if not (cp.base <= ta < cp.end or (fixed is not None and plans[fixed].base <= ta < plans[fixed].end)):
+            landed.setdefault((cc, ca), set()).add(tc)
+    for (cc, ca), tcs in landed.items():
+        plans[cc].call_note[ca] = "-> chunk " + ", ".join(str(t) for t in sorted(tcs))
+        if len(tcs) == 1:
+            plans[cc].call_bank[ca] = next(iter(tcs))   # always the same bank: use its label
+
+    # bodies: from the entry along branches and jumps in the same window, up to RTS/RTI/JMP (ind)
+    owner = {}            # (chunk, addr) -> entry key of the routine it's in (first found)
+    info = {}
+    keys = set(entries)
+    for key in sorted(keys):
+        chunk, start = key
+        plan = plans[chunk]
+        facts, callees, seen, work = {}, set(), set(), [start]
+        while work:
+            a = work.pop()
+            if a in seen or a not in plan.kept:
+                continue
+            seen.add(a)
+            owner.setdefault((chunk, a), key)
+            ins = plan.kept[a]
+            for what, reg in body_facts(plan, ins):
+                facts.setdefault(what, set()).add(reg)
+            if ins.name in ('rts', 'rti', 'brk') or (ins.name == 'jmp' and ins.mode == 'ind'):
+                continue
+            if ins.name == 'jsr':
+                p = plan_for(plans, plan, fixed, ins.operand)
+                if p is not None:
+                    callees.add((p.chunk, ins.operand))
+                for (cc, ca, tc, ta, ctx) in use.calls:
+                    if cc == chunk and window_addr(plan, ca) == a and tc < len(plans):
+                        callees.add((tc, window_addr(plans[tc], ta)))
+            if ins.name == 'jmp' and ins.mode == 'abs':
+                if (chunk, ins.operand) in keys and ins.operand != start:
+                    callees.add((chunk, ins.operand))     # a tail call
+                else:
+                    work.append(ins.operand)
+                continue
+            if ins.name in BRANCHES:
+                work.append(ins.branch_target)
+            work.append(ins.next)
+        info[key] = (facts, callees)
+
+    def name_of(key):
+        c, a = key
+        p = plans[c]
+        return p.label_of(a) or f"L{c}_{a:04X}"
+
+    for key, e in entries.items():
+        chunk, a = key
+        plan = plans[chunk]
+        plan.labels.add(a)
+        facts, callees = info.get(key, ({}, set()))
+        where = {'main': 'main code', 'nmi': 'NMI', 'irq': 'IRQ'}
+        lines = [";" + "-" * 70]
+        title = f"; {name_of(key)}" + (f" (also {', '.join(e['also'])})" if e.get('also') else '')
+        if e['ctx']:
+            title += "   runs in: " + ", ".join(where[c] for c in ('main', 'nmi', 'irq') if c in e['ctx'])
+        lines.append(title)
+        by_routine = {}
+        for k in sorted(e['callers']):
+            o = owner.get(k)
+            by_routine.setdefault(name_of(o) if o else f"chunk {k[0]}", []).append(f"${k[1]:04X}")
+        if by_routine:
+            groups = [f"{r} ({', '.join(v[:3])}{', ...' if len(v) > 3 else ''})" for r, v in by_routine.items()]
+            lines.append("; called from " + ", ".join(groups[:6]) + (f" (+{len(groups) - 6} more)" if len(groups) > 6 else ""))
+        for what in ('PPU', 'sprite DMA', 'controllers', 'sound', 'bank switching'):
+            if what in facts:
+                lines.append(f"; {what}: " + ", ".join(sorted(facts[what])))
+        if callees:
+            cl = sorted(callees)
+            lines.append("; calls " + ", ".join(name_of(k) for k in cl[:6]) + (f" (+{len(cl) - 6})" if len(cl) > 6 else ""))
+        plan.headers[a] = lines
+
+    sound_code = {k for k, o in owner.items() if 'sound' in info.get(o, ({}, set()))[0]}
+    READER.clear()
+    READER.update({k: name_of(o) for k, o in owner.items()})
+    return sound_code
+
+
+TEXT_TABLE = {}   # --tbl: byte -> text
+READER = {}       # (chunk, addr) of an instruction -> the routine it's in (for "read by")
+
+
+def mark_sound_data(plans, sound_code):
+    """Data read only by instructions in routines that write the sound registers: sound data."""
+    for plan in plans:
+        for a, kinds in plan.uses.items():
+            if plan.kind.get(a) != 'data':
+                continue
+            readers = set()
+            for d in kinds.get('read', ()):
+                c, pc = d.split(':')
+                c, pc = int(c), int(pc, 16)
+                if c < len(plans):
+                    readers.add((c, window_addr(plans[c], pc)))
+            if readers and readers <= sound_code:
+                plan.kind[a] = 'music'
+
+
 def settle_word_labels(plans):
     """A label wanted on a .word's high byte is written as start+1: label the start."""
     for p in plans:
@@ -573,6 +790,9 @@ def describe(plan, a, kind, run_end):
         'sound': 'sound data -> ' + ', '.join(IO_NAMES.get(int(d, 16), d) for d in sorted(uses.get('apu', ()))),
         'ppu': 'PPU register values -> ' + ', '.join(IO_NAMES.get(int(d, 16), d) for d in sorted(uses.get('ppu', ()))),
         'banks': 'mapper bank numbers -> ' + ', '.join(f"${d}" for d in sorted(uses.get('mapper', ()))),
+        'music': ('music / sound data: used to look up values for '
+                  + ', '.join(IO_NAMES.get(int(d, 16), d) for d in sorted(uses.get('sndidx', ())))
+                  if uses.get('sndidx') else 'music / sound data: read by the sound code (routines that write the sound registers)'),
         'data': 'data',
     }[kind]
     if kind == 'sprite':
@@ -586,11 +806,14 @@ def describe(plan, a, kind, run_end):
             text = 'pointer low bytes (high bytes at ' + ', '.join(sorted(his)[:3]) + ')'
         elif 'ptrhi' in uses and 'ptrlo' not in uses and los:
             text = 'pointer high bytes (low bytes at ' + ', '.join(sorted(los)[:3]) + ')'
-    readers = sorted(uses.get('read', ()))
+    readers = {}
+    for r in sorted(uses.get('read', ())):
+        c, pc = r.split(':')
+        routine = READER.get((int(c), int(pc, 16)))
+        readers.setdefault(routine or f"chunk {c}", []).append(f"${pc}")
     if readers:
-        text += '; read by ' + ', '.join(f"L{r.replace(':', '_')}" for r in readers[:4])
-        if len(readers) > 4:
-            text += f" (+{len(readers) - 4})"
+        groups = [f"{n} ({', '.join(v[:3])}{', ...' if len(v) > 3 else ''})" for n, v in readers.items()]
+        text += '; read by ' + ', '.join(groups[:4]) + (f" (+{len(groups) - 4} more)" if len(groups) > 4 else "")
     return text
 
 
@@ -633,6 +856,16 @@ def emit_chunk(rom, dis, cdl, plans, fixed, plan, mark, want_bytes, out, ram=Non
                 if mark and k != kind:
                     flush()
                     out.append("; not seen used" if k == 'unused' else f"; {describe(plan, pc, k, run_end(pc, k))}")
+                    if TEXT_TABLE and k in ('nametable', 'data', 'unused'):
+                        # sent to the nametable (seen): text; otherwise only what reads
+                        # as words (a run of 3 letters), marked as not confirmed
+                        block = data[pc - base:run_end(pc, k) - base]
+                        for off, text in text_runs(block, TEXT_TABLE)[:8]:
+                            if k != 'nametable' and not re.search(r'[A-Za-z]{3}', text):
+                                continue
+                            shown = text.replace('\n', '/').replace('"', "'")
+                            what = 'text' if k == 'nametable' else 'maybe text'
+                            out.append(f';   {what} at ${pc + off:04X}: "{shown}"')
                     kind = k
                     if k != 'unused' and pc not in plan.data_labels and plan.uses:
                         plan.data_labels.add(pc)     # a label on every block
@@ -664,11 +897,21 @@ def emit_chunk(rom, dis, cdl, plans, fixed, plan, mark, want_bytes, out, ram=Non
             flush()
         elif out and not out[-1].startswith(('L', '.', ';')) and pc != prev_end:
             out.append("")
+        if pc in plan.headers:
+            if out and out[-1] != "":
+                out.append("")
+            out += plan.headers[pc]
         if pc in plan.labels:
-            out.append(f"L{chunk}_{pc:04X}:")
+            out.append(f"{plan.label_of(pc)}:")
         raw = ' '.join(f"{data[pc - base + k]:02X}" for k in range(ins.size))
         text = f"{ins.name} {fmt_operand(ins, plan.label_of, ram.name if ram else (lambda a: None))}".rstrip()
-        out.append(f"    {text:<24}; ${pc:04X}  {raw:<8}  {'T' if pc in traced else 'C' if pc in logged else 'S'}")
+        if pc in plan.call_bank:
+            target = plans[plan.call_bank[pc]]
+            name = target.label_of(window_addr(target, ins.operand))
+            if name and window_addr(target, ins.operand) == ins.operand:
+                text = f"jsr {name}"
+        note = f"  {plan.call_note[pc]}" if pc in plan.call_note else ""
+        out.append(f"    {text:<24}; ${pc:04X}  {raw:<8}  {'T' if pc in traced else 'C' if pc in logged else 'S'}{note}")
         pc += ins.size
         prev_end = pc
     flush()
@@ -733,6 +976,71 @@ def write_chr_source(chr_data, tiles, path):
         f.write("\n".join(out) + "\n")
 
 
+def load_tbl(path):
+    """A table file: NN=text (one byte), *NN (a newline byte), /NN (an end
+    byte, shown as nothing); ';' or '#' lines are comments. Multi-byte entries
+    are skipped."""
+    table = {}
+    for raw in open(path, encoding='utf-8', errors='replace'):
+        line = raw.rstrip('\r\n')
+        if not line or line[0] in ';#':
+            continue
+        if line[0] in '*/' and re.match(r'^[*/][0-9A-Fa-f]{2}$', line.strip()):
+            table[int(line.strip()[1:], 16)] = '\n' if line[0] == '*' else ''
+            continue
+        m = re.match(r'^([0-9A-Fa-f]{2})=(.+)$', line)
+        if m:
+            table[int(m.group(1), 16)] = m.group(2)
+    return table
+
+
+def text_runs(data, table, min_len=3):
+    """Stretches of bytes that are all in the table and read as words: at
+    least min_len characters, at least two letters, and letters at least a
+    third of the characters (spaces aside)."""
+    runs, start = [], None
+    for k in range(len(data) + 1):
+        ok = k < len(data) and data[k] in table
+        if ok and start is None:
+            start = k
+        if not ok and start is not None:
+            text = ''.join(table[b] for b in data[start:k])
+            letters = sum(ch.isalpha() for ch in text)
+            # words, not tables of small numbers that happen to map to digits
+            if len(data[start:k]) >= min_len and letters >= 2 and letters * 3 >= len(text.replace(' ', '')):
+                runs.append((start, text))
+            start = None
+    return runs
+
+
+def write_tbl_draft(chr_data, tiles, path):
+    """Every tile drawn as background, grouped by tile number (what text bytes
+    hold), with its picture: fill in what each one shows."""
+    by_number = {}
+    for t, (kind, _) in sorted(tiles.items()):
+        if kind & 1:
+            by_number.setdefault(t % 256, []).append(t)
+    out = ["; Table file draft: write what each tile shows after its '=' (e.g. 0A=A, 24= for a",
+           "; space), delete the lines you don't want, and save it as the game's .tbl. Only",
+           "; tiles the code record saw drawn as background are listed (play more, or use",
+           "; game.chr.png, for the rest). *NN marks a byte that starts a new line.", ""]
+    for number, ts in sorted(by_number.items()):
+        pics = [tile_pixels(chr_data, t) for t in ts]
+        unique = []
+        for t, pic in zip(ts, pics):
+            if pic not in [u[1] for u in unique]:
+                unique.append((t, pic))
+        where = ", ".join(f"${t * 16:05X}" for t, _ in unique[:4])
+        out.append(f"; tile ${number:02X} (CHR {where})" + ("  - differs between banks" if len(unique) > 1 else ""))
+        for r in range(8):
+            out.append(";   " + "   ".join("".join('.' if p == 0 else '#' for p in pic[r]) for _, pic in unique[:4]))
+        out.append(f"{number:02X}=")
+        out.append("")
+    with open(path, 'w') as f:
+        f.write("\n".join(out))
+    return len(by_number)
+
+
 def write_png(path, width, height, rgb_rows):
     import struct
     import zlib
@@ -788,6 +1096,8 @@ def main():
     ap.add_argument('--trace-only', action='store_true')
     ap.add_argument('--no-bytes', action='store_true')
     ap.add_argument('--chr-bin', action='store_true')
+    ap.add_argument('--tbl')
+    ap.add_argument('--make-tbl')
     a = ap.parse_args()
 
     rom = Rom(a.rom)
@@ -803,6 +1113,9 @@ def main():
         use.load(t)
         ram.load(t)
     ram.build()
+    if a.tbl:
+        TEXT_TABLE.update(load_tbl(a.tbl))
+        print(f"table {a.tbl}: {len(TEXT_TABLE)} entries")
     if a.trace_only:
         dis.work.clear()
         for (c, addr) in dis.traced | cdl.code:
@@ -839,6 +1152,7 @@ def main():
     plans = [ChunkPlan(rom, dis, cdl, use, c) for c in range(rom.chunks)]
     fixed = rom.chunks - 1 if rom.mapper == 4 else rom.fixed if rom.uxrom_like else None
     extend_tables(plans, fixed)
+    mark_sound_data(plans, analyse_routines(rom, plans, fixed, use))
     add_pointer_labels(plans, fixed)
     settle_word_labels(plans)
     mark = bool(cdl.files or use.files)
@@ -857,6 +1171,10 @@ def main():
         else:
             write_chr_source(chr_data, use.tiles, chr_path + ".s")
             out += ['.segment "CHR"', f'    .include "{os.path.basename(chr_path)}.s"', ""]
+        if a.make_tbl:
+            n = write_tbl_draft(chr_data, use.tiles, a.make_tbl)
+            print(f"wrote {a.make_tbl}: {n} background tile numbers to fill in"
+                  + ("" if use.tiles else " (none: the code record has no tiles; run make trace)"))
         drawn = sum(1 for t in use.tiles.values() if t[0])
         print(f"wrote {chr_path}.s and {chr_path}.png: {len(chr_data) // 16} tiles"
               + (f", {drawn} seen drawn" if use.tiles else ""))
