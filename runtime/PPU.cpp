@@ -241,7 +241,6 @@ int PPU::computeSprite0Hit() const
 {
     if ((mask & 0x18) != 0x18 || oam[0] >= 239)
         return -1;
-    int height = (ctrl & 0x20) ? 16 : 8;
     uint8_t tile = oam[1], attr = oam[2];
 
     // The hit needs an opaque background pixel under an opaque sprite pixel.
@@ -291,21 +290,29 @@ int PPU::computeSprite0Hit() const
         return (((p[0] | p[8]) >> bit) & 1) != 0;
     };
 
+    // The sprite's size and pattern table come from $2000 as it is on that
+    // line, not as the frame left it: a game that moves the sprites to the
+    // other table at its sprite 0 split (Deja Vu) would otherwise
+    // never see the hit when $2002 is read after the split, and its next
+    // wait for the flag to clear falls through while VBlank is still on.
     int firstOpaque = -1;   // where the sprite alone starts (if no overlap is found)
-    for (int row = 0; row < height; row++)
+    for (int row = 0; row < 16; row++)
     {
         int line = oam[0] + 1 + row;
         if (line >= 239) break;
+        stepTo(line);
+        uint8_t lineCtrl = cur.s.ctrl;
+        int height = (lineCtrl & 0x20) ? 16 : 8;
+        if (row >= height) break;
         int r = (attr & 0x80) ? height - 1 - row : row;
         uint16_t base;
         if (height == 16)
             base = ((tile & 1) ? 0x1000 : 0) + ((tile & 0xfe) + (r >= 8 ? 1 : 0)) * 16 + (r & 7);
         else
-            base = ((ctrl & 0x08) ? 0x1000 : 0) + tile * 16 + r;
+            base = ((lineCtrl & 0x08) ? 0x1000 : 0) + tile * 16 + r;
         uint8_t bits = chrRom ? (uint8_t)(chrByte(base, true) | chrByte(base + 8, true))
                               : (uint8_t)(chr[base] | chr[base + 8]);
         if (!bits) continue;
-        stepTo(line);
         for (int col = 0; col < 8; col++)
         {
             int b = (attr & 0x40) ? col : 7 - col;
