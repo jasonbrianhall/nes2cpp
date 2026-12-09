@@ -938,12 +938,42 @@ def tile_pixels(chr_data, t):
     return [[((lo[r] >> (7 - c)) & 1) | (((hi[r] >> (7 - c)) & 1) << 1) for c in range(8)] for r in range(8)]
 
 
+def vim_highlight(tiles):
+    """A Vim command that paints the tile pictures in colour: the palette most
+    tiles were drawn in (greys if the record has none), as GUI hex colours
+    and the nearest 256-colour terminal ones."""
+    from collections import Counter
+    # (palettes whose three colours aren't all different, like the all-$00 one at
+    # power-on before the game sets its colours, would hide the shapes)
+    count = Counter(tuple(p) for _, pals in tiles.values() for p in pals if len(set(p[1:])) == 3)
+    pal = list(count.most_common(1)[0][0]) if count else None
+    rgb = [NES_RGB[c] for c in pal] if pal else [0x000000, 0x606060, 0xa0a0a0, 0xe0e0e0]
+
+    def cterm(v):
+        r, g, b = (v >> 16) & 255, (v >> 8) & 255, v & 255
+        q = lambda x: 0 if x < 48 else 1 if x < 115 else (x - 35) // 40
+        return 16 + 36 * q(r) + 6 * q(g) + q(b)
+    fg0 = 0x808080 if (rgb[0] >> 16) + ((rgb[0] >> 8) & 255) + (rgb[0] & 255) < 384 else 0x404040
+    hl = [f"highlight Tile0 ctermfg={cterm(fg0)} ctermbg={cterm(rgb[0])} guifg=#{fg0:06X} guibg=#{rgb[0]:06X}"]
+    hl += [f"highlight Tile{k} ctermfg={cterm(rgb[k])} ctermbg={cterm(rgb[k])} guifg=#{rgb[k]:06X} guibg=#{rgb[k]:06X}"
+           for k in (1, 2, 3)]
+    cmd = (r":syntax on | syntax match TileRow /^;\s\+[.123]\{8\}/ containedin=ALL contains=Tile0,Tile1,Tile2,Tile3"
+           r" | syntax match Tile0 /\./ contained | syntax match Tile1 /1/ contained"
+           r" | syntax match Tile2 /2/ contained | syntax match Tile3 /3/ contained | " + " | ".join(hl))
+    where = ("the palette most tiles were drawn in: " + ",".join(f"${c:02X}" for c in pal)) if pal else \
+        "greys (no palettes in the code record yet)"
+    return [f"; To see the tiles as pictures in Vim, paste this line as a command (colours: {where};",
+            "; exact with gvim or :set termguicolors, else the nearest 256-colour ones):",
+            "; " + cmd]
+
+
 def write_chr_source(chr_data, tiles, path):
     """The CHR as ca65 source: each tile drawn in a comment over its bytes."""
     out = ["; CHR ROM as source: each tile is drawn as 8x8 colour numbers (. = 0) over its",
            "; 16 bytes (8 low-bit rows, then 8 high-bit rows). 'tile $xx' is its number in",
            "; the 4 KB pattern table it sits in. From the code record: how the game drew it",
-           "; (background / sprite) and the NES colours of each palette it was drawn in.", ""]
+           "; (background / sprite) and the NES colours of each palette it was drawn in.", ";"]
+    out += vim_highlight(tiles) + [""]
     n = len(chr_data) // 16
     t = 0
     while t < n:
