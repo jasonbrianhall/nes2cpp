@@ -44,13 +44,13 @@ reads it; bytes never seen used are marked "; not seen used". I/O registers
 get their usual names (PPUCTRL, PPUDATA, OAMDMA, SQ1_VOL ...).
 
 CHR: the graphics are written as source too (OUT.chr.s, .included from
-OUT.s): every tile is drawn in a comment as 8x8 digits (. = colour 0, 1-3)
+OUT.s): every tile is drawn in a comment as 8x8 digits (. = color 0, 1-3)
 above its 16 bytes, with its number in the pattern table and, from the
 recorder's T lines, whether the game drew it as background or a sprite and
 every palette it was drawn in (a Goomba above ground and underground lists
 both); runs of blank tiles are one .res line. OUT.chr.png is the same as a
 picture, each tile in the first palette it was seen in (tiles never seen drawn
-are grey). --chr-bin keeps the old .incbin of OUT.chr instead.
+are gray). --chr-bin keeps the old .incbin of OUT.chr instead.
 
 RAM: the recorder also notes what RAM bytes hold (its V lines), and they get
 names: joy1/joy2 (built from controller reads), ppuctrl_copy, ppumask_copy,
@@ -216,7 +216,7 @@ class DataUse:
     def __init__(self):
         self.uses = {}
         self.files = []
-        self.tiles = {}       # CHR tile index -> (kind bits: 1 background, 2 sprite; [4 NES colours])
+        self.tiles = {}       # CHR tile index -> (kind bits: 1 background, 2 sprite; [4 NES colors])
         self.calls = set()    # (caller chunk, caller addr, target chunk, target addr, context) from J lines
 
     def load(self, path):
@@ -603,7 +603,7 @@ def body_facts(plan, ins):
     return []
 
 
-def analyse_routines(rom, plans, fixed, use):
+def analyze_routines(rom, plans, fixed, use):
     """Routines (JSR targets, the vectors, calls seen in the code record): who
     calls them, where they run (main code / NMI / IRQ, from the record), what
     hardware they touch themselves, what they call. Also notes the bank each
@@ -933,18 +933,18 @@ KIND_TEXT = {0: 'not seen drawn', 1: 'background', 2: 'sprite', 3: 'background +
 
 
 def tile_pixels(chr_data, t):
-    """8 rows of 8 colour numbers (0-3)."""
+    """8 rows of 8 color numbers (0-3)."""
     lo, hi = chr_data[t * 16:t * 16 + 8], chr_data[t * 16 + 8:t * 16 + 16]
     return [[((lo[r] >> (7 - c)) & 1) | (((hi[r] >> (7 - c)) & 1) << 1) for c in range(8)] for r in range(8)]
 
 
 def vim_highlight(tiles):
-    """A Vim command that paints the tile pictures in colour: the palette most
-    tiles were drawn in (greys if the record has none), as GUI hex colours
-    and the nearest 256-colour terminal ones."""
+    """A Vim command that paints the tile pictures in color: the palette most
+    tiles were drawn in (grays if the record has none), as GUI hex colors
+    and the nearest 256-color terminal ones."""
     from collections import Counter
-    # (palettes whose three colours aren't all different, like the all-$00 one at
-    # power-on before the game sets its colours, would hide the shapes)
+    # (palettes whose three colors aren't all different, like the all-$00 one at
+    # power-on before the game sets its colors, would hide the shapes)
     count = Counter(tuple(p) for _, pals in tiles.values() for p in pals if len(set(p[1:])) == 3)
     pal = list(count.most_common(1)[0][0]) if count else None
     rgb = [NES_RGB[c] for c in pal] if pal else [0x000000, 0x606060, 0xa0a0a0, 0xe0e0e0]
@@ -961,18 +961,18 @@ def vim_highlight(tiles):
            r" | syntax match Tile0 /\./ contained | syntax match Tile1 /1/ contained"
            r" | syntax match Tile2 /2/ contained | syntax match Tile3 /3/ contained | " + " | ".join(hl))
     where = ("the palette most tiles were drawn in: " + ",".join(f"${c:02X}" for c in pal)) if pal else \
-        "greys (no palettes in the code record yet)"
-    return [f"; To see the tiles as pictures in Vim, paste this line as a command (colours: {where};",
-            "; exact with gvim or :set termguicolors, else the nearest 256-colour ones):",
+        "grays (no palettes in the code record yet)"
+    return [f"; To see the tiles as pictures in Vim, paste this line as a command (colors: {where};",
+            "; exact with gvim or :set termguicolors, else the nearest 256-color ones):",
             "; " + cmd]
 
 
 def write_chr_source(chr_data, tiles, path):
     """The CHR as ca65 source: each tile drawn in a comment over its bytes."""
-    out = ["; CHR ROM as source: each tile is drawn as 8x8 colour numbers (. = 0) over its",
+    out = ["; CHR ROM as source: each tile is drawn as 8x8 color numbers (. = 0) over its",
            "; 16 bytes (8 low-bit rows, then 8 high-bit rows). 'tile $xx' is its number in",
            "; the 4 KB pattern table it sits in. From the code record: how the game drew it",
-           "; (background / sprite) and the NES colours of each palette it was drawn in.", ";"]
+           "; (background / sprite) and the NES colors of each palette it was drawn in.", ";"]
     out += vim_highlight(tiles) + [""]
     n = len(chr_data) // 16
     t = 0
@@ -993,7 +993,7 @@ def write_chr_source(chr_data, tiles, path):
         kind, palettes = tiles.get(t, (0, []))
         head = f"; tile ${t % 256:02X}  (${t * 16:05X})  {KIND_TEXT[kind]}"
         if palettes:
-            head += ("  colours " if len(palettes) == 1 else f"  {len(palettes)} palettes: ") + \
+            head += ("  colors " if len(palettes) == 1 else f"  {len(palettes)} palettes: ") + \
                 " / ".join(",".join(f"${c:02X}" for c in pal) for pal in palettes)
         out.append(head)
         for row in tile_pixels(chr_data, t):
@@ -1087,7 +1087,7 @@ def write_png(path, width, height, rgb_rows):
 
 def write_chr_png(chr_data, tiles, path, scale=2):
     """Tile sheet: one row per 8 KB bank (two 16x16-tile pattern tables side by
-    side), tiles in the colours they were drawn in, unseen ones grey, a grid
+    side), tiles in the colors they were drawn in, unseen ones gray, a grid
     between tiles."""
     n = len(chr_data) // 16
     banks = max(1, (n + 511) // 512)
@@ -1097,14 +1097,14 @@ def write_chr_png(chr_data, tiles, path, scale=2):
     height = banks * (16 * cell + gap) + 1
     grid = (40, 40, 48)
     img = [bytearray(bytes(grid) * width) for _ in range(height)]
-    greys = [(0, 0, 0), (96, 96, 96), (160, 160, 160), (224, 224, 224)]
+    grays = [(0, 0, 0), (96, 96, 96), (160, 160, 160), (224, 224, 224)]
     for t in range(n):
         bank, page, idx = t // 512, (t // 256) % 2, t % 256
         x0 = page * (16 * cell + gap) + (idx % 16) * cell + 1
         y0 = bank * (16 * cell + gap) + (idx // 16) * cell + 1
         kind, palettes = tiles.get(t, (0, []))
         colors = palettes[0] if palettes else None        # the first palette it was seen in
-        pal = [((NES_RGB[c] >> 16) & 255, (NES_RGB[c] >> 8) & 255, NES_RGB[c] & 255) for c in colors] if colors else greys
+        pal = [((NES_RGB[c] >> 16) & 255, (NES_RGB[c] >> 8) & 255, NES_RGB[c] & 255) for c in colors] if colors else grays
         for r, row in enumerate(tile_pixels(chr_data, t)):
             for c, p in enumerate(row):
                 rgb = pal[p]
@@ -1182,7 +1182,7 @@ def main():
     plans = [ChunkPlan(rom, dis, cdl, use, c) for c in range(rom.chunks)]
     fixed = rom.chunks - 1 if rom.mapper == 4 else rom.fixed if rom.uxrom_like else None
     extend_tables(plans, fixed)
-    mark_sound_data(plans, analyse_routines(rom, plans, fixed, use))
+    mark_sound_data(plans, analyze_routines(rom, plans, fixed, use))
     add_pointer_labels(plans, fixed)
     settle_word_labels(plans)
     mark = bool(cdl.files or use.files)

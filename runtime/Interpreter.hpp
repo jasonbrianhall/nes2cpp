@@ -42,8 +42,8 @@ public:
     // each routine runs
     void call(int chunk, int address, int targetChunk, int target, const char* context);
     // A CHR ROM tile (16-byte index) drawn as background (kind 1) and/or a
-    // sprite (2), and the four NES colours it was drawn in: one "T tile kind
-    // colours" line per palette seen (up to MAX_TILE_PALETTES, first seen first)
+    // sprite (2), and the four NES colors it was drawn in: one "T tile kind
+    // colors" line per palette seen (up to MAX_TILE_PALETTES, first seen first)
     void tile(uint32_t index, uint8_t kind, const uint8_t colors[4]);
 
     bool hasChanges() const { return changed; }

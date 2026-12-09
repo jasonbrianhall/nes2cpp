@@ -8581,6 +8581,8 @@ D 0 F39F oam3 3B
 D 0 F39F oam3 3C
 D 0 F39F oam3 3D
 D 0 F39F read 0:CAE6
+D 0 F3A0 oam3 3A
+D 0 F3A0 oam3 3B
 D 0 F3A0 read 0:CAD3
 D 0 F3A1 read 0:CAE1
 D 0 F3A2 oam3 3A
@@ -10093,6 +10095,8 @@ D 0 F5CC oam1 1E
 D 0 F5CC oam1 1F
 D 0 F5CC oam1 20
 D 0 F5CC oam1 21
+D 0 F5CC oam1 22
+D 0 F5CC oam1 23
 D 0 F5CC oam1 24
 D 0 F5CC oam1 25
 D 0 F5CC oam1 26

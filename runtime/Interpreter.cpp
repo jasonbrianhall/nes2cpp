@@ -114,7 +114,7 @@ bool CodeLog::save()
     FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) { std::fprintf(stderr, "cannot write %s\n", path.c_str()); return false; }
     std::fprintf(f, "# nes2cpp code record: C = instruction, E = entry point (chunk, address), "
-                    "D = what data was used for, V = what a RAM byte holds, J = a call as it ran, T = CHR tile drawn (1 background, 2 sprite) and its colours "
+                    "D = what data was used for, V = what a RAM byte holds, J = a call as it ran, T = CHR tile drawn (1 background, 2 sprite) and its colors "
                     "(tools/trace2asm.py)\n");
     for (uint32_t k : code) std::fprintf(f, "C %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
     for (uint32_t k : entries) std::fprintf(f, "E %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));

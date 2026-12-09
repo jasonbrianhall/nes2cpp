@@ -186,10 +186,10 @@ data it didn't see used that way. Only your table is used. Play more of the
 game in the recorder and more of the data gets marked.
 
 The graphics come out readable too: `game.chr.s` (included by `game.s`) draws
-every tile as 8x8 colour numbers in a comment over its bytes, says whether the
+every tile as 8x8 color numbers in a comment over its bytes, says whether the
 game drew it as background or a sprite and every palette it was drawn in, and
 folds runs of blank tiles into one line; `game.chr.png` is a tile sheet in the
-first palette each tile was seen in (tiles you haven't seen drawn are grey). `--chr-bin` (or
+first palette each tile was seen in (tiles you haven't seen drawn are gray). `--chr-bin` (or
 `ASMFLAGS=--chr-bin`) includes the raw `game.chr` instead.
 
 `--trace-only` treats only code that actually ran (trace or CDL) as code;

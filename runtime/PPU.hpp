@@ -91,7 +91,7 @@ public:
     bool lightAt(int x, int y, int cycle);
 
     // Recorder (make trace): which CHR ROM tiles get drawn, as background
-    // (kind 1) or sprite (2), and the colours of the last palette used.
+    // (kind 1) or sprite (2), and the colors of the last palette used.
     // Off (empty) in converted games.
     struct TileUse { uint8_t kind; uint8_t colors[4]; };
     void trackTiles() { if (!chrIsRam && tileUse.empty()) tileUse.assign((chrRom ? chrRomSize : sizeof(chr)) / 16, TileUse{0, {0, 0, 0, 0}}); }
