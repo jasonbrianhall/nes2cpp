@@ -14,6 +14,7 @@
 # ROMs go through converter/banked.py (mappers 0, 1, 2, 3, 4, 5, 7, 9). It finds the code
 # statically, helped by a code record you make by playing the game once:
 #   make trace ROM=game.nes           play, Alt+X to quit; saved to game.trace
+#   make asm ROM=game.nes             ca65 source from game.trace: build/game/game.s
 #   make ROM=game.nes                 converts using game.ini + game.trace
 #   CONVERTER=asm                     old path: retrodisasm + converter/main.py (NROM only)
 
@@ -110,7 +111,7 @@ RECORDER := $(OUT)/recorder
 RUNTIME_SRC := $(filter-out runtime/main.cpp,$(wildcard runtime/*.cpp)) runtime/main.cpp
 RUNTIME_HDR := $(wildcard runtime/*.hpp runtime/*.inc)
 
-.PHONY: all dos dos-run run clean distclean example example-dos check-rom tools trace FORCE
+.PHONY: all dos dos-run run clean distclean example example-dos check-rom tools trace asm FORCE
 
 all: check-rom $(BIN)
 
@@ -190,6 +191,20 @@ $(RECORDER): $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) tools/tracer/Recorder.cpp 
 
 trace: check-rom $(RECORDER)
 	NES2CPP_TRACE=$(if $(TRACE_OUT),$(call sq,$(TRACE_OUT)),$(abspath $(firstword $(TRACE)))) NES2CPP_STATE_NAME=$(BIN_NAME)-trace $(RECORDER) $(ARGS)
+
+# ---------------------------------------------------------------- back to assembly
+# ca65 source from the ROM and its code record(s): build/<game>/<game>.s (+ .cfg, .chr).
+# Data is laid out by what the game used it for when the record was made
+# with make trace. ASM_OUT=path.s to put it elsewhere, ASMFLAGS="--trace-only"
+# or "--no-bytes" for trace2asm's options.
+ASM_OUT  ?= $(OUT)/$(GAME).s
+asm: check-rom
+	@mkdir -p $(dir $(ASM_OUT))
+	@test -n "$(wildcard $(TRACE))$(PLAY_TRACE)" || \
+	    echo "no code record ($(TRACE)): only code reachable from the vectors is found. Run make trace ROM=$(ROM) first."
+	$(PYTHON) tools/trace2asm.py $(ROM) $(ASM_OUT) $(foreach t,$(wildcard $(TRACE)),--trace $(t)) \
+	    $(if $(PLAY_TRACE),--trace $(PLAY_TRACE)) $(if $(ANNOTATIONS),--ini $(ANNOTATIONS)) $(ASMFLAGS)
+	@echo "rebuild it: cd $(dir $(ASM_OUT)) && ca65 $(notdir $(ASM_OUT)) -o $(notdir $(basename $(ASM_OUT))).o && ld65 -C $(notdir $(basename $(ASM_OUT))).cfg $(notdir $(basename $(ASM_OUT))).o -o rebuilt.nes"
 
 # ---------------------------------------------------------------- MS-DOS (DJGPP + SDL3)
 dos: check-rom $(GEN)/Game.cpp $(ROMDATA)

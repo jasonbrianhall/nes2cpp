@@ -148,7 +148,9 @@ that rebuilds the exact ROM. Traced and statically found code is disassembled
 (per PRG bank, with labels), and everything else is `.byte` data:
 
 ```sh
-python3 tools/trace2asm.py game.nes game.s --trace traces/game.trace   # also game.cfg, game.chr
+make trace ROM=game.nes                                                # play: records code and data use (any mapper)
+make asm ROM=game.nes                                                  # -> build/game/game.s (+ .cfg, .chr)
+python3 tools/trace2asm.py game.nes game.s --trace traces/game.trace   # the same by hand; also game.cfg, game.chr
 ca65 game.s -o game.o && ld65 -C game.cfg game.o -o rebuilt.nes        # identical to game.nes
 ```
 
