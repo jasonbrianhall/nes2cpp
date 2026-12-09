@@ -82,7 +82,7 @@ public:
     // One pass of an idle loop (jmp *, or polling RAM that only an interrupt
     // changes): every pass is the same until tick() reaches its next event, so
     // run all the passes up to it at once. Same cycles as ticking pass by pass.
-    void idle(int loopCycles);
+    void idle(int loopCycles, bool selfLoop = false);   // selfLoop: jmp * (or a branch to itself)
     int nextEventCycle() const;   // first cycle at which tick() does more than count
 
     void code(int mode);          // generated: Game.cpp
@@ -154,7 +154,12 @@ public:
     // Only a return (RTS/RTI, which pull their address with pull16) counts:
     // S alone above the frame isn't enough, as handlers that point S into
     // page 1 and PLA a buffer from it (Yoshi's Cookie) pass the frame too.
-    bool interruptLeft() const { return inNmi && returnedPastFrame; }
+    // An NMI handler that ends in a jump to itself (Rad Racer: TXS, the
+    // frame's work, then jmp $0700) never returns; on the console the next
+    // NMI interrupts that loop. Each NMI here is a C++ call, so they'd nest
+    // until the depth limit and stop: the loop becomes the main program instead.
+    bool interruptLeft() const { return inNmi && (returnedPastFrame || nmiParked); }
+    bool nmiParked = false;                       // idle(n, true) reached inside the NMI handler
     bool returnedPastFrame = false;               // an RTS/RTI in the NMI handler went above its frame
     [[noreturn]] void continueAsMain(int pc);
 

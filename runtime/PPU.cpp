@@ -26,6 +26,7 @@ PPU::PPU(const uint8_t* chrData, bool chrIsRam, Mirroring mirroring)
     std::memset(vram, 0, sizeof(vram));
     std::memset(palette, 0, sizeof(palette));
     std::memset(oam, 0xff, sizeof(oam));
+    frameStart.mirroring = mirroring;
 }
 
 // spread4[n]: the 4 bits of n (MSB first) as 4 bytes of 0/1, leftmost pixel
@@ -180,12 +181,12 @@ void PPU::mmc2Fetched(Mmc2& m, uint16_t address)
     else if ((address & 0xfff8) == 0x1fe8) m.latch[1] = 1;
 }
 
-uint16_t PPU::nametableIndex(uint16_t address) const
+uint16_t PPU::nametableIndex(uint16_t address, Mirroring m)
 {
     address &= 0x0fff;
     int table = address / 0x400;
     int mapped;
-    switch (mirroring)
+    switch (m)
     {
     case Mirroring::Vertical:   mapped = table & 1; break;
     case Mirroring::Horizontal: mapped = table >> 1; break;
@@ -252,6 +253,11 @@ int PPU::computeSprite0Hit() const
     auto stepTo = [&](int line) {
         for (; cur.line <= line; cur.line++)
         {
+            if (cur.line > 0)
+            {
+                while (cur.ei < events.size() && events[cur.ei].cycle < Timing::lineStart(cur.line - 1) + Timing::DOT256)
+                    applyEvent(cur.s, events[cur.ei++]);
+            }
             if (cur.line > 0 && (cur.s.mask & 0x18))
             {
                 uint16_t& vv = cur.s.v;            // vertical increment after the line before
@@ -277,7 +283,7 @@ int PPU::computeSprite0Hit() const
         int px = (st.v & 0x1f) * 8 + st.x + x;            // across two nametables
         int nt = ((st.v >> 10) & 3) ^ ((px >> 8) & 1);
         int coarseX = (px >> 3) & 31, coarseY = (st.v >> 5) & 31, fineY = (st.v >> 12) & 7;
-        uint8_t t = *ntPtr((uint16_t)(0x2000 + nt * 0x400 + coarseY * 32 + coarseX), st.mmc5.nt);
+        uint8_t t = *ntPtr((uint16_t)(0x2000 + nt * 0x400 + coarseY * 32 + coarseX), st);
         uint16_t a = (uint16_t)(((st.ctrl & 0x10) ? 0x1000 : 0) + t * 16 + fineY);
         const uint8_t* p = chrPaged ? pagePtr(st.mmc5, st.ctrl, false, a)
                          : chrRom ? chrHalf(st.mmc2, a >> 12) + (a & 0x0fff) : &chr[a];
@@ -414,7 +420,7 @@ void PPU::startVBlank()
     for (const Event& e : events)
         if (e.reg == 0x2001 && (e.value & 0x18)) rendered = true;
     if (rendered) oamAddr = 0;
-    frameStart = {v, t, fineX, w, ctrl, mask, mmc2, mmc5};
+    frameStart = {v, t, fineX, w, ctrl, mask, mmc2, mmc5, mirroring};
     events.clear();
     frameCounter++;
     vblank = true;
@@ -442,6 +448,9 @@ void PPU::applyEvent(ScrollState& s, const Event& e)
         break;
     case 0xb000: case 0xc000: case 0xd000: case 0xe000:   // MMC2 CHR bank
         s.mmc2.bank[(e.reg - 0xb000) >> 12] = e.value;
+        break;
+    case MIRRORING_EVENT:
+        s.mirroring = (Mirroring)e.value;
         break;
     case 0x5105:                                         // MMC5 nametable slots
         s.mmc5.nt = (uint8_t)e.value;
@@ -527,7 +536,7 @@ bool PPU::sameState(const ScrollState& a, const ScrollState& b)
         && std::memcmp(&a.mmc2, &b.mmc2, sizeof(Mmc2)) == 0
         && std::memcmp(a.mmc5.a, b.mmc5.a, sizeof(a.mmc5.a)) == 0
         && std::memcmp(a.mmc5.b, b.mmc5.b, sizeof(a.mmc5.b)) == 0
-        && a.mmc5.lastB == b.mmc5.lastB && a.mmc5.nt == b.mmc5.nt;
+        && a.mmc5.lastB == b.mmc5.lastB && a.mmc5.nt == b.mmc5.nt && a.mirroring == b.mirroring;
 }
 
 // When a write logged at this cycle takes effect in the picture: -1 before
@@ -658,10 +667,10 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
             ntMapNow = s.mmc5.nt;
             for (int k = 0; k < 4; k++) nametable[k] = mmc5Table(s.mmc5.nt, k);
         }
-        else if (ntMapNow < 0)
+        else if (ntMapNow != (int)s.mirroring)
         {
-            ntMapNow = 0;
-            for (int k = 0; k < 4; k++) nametable[k] = &vram[nametableIndex((uint16_t)(0x2000 + k * 0x400))];
+            ntMapNow = (int)s.mirroring;
+            for (int k = 0; k < 4; k++) nametable[k] = &vram[nametableIndex((uint16_t)(0x2000 + k * 0x400), s.mirroring)];
         }
     };
 
@@ -874,8 +883,10 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
         else
             composeRow(fb + line * 256, lut, bg, sprPix, sprBehind, anySprite, sprLo, sprHi);
 
-        // Advance vertical scroll
-        if (showBg || showSpr)
+        // Advance vertical scroll (dot 256): a $2006 write earlier in the line
+        // (Rad Racer's road, timed for each line) gets this increment too
+        applyUntil(Timing::lineStart(line) + Timing::DOT256);
+        if (s.mask & 0x18)
         {
             if ((s.v & 0x7000) != 0x7000) s.v += 0x1000;
             else

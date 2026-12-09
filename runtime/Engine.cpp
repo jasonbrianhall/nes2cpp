@@ -132,12 +132,13 @@ void Engine::reset()
     inNmi = false;
     nmiDepth = 0;
     returnedPastFrame = false;
+    nmiParked = false;
     nmiPending = false;
     updateJumpCheck();
     returnTop = -1;
     powerOnMapping();
     if (mapper == 3 && !chrRom.empty()) { ppu->chrBankWrite(0, 0, cycle); ppu->chrBankWrite(1, 1, cycle); }
-    if (mapper == 7) ppu->setMirroring(Mirroring::SingleLower);
+    if (mapper == 7) ppu->setMirroring(Mirroring::SingleLower, cycle);
     ppu->writeRegister(0x2000, 0, cycle);
     ppu->writeRegister(0x2001, 0, cycle);
     apu.write(0x4015, 0);
@@ -226,7 +227,7 @@ void Engine::mmc1Apply()
     }
     static const Mirroring mirror[4] = {Mirroring::SingleLower, Mirroring::SingleUpper,
                                         Mirroring::Vertical, Mirroring::Horizontal};
-    ppu->setMirroring(mirror[mmc1Control & 3]);
+    ppu->setMirroring(mirror[mmc1Control & 3], cycle);
 }
 
 // ---------------------------------------------------------------- MMC3
@@ -301,7 +302,7 @@ void Engine::mapperWrite(uint16_t address, uint8_t value)
         case 0x8001: mmc3.reg[mmc3.select & 7] = value; mmc3Apply(); break;
         case 0xa000:
             if (ppu->mirroringMode() != Mirroring::FourScreen)
-                ppu->setMirroring((value & 1) ? Mirroring::Horizontal : Mirroring::Vertical);
+                ppu->setMirroring((value & 1) ? Mirroring::Horizontal : Mirroring::Vertical, cycle);
             break;
         case 0xa001: break;                       // PRG-RAM protect: ignored (always on)
         case 0xc000: mmc3.irqLatch = value; break;
@@ -336,7 +337,7 @@ void Engine::mapperWrite(uint16_t address, uint8_t value)
         case 0xb000: case 0xc000: case 0xd000: case 0xe000:
             ppu->mmc2Write((address >> 12) - 0xb, value & 0x1f, cycle);
             break;
-        case 0xf000: ppu->setMirroring((value & 1) ? Mirroring::Horizontal : Mirroring::Vertical); break;
+        case 0xf000: ppu->setMirroring((value & 1) ? Mirroring::Horizontal : Mirroring::Vertical, cycle); break;
         default: break;
         }
         break;
@@ -354,7 +355,7 @@ void Engine::mapperWrite(uint16_t address, uint8_t value)
         break;
     case 7:
         for (int w = 0; w < 4; w++) mapPrg(w, (value & 0x0f) * 0x8000u + w * 0x2000);
-        ppu->setMirroring((value & 0x10) ? Mirroring::SingleUpper : Mirroring::SingleLower);
+        ppu->setMirroring((value & 0x10) ? Mirroring::SingleUpper : Mirroring::SingleLower, cycle);
         break;
     default:
         break;
@@ -544,6 +545,7 @@ void Engine::run()
             inNmi = false;            // resumePc set by continueAsMain
             nmiDepth = 0;
             returnedPastFrame = false;
+            nmiParked = false;
             inIrq = false;
             updateJumpCheck();
             mode = 2;
@@ -596,8 +598,13 @@ int Engine::nextEventCycle() const
     return at;
 }
 
-void Engine::idle(int loopCycles)
+void Engine::idle(int loopCycles, bool selfLoop)
 {
+    if (selfLoop && inNmi && !inIrq && resumable)
+    {
+        nmiParked = true;    // the caller's next checkpoint (always on in NMI) continues as main
+        return;
+    }
     // Passes that end before the event change nothing; the pass that reaches
     // it ends on the same cycle as when ticking pass by pass.
     int left = nextEventCycle() - cycle;
@@ -816,7 +823,7 @@ void Engine::continueAsMain(int pc)
 namespace
 {
 const char STATE_MAGIC[8] = {'N', '2', 'C', 'S', 'T', 'A', 'T', 'E'};
-const uint32_t STATE_VERSION = 8;   // 6: integer APU phases, 7: APU output high-pass, 8: MMC5 nametables
+const uint32_t STATE_VERSION = 9;   // 6: integer APU phases, 7: APU output high-pass, 8: MMC5 nametables, 9: mirroring per line
 }
 
 void Engine::checkpoint(int pc)
@@ -952,6 +959,7 @@ bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string
     inNmi = false;
     nmiDepth = 0;
     returnedPastFrame = false;
+    nmiParked = false;
     returnTop = -1;
     suspend = false;
     updateJumpCheck();

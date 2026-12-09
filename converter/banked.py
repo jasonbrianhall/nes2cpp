@@ -585,6 +585,14 @@ class Emitter:
             addr = body.next
         return ins.addr == start or ins.addr not in self.labels
 
+    def wait_call(self, ins, target, cycles):
+        """The tick before a jump or taken branch: idle() for a loop that waits for
+        an interrupt; idle(n, true) when it jumps to itself (only an interrupt
+        ever leaves it, which the runtime needs to know inside an NMI handler)."""
+        if not self.idle_loop(ins):
+            return f"tick({cycles});"
+        return f"idle({cycles}, true);" if target == ins.addr else f"idle({cycles});"
+
     def goto(self, ins, target):
         """Jump to target: local goto if it's in this function, else via the dispatcher."""
         dest = self.rom.resolve(ins.chunk, ins.addr, target)
@@ -712,12 +720,11 @@ class Emitter:
                  'bcc': '!c', 'bcs': 'c', 'bne': '!z', 'beq': 'z'}
         if n in conds:
             t = ins.branch_target
-            wait = 'idle' if self.idle_loop(ins) else 'tick'
-            return [f"if ({conds[n]}) {{ {wait}({pending + 3}); {self.goto(ins, t)} }}"], True
+            wait = self.wait_call(ins, t, pending + 3)
+            return [f"if ({conds[n]}) {{ {wait} {self.goto(ins, t)} }}"], True
         if n == 'jmp':
             if m == 'abs':
-                wait = 'idle' if self.idle_loop(ins) else 'tick'
-                return [f"{wait}({pending + 3});", self.goto(ins, ins.operand)], False
+                return [self.wait_call(ins, ins.operand, pending + 3), self.goto(ins, ins.operand)], False
             return [f"tick({pending + 5});", f"return readWordBug(0x{ins.operand:04x});"], False
         if n == 'jsr':
             return [f"tick({pending + 6});", f"push16(0x{(ins.addr + 2) & 0xffff:04x});",

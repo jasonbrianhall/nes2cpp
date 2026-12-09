@@ -267,7 +267,7 @@ int Engine::interpret(int startPc)
         bool selfLoop = target == pc && !nonLocal;
         pc = target;
         entered = nonLocal;
-        if (selfLoop) idle(cycles);
+        if (selfLoop) idle(cycles, true);
         else tick(cycles);
     }
 }

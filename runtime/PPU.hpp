@@ -16,6 +16,7 @@ namespace Timing
     constexpr int PRERENDER = 2273;               // end of VBlank (20 lines)
     constexpr int FIRST_VISIBLE = 2387;           // pre-render line done
     inline int lineStart(int line) { return FIRST_VISIBLE + (int)(line * CYCLES_PER_LINE); }
+    constexpr int DOT256 = 85;                    // CPU cycles from a line's start to dot 256 (vertical increment)
 }
 
 enum class Mirroring { Horizontal, Vertical, FourScreen, SingleLower, SingleUpper };
@@ -39,7 +40,15 @@ public:
     bool nmiEnabled() const { return (ctrl & 0x80) != 0; }
 
     // Mapper hooks
-    void setMirroring(Mirroring m) { if (mirroring != m) { mirroring = m; sprite0Dirty(); } }
+    // Logged like a scroll write: games switch it between lines (Rad Racer's
+    // road is vertically mirrored below the horizon, the rest horizontally)
+    void setMirroring(Mirroring m, int cycle)
+    {
+        if (mirroring == m) return;
+        mirroring = m;
+        sprite0Dirty();
+        events.push_back({cycle, MIRRORING_EVENT, (uint16_t)m});
+    }
     void setChr(const uint8_t* data);   // copy in an 8 KB CHR-ROM bank (CNROM)
     void setChrHalf(int half, const uint8_t* data);   // 4 KB at $0000 or $1000 (MMC1)
     // MMC2 (mapper 9): CHR is two 4 KB halves; each has an $FD and an $FE
@@ -87,7 +96,8 @@ private:
     struct Mmc2 { uint8_t bank[4]; uint8_t latch[2]; };
     // MMC5 CHR pages (1 KB units into the CHR ROM)
     struct Mmc5 { uint16_t a[8], b[8]; bool lastB; uint8_t nt; };   // nt: $5105
-    struct ScrollState { uint16_t v, t; uint8_t x; bool w; uint8_t ctrl, mask; Mmc2 mmc2; Mmc5 mmc5; };
+    struct ScrollState { uint16_t v, t; uint8_t x; bool w; uint8_t ctrl, mask; Mmc2 mmc2; Mmc5 mmc5; Mirroring mirroring; };
+    static constexpr uint16_t MIRRORING_EVENT = 0x4020;   // Event.reg for a mirroring change
 
     uint8_t chr[0x2000];
     bool chrIsRam;
@@ -117,7 +127,13 @@ private:
     const uint8_t* ntPtr(uint16_t address, uint8_t map) const
     {
         if (ntMmc5) return mmc5Table(map, (address >> 10) & 3) + (address & 0x3ff);
-        return &vram[nametableIndex(address)];
+        return &vram[nametableIndex(address, mirroring)];
+    }
+    // ... as the picture shows it at some point of the frame
+    const uint8_t* ntPtr(uint16_t address, const ScrollState& s) const
+    {
+        if (ntMmc5) return mmc5Table(s.mmc5.nt, (address >> 10) & 3) + (address & 0x3ff);
+        return &vram[nametableIndex(address, s.mirroring)];
     }
     // Pattern byte address for a fetch with MMC5 pages
     const uint8_t* pagePtr(const Mmc5& m, uint8_t ctrlNow, bool sprite, uint16_t address) const
@@ -192,7 +208,7 @@ private:
 
     uint8_t readVram(uint16_t address);
     void writeVram(uint16_t address, uint8_t value);
-    uint16_t nametableIndex(uint16_t address) const;
+    static uint16_t nametableIndex(uint16_t address, Mirroring m);
     uint8_t& paletteRef(uint16_t address);
     // Cycle of this frame's sprite-0 hit (-1: none): the first opaque
     // sprite-0 pixel over an opaque background pixel, from the CPU-side

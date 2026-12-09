@@ -179,7 +179,6 @@ the converter's 3rd argument (`*_targets.txt`, `data_labels.txt`, ...).
   at $8000, last bank fixed at $C000), which most games keep; code run in the
   other layouts is interpreted, then translated once it's in a trace. Writes on consecutive cycles
   aren't ignored as on the real chip, and the PRG-RAM disable bit is ignored.
-- MMC2 (mapper 9, Punch-Out!!): a mirroring change applies to the whole frame.
 - MMC3 (mapper 4): the IRQ counter is clocked once per line at a fixed dot
   (260, or 324 when the background uses $1000) rather than from every PPU
   A12 edge, which covers the usual sprite/background layouts; the PRG-RAM
