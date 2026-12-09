@@ -80,6 +80,8 @@ public:
     void mmc5ExramWritten() { sprite0Dirty(); }
     bool renderingOn() const { return (mask & 0x18) != 0; }
     uint8_t control() const { return ctrl; }
+    uint16_t vramAddress() const { return v; }       // the recorder's data log
+    uint8_t oamAddress() const { return oamAddr; }
     Mirroring mirroringMode() const { return mirroring; }
 
     // Zapper light sensor aimed at picture pixel (x, y), at this CPU cycle

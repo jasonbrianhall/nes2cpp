@@ -156,6 +156,16 @@ It also reads Code/Data Logger files from FCEUX or Mesen (`--cdl game.cdl`,
 repeatable, alone or with `--trace`): code they logged counts like traced code
 (marked `C`), and bytes the game read as data get `D<bank>_<addr>` labels where
 instructions use them, with each `.byte` run marked `; data` or `; unused`.
+Traces made with `make trace` also record what the game did with the ROM data
+it read, so the listing lays the data out by use: palettes, nametables and
+attribute tables (with the PPU addresses they went to), sprite data one sprite
+per line, sound data, mapper bank numbers, pointer tables as `.word` (carried
+on past the entries you saw used when the rest point the same way, marked as a
+guess), and jump tables. Each block gets a label for its kind (`Pal12_841A`,
+`Spr12_993E`, `Ptr0_8024`, `Jmp12_8000`) and a comment naming the code that
+reads it, and I/O registers get their names (`sta PPUDATA`). Play more of the
+game in the recorder and more of the data gets marked.
+
 `--trace-only` treats only code that actually ran (trace or CDL) as code;
 `--no-bytes` leaves the data out (read-only listing).
 

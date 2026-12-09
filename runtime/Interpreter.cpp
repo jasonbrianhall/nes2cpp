@@ -31,8 +31,16 @@ CodeLog::CodeLog(const std::string& p, bool v) : path(p), verbose(v)
         int chunk;
         unsigned address;
         while (std::fgets(line, sizeof(line), f))
-            if (std::sscanf(line, "%c %d %x", &kind, &chunk, &address) == 3)
+        {
+            if (line[0] == 'D' && line[1] == ' ')
+            {
+                std::string d(line);
+                while (!d.empty() && (d.back() == '\n' || d.back() == '\r')) d.pop_back();
+                dataUses.insert(d);
+            }
+            else if (std::sscanf(line, "%c %d %x", &kind, &chunk, &address) == 3 && (kind == 'C' || kind == 'E'))
                 (kind == 'E' ? entries : code).insert(key(chunk, (int)address));
+        }
         std::fclose(f);
     }
     loaded = code.size();
@@ -45,6 +53,13 @@ CodeLog::~CodeLog()
 {
     save();
     if (activeLog == this) activeLog = nullptr;
+}
+
+void CodeLog::data(int chunk, int address, const char* kind, const char* detail)
+{
+    char line[96];
+    std::snprintf(line, sizeof(line), *detail ? "D %d %04X %s %s" : "D %d %04X %s", chunk, address & 0xffff, kind, detail);
+    if (dataUses.insert(line).second) changed = true;
 }
 
 void CodeLog::ram(int address)
@@ -63,9 +78,11 @@ bool CodeLog::save()
 #endif
     FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) { std::fprintf(stderr, "cannot write %s\n", path.c_str()); return false; }
-    std::fprintf(f, "# nes2cpp code record: C = instruction, E = entry point (chunk, address)\n");
+    std::fprintf(f, "# nes2cpp code record: C = instruction, E = entry point (chunk, address), "
+                    "D = what data was used for (tools/trace2asm.py)\n");
     for (uint32_t k : code) std::fprintf(f, "C %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
     for (uint32_t k : entries) std::fprintf(f, "E %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
+    for (const std::string& d : dataUses) std::fprintf(f, "%s\n", d.c_str());
     bool ok = std::fclose(f) == 0;
     if (ok)
     {
@@ -99,6 +116,19 @@ const RawOp rawOps[256] = {
 
 struct Op { Mn mn; Mode mode; uint8_t cycles; };
 Op ops[256];
+
+// Recorder data log: where each value came from. A source is the ROM byte
+// it was read from, (chunk << 16) | CPU address (never 0, as ROM is at
+// $8000+), carried through the registers, RAM, cartridge RAM and the stack,
+// so a table copied to RAM and sent to the PPU later still counts.
+struct Flow
+{
+    uint32_t a = 0, x = 0, y = 0;
+    uint32_t ram[0x800] = {};
+    uint32_t wram[0x2000] = {};
+    int oamPage = -1;                 // the page last sent with $4014
+};
+Flow flow;
 
 void initOps()
 {
@@ -184,6 +214,7 @@ int Engine::interpret(int startPc)
         case ABY: next += 3; ea = (uint16_t)(abs + registerY); break;
         }
         auto operand = [&]() -> uint8_t { return op.mode == IMM ? lo : readData(ea); };
+        if (codeLog && codeLog->tracksData()) trackData(op.mn, op.mode, pc, lo, abs, ea);
         int cycles = op.cycles;
         uint16_t target = next;
         bool nonLocal = false;    // RTS / JMP (ind)
@@ -269,5 +300,156 @@ int Engine::interpret(int startPc)
         entered = nonLocal;
         if (selfLoop) idle(cycles, true);
         else tick(cycles);
+    }
+}
+
+// ---------------------------------------------------------------- data log
+// Called before each instruction runs (recorder only): follows ROM data
+// into registers and memory, and logs it where it ends up somewhere that
+// says what it is (PPU, OAM, APU, mapper) or is used as an address.
+void Engine::trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t abs, uint16_t ea)
+{
+    Flow& f = flow;
+    Mn mn = (Mn)mnemonic;
+    Mode md = (Mode)mode;
+    auto romKey = [&](uint16_t at) -> uint32_t { return ((uint32_t)chunkFor(at) << 16) | at; };
+    auto srcOf = [&](uint16_t at) -> uint32_t {
+        if (at >= 0x8000) return romKey(at);
+        if (at < 0x2000) return f.ram[at & 0x7ff];
+        if (at >= 0x6000) return f.wram[at - 0x6000];
+        return 0;
+    };
+    auto log = [&](uint32_t src, const char* kind, const char* detail = "") {
+        if (src) codeLog->data((int)(src >> 16), (int)(src & 0xffff), kind, detail);
+    };
+    auto keyText = [](uint32_t k, char* buf, size_t n) {
+        std::snprintf(buf, n, "%u:%04X", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
+    };
+    // An address made of two sourced bytes: log both halves with their partner
+    auto pointer = [&](uint32_t sLo, uint32_t sHi, const char* kLo, const char* kHi, uint16_t value) {
+        char d[48], other[16];
+        if (sLo)
+        {
+            if (sHi) keyText(sHi, other, sizeof other); else std::snprintf(other, sizeof other, "-");
+            std::snprintf(d, sizeof d, "%s %04X", other, value);
+            log(sLo, kLo, d);
+        }
+        if (sHi)
+        {
+            if (sLo) keyText(sLo, other, sizeof other); else std::snprintf(other, sizeof other, "-");
+            std::snprintf(d, sizeof d, "%s %04X", other, value);
+            log(sHi, kHi, d);
+        }
+    };
+    auto taintAt = [&](uint16_t at) -> uint32_t& {
+        static uint32_t none;
+        none = 0;
+        if (at < 0x2000) return f.ram[at & 0x7ff];
+        if (at >= 0x6000 && at < 0x8000) return f.wram[at - 0x6000];
+        return none;
+    };
+    bool memOperand = md != IMP && md != ACC && md != IMM && md != REL;
+
+    // Data read from ROM (not an instruction fetch): who reads it
+    bool reads = memOperand && ((mn >= LDA && mn <= LDY) || (mn >= ADC && mn <= BIT) || (mn >= INC && mn <= DEC) ||
+                                (mn >= ASL && mn <= ROR));
+    if (reads && ea >= 0x8000)
+    {
+        char d[16];
+        std::snprintf(d, sizeof d, "%u:%04X", (unsigned)chunkFor(pc), pc);
+        log(romKey(ea), "read", d);
+    }
+    // Indirect addressing: the two pointer bytes came from somewhere
+    if (md == IZY || md == IZX)
+    {
+        uint8_t p = md == IZY ? lo : (uint8_t)(lo + registerX);
+        uint16_t value = (uint16_t)(readData(p) | (readData((uint8_t)(p + 1)) << 8));
+        pointer(f.ram[p], f.ram[(uint8_t)(p + 1)], "ptrlo", "ptrhi", value);
+    }
+    uint32_t src = md == IMM ? 0 : memOperand ? srcOf(ea) : 0;
+
+    auto store = [&](uint32_t s, uint8_t value) {
+        if (ea < 0x2000 || (ea >= 0x6000 && ea < 0x8000))
+        {
+            taintAt(ea) = s;
+            if (s && ea < 0x2000 && f.oamPage >= 0 && ((ea & 0x7ff) >> 8) == f.oamPage)
+            {
+                char k[8];
+                std::snprintf(k, sizeof k, "oam%d", ea & 3);
+                char d[8];
+                std::snprintf(d, sizeof d, "%02X", (ea & 0xff) >> 2);
+                log(s, k, d);
+            }
+            return;
+        }
+        if (ea == 0x4014) { f.oamPage = value < 0x20 ? (value & 7) : -1; return; }
+        if (!s) return;
+        char d[16];
+        if (ea >= 0x2000 && ea < 0x4000)
+        {
+            uint16_t reg = 0x2000 | (ea & 7);
+            if (reg == 0x2007)
+            {
+                uint16_t v = ppu->vramAddress() & 0x3fff;
+                std::snprintf(d, sizeof d, "%04X", v);
+                log(s, v < 0x2000 ? "chr" : v >= 0x3f00 ? "pal" : (v & 0x3ff) >= 0x3c0 ? "attr" : "nt", d);
+            }
+            else if (reg == 0x2004)
+            {
+                char k[8];
+                std::snprintf(k, sizeof k, "oam%d", ppu->oamAddress() & 3);
+                std::snprintf(d, sizeof d, "%02X", ppu->oamAddress() >> 2);
+                log(s, k, d);
+            }
+            else { std::snprintf(d, sizeof d, "%04X", reg); log(s, "ppu", d); }
+        }
+        else if (ea >= 0x4000 && ea < 0x4018 && ea != 0x4014 && ea != 0x4016)
+        {
+            std::snprintf(d, sizeof d, "%04X", ea);
+            log(s, "apu", d);
+        }
+        else if (ea >= 0x8000)
+        {
+            std::snprintf(d, sizeof d, "%04X", ea);
+            log(s, "mapper", d);
+        }
+    };
+
+    switch (mn)
+    {
+    case LDA: f.a = src; break;
+    case LDX: f.x = src; break;
+    case LDY: f.y = src; break;
+    case ADC: case SBC: case AND: case ORA: case EOR: if (!f.a) f.a = src; break;
+    case STA: store(f.a, registerA); break;
+    case STX: store(f.x, registerX); break;
+    case STY: store(f.y, registerY); break;
+    case TAX: f.x = f.a; break;
+    case TAY: f.y = f.a; break;
+    case TXA: f.a = f.x; break;
+    case TYA: f.a = f.y; break;
+    case TSX: f.x = 0; break;
+    case PHA: f.ram[0x100 | registerS] = f.a; break;
+    case PLA: f.a = f.ram[0x100 | (uint8_t)(registerS + 1)]; break;
+    case PHP: f.ram[0x100 | registerS] = 0; break;
+    case JSR: f.ram[0x100 | registerS] = 0; f.ram[0x100 | (uint8_t)(registerS - 1)] = 0; break;
+    case RTS:
+    {
+        // A jump table: pushed address - 1 from ROM, then RTS
+        uint8_t sl = (uint8_t)(registerS + 1), sh = (uint8_t)(registerS + 2);
+        uint16_t value = (uint16_t)(ram[0x100 | sl] | (ram[0x100 | sh] << 8));
+        pointer(f.ram[0x100 | sl], f.ram[0x100 | sh], "rtslo", "rtshi", value);
+        f.ram[0x100 | sl] = f.ram[0x100 | sh] = 0;
+        break;
+    }
+    case JMP:
+        if (md == IND)
+        {
+            uint16_t hiAt = (uint16_t)((abs & 0xff00) | ((abs + 1) & 0xff));   // page-wrap bug
+            uint16_t value = (uint16_t)(readData(abs) | (readData(hiAt) << 8));
+            pointer(srcOf(abs), srcOf(hiAt), "jmplo", "jmphi", value);
+        }
+        break;
+    default: break;   // INC/DEC/shifts on memory keep its source
     }
 }

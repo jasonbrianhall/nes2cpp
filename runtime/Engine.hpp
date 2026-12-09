@@ -109,6 +109,7 @@ public:
     // Runs 6502 code from pc until it reaches native code (returns that
     // address) or RTI (returns RTI_RESULT)
     int interpret(int pc);
+    void trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t abs, uint16_t ea);   // recorder
     // Where interpreted ROM code is logged, so the next build translates it
     CodeLog* codeLog = nullptr;
 

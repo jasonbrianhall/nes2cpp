@@ -29,6 +29,17 @@ Options:
   --no-bytes     skip the .byte data between code (a smaller, read-only listing;
                  it will no longer reassemble)
 
+Data use: a .trace made by the recorder (make trace) also says what the game
+did with the ROM data it read (its "D" lines), and the data is laid out by
+that: palettes, nametables and attribute tables (with the PPU address they
+went to), sprite (OAM) data four bytes a line, sound register data, PPU
+addresses, mapper bank numbers, pointer tables as .word (split low/high
+tables marked), and jump tables (JMP (ptr) and the push-and-RTS kind, whose
+entries are the target - 1). Each block gets a label named after its kind
+(Pal12_841A, Spr12_993E, Ptr0_8024, Jmp12_8000 ...) and a comment saying who
+reads it; bytes never seen used are marked "; not seen used". I/O registers
+get their usual names (PPUCTRL, PPUDATA, OAMDMA, SQ1_VOL ...).
+
 Comments show where each instruction came from: "; T" = seen in the trace,
 "; C" = flagged as code in the CDL, "; S" = found statically from those, the
 vectors and the .ini.
@@ -125,6 +136,82 @@ class Cdl:
         print(f"CDL {path}: {n_code} instructions, {n_data} data bytes")
 
 
+# Data kinds from the trace's D lines, strongest first: a byte used several
+# ways is shown as the first that applies
+KINDS = [
+    # (name, label prefix, D-line kinds)
+    ('jump', 'Jmp', ('jmplo', 'jmphi')),
+    ('rtsjump', 'Jmp', ('rtslo', 'rtshi')),
+    ('pointer', 'Ptr', ('ptrlo', 'ptrhi')),
+    ('sprite', 'Spr', ('oam0', 'oam1', 'oam2', 'oam3')),
+    ('palette', 'Pal', ('pal',)),
+    ('attributes', 'Attr', ('attr',)),
+    ('nametable', 'Nt', ('nt',)),
+    ('chr', 'Chr', ('chr',)),
+    ('sound', 'Snd', ('apu',)),
+    ('ppu', 'Vaddr', ('ppu',)),
+    ('banks', 'Bank', ('mapper',)),
+    ('data', 'D', ('read',)),
+]
+KIND_OF = {k: name for name, _, ks in KINDS for k in ks}
+PREFIX = {name: pre for name, pre, _ in KINDS}
+RANK = {name: i for i, (name, _, _) in enumerate(KINDS)}
+
+IO_NAMES = {
+    0x2000: 'PPUCTRL', 0x2001: 'PPUMASK', 0x2002: 'PPUSTATUS', 0x2003: 'OAMADDR', 0x2004: 'OAMDATA',
+    0x2005: 'PPUSCROLL', 0x2006: 'PPUADDR', 0x2007: 'PPUDATA',
+    0x4000: 'SQ1_VOL', 0x4001: 'SQ1_SWEEP', 0x4002: 'SQ1_LO', 0x4003: 'SQ1_HI',
+    0x4004: 'SQ2_VOL', 0x4005: 'SQ2_SWEEP', 0x4006: 'SQ2_LO', 0x4007: 'SQ2_HI',
+    0x4008: 'TRI_LINEAR', 0x400A: 'TRI_LO', 0x400B: 'TRI_HI',
+    0x400C: 'NOISE_VOL', 0x400E: 'NOISE_LO', 0x400F: 'NOISE_HI',
+    0x4010: 'DMC_FREQ', 0x4011: 'DMC_RAW', 0x4012: 'DMC_START', 0x4013: 'DMC_LEN',
+    0x4014: 'OAMDMA', 0x4015: 'SND_CHN', 0x4016: 'JOY1', 0x4017: 'JOY2',
+}
+OAM_FIELDS = ['Y', 'tile', 'attr', 'X']
+
+
+class DataUse:
+    """The trace's D lines: (chunk, addr) -> {kind: set(detail)}."""
+
+    def __init__(self):
+        self.uses = {}
+        self.files = []
+
+    def load(self, path):
+        n = 0
+        for line in open(path):
+            f = line.split()
+            if len(f) < 4 or f[0] != 'D':
+                continue
+            key = (int(f[1]), int(f[2], 16))
+            self.uses.setdefault(key, {}).setdefault(f[3], set()).add(' '.join(f[4:]))
+            n += 1
+        if n:
+            self.files.append(path)
+            print(f"data use {path}: {n} entries, {len(self.uses)} bytes")
+
+    def in_chunk(self, chunk, base, size):
+        """{addr: {kind: details}} with addresses moved into this chunk's window."""
+        out = {}
+        for (c, a), kinds in self.uses.items():
+            if c != chunk:
+                continue
+            a = base + (a - 0x8000) % size if a >= 0x8000 else a
+            d = out.setdefault(a, {})
+            for k, v in kinds.items():
+                d.setdefault(k, set()).update(v)
+        return out
+
+
+def kind_of(kinds):
+    best = None
+    for k in kinds:
+        name = KIND_OF.get(k)
+        if name and (best is None or RANK[name] < RANK[best]):
+            best = name
+    return best
+
+
 def fmt_operand(ins, label_of):
     m, lo, w = ins.mode, ins.lo, ins.operand
 
@@ -132,6 +219,8 @@ def fmt_operand(ins, label_of):
         name = label_of(a)
         if name:
             return name
+        if not zp and a in IO_NAMES:
+            return IO_NAMES[a]
         if zp:
             return f"${a:02X}"
         # force absolute addressing so ca65 doesn't shrink $00xx to zero page
@@ -147,47 +236,193 @@ def fmt_operand(ins, label_of):
     }[m]
 
 
-def emit_chunk(rom, dis, cdl, chunk, want_bytes, out):
-    code = {a: ins for (c, a), ins in dis.code.items() if c == chunk}
-    base, data = chunk_layout(rom, chunk, list(code))
-    end = base + len(data)
-    code = {a: i for a, i in code.items() if base <= a and a + i.size <= end}
+class ChunkPlan:
+    """What one PRG chunk holds: its window, instructions and labels."""
 
-    # Code at overlapping addresses (e.g. "bit $xxxx" skip tricks): keep the
-    # first instruction, the other start becomes a label on .byte data
-    starts = []
-    covered = -1
-    for a in sorted(code):
-        if a < covered:
-            continue
-        starts.append(a)
-        covered = a + code[a].size
-    kept = {a: code[a] for a in starts}
+    def __init__(self, rom, dis, cdl, use, chunk):
+        self.chunk = chunk
+        code = {a: ins for (c, a), ins in dis.code.items() if c == chunk}
+        self.base, self.data = chunk_layout(rom, chunk, list(code))
+        self.end = self.base + len(self.data)
+        self.code = {a: i for a, i in code.items() if self.base <= a and a + i.size <= self.end}
 
-    labels = set(dis.entries.get(chunk, ())) & set(kept)
-    for ins in kept.values():
-        tgt = ins.branch_target if ins.name in BRANCHES else (
-            ins.operand if ins.name in ('jmp', 'jsr') and ins.mode == 'abs' else None)
-        if tgt is not None and tgt in kept:
-            labels.add(tgt)
+        # Code at overlapping addresses (e.g. "bit $xxxx" skip tricks): keep the
+        # first instruction, the other start becomes a label on .byte data
+        starts = []
+        covered = -1
+        for a in sorted(self.code):
+            if a < covered:
+                continue
+            starts.append(a)
+            covered = a + self.code[a].size
+        self.kept = {a: self.code[a] for a in starts}
 
-    # data the CDL saw read, where an instruction in this chunk points at it
-    data_read = {a for (c, a) in cdl.data if c == chunk}
-    in_code = set()
-    for ins in kept.values():
-        in_code.update(range(ins.addr, ins.next))
-    data_labels = set()
-    for ins in kept.values():
-        if ins.mode == 'ind' or (ins.mode in ('abs', 'abx', 'aby') and ins.name not in ('jmp', 'jsr')):
-            if ins.operand in data_read and ins.operand not in in_code and base <= ins.operand < end:
-                data_labels.add(ins.operand)
+        self.labels = set(dis.entries.get(chunk, ())) & set(self.kept)
+        for ins in self.kept.values():
+            tgt = ins.branch_target if ins.name in BRANCHES else (
+                ins.operand if ins.name in ('jmp', 'jsr') and ins.mode == 'abs' else None)
+            if tgt is not None and tgt in self.kept:
+                self.labels.add(tgt)
 
-    def label_of(a):
-        if a in labels:
-            return f"L{chunk}_{a:04X}"
-        if a in data_labels:
-            return f"D{chunk}_{a:04X}"
+        self.in_code = set()
+        for ins in self.kept.values():
+            self.in_code.update(range(ins.addr, ins.next))
+
+        # What the data bytes were used for (trace D lines), and which the CDL saw read
+        self.uses = {a: k for a, k in use.in_chunk(chunk, self.base, len(self.data)).items()
+                     if self.base <= a < self.end and a not in self.in_code}
+        self.data_read = {a for (c, a) in cdl.data if c == chunk} | set(self.uses)
+        self.kind = {a: kind_of(k) for a, k in self.uses.items()}
+
+        # Data labels: where instructions point at read data
+        self.data_labels = set()
+        for ins in self.kept.values():
+            if ins.mode == 'ind' or (ins.mode in ('abs', 'abx', 'aby') and ins.name not in ('jmp', 'jsr')):
+                if (ins.operand in self.data_read and ins.operand not in self.in_code
+                        and self.base <= ins.operand < self.end):
+                    self.data_labels.add(ins.operand)
+
+        # Pointer pairs stored low byte first: emitted as .word
+        self.words = {}       # addr -> kind ('pointer', 'jump', 'rtsjump')
+        for a, kinds in self.uses.items():
+            for lo_kind, hi_kind, name in (('ptrlo', 'ptrhi', 'pointer'), ('jmplo', 'jmphi', 'jump'),
+                                           ('rtslo', 'rtshi', 'rtsjump')):
+                hi = self.uses.get(a + 1, {})
+                if lo_kind in kinds and hi_kind in hi and a + 1 < self.end and a + 1 not in self.in_code:
+                    partners = {d.split()[0] for d in kinds[lo_kind]}
+                    if any(p.split(':')[-1].upper() == f"{a + 1:04X}" for p in partners):
+                        self.words[a] = name
+                        break
+        # a word must not overlap the previous one
+        last = -2
+        for a in sorted(self.words):
+            if a <= last:
+                del self.words[a]
+            else:
+                last = a + 1
+
+    def word_value(self, a):
+        return self.data[a - self.base] | (self.data[a + 1 - self.base] << 8)
+
+    def label_of(self, a):
+        if a in self.labels:
+            return f"L{self.chunk}_{a:04X}"
+        if a in self.data_labels:
+            if a - 1 in self.words:          # the high byte of a .word: name it from its start
+                self.data_labels.add(a - 1)
+                return f"{self.label_of(a - 1)}+1"
+            return f"{PREFIX.get(self.kind.get(a), 'D')}{self.chunk}_{a:04X}"
         return None
+
+
+def extend_tables(plans, fixed):
+    """Carry a pointer or jump table on past the entries the game was seen
+    using, while the next words look like more of the same: jump entries that
+    land on known code, pointers into the same 8 KB window as the seen ones.
+    These are marked as guesses."""
+    for plan in plans:
+        plan.guessed = set()
+        for a in sorted(plan.words):
+            kind = plan.words[a]
+            if (a + 2) in plan.words or a in plan.guessed:
+                continue
+            seen = [plan.word_value(b) for b in plan.words if plan.words[b] == kind]
+            windows = {v >> 13 for v in seen}
+            b = a + 2
+            while (b + 1 < plan.end and b not in plan.uses and b + 1 not in plan.uses and b not in plan.in_code
+                   and b + 1 not in plan.in_code and b not in plan.data_labels and b not in plan.words):
+                value = plan.word_value(b) + (1 if kind == 'rtsjump' else 0)
+                if kind in ('jump', 'rtsjump'):
+                    ok = any(p is not None and value in p.kept
+                             for p in (plan, plans[fixed] if fixed is not None else None))
+                else:
+                    ok = value >= 0x8000 and (value >> 13) in windows
+                if not ok:
+                    break
+                plan.words[b] = kind
+                plan.guessed.add(b)
+                b += 2
+
+
+def add_pointer_labels(plans, fixed):
+    """Label what pointer and jump tables point at (same chunk, or the fixed bank)."""
+    for plan in plans:
+        for a, kind in plan.words.items():
+            target = plan.word_value(a) + (1 if kind == 'rtsjump' else 0)
+            for p in (plan, plans[fixed] if fixed is not None else None):
+                if p is None or not p.base <= target < p.end:
+                    continue
+                if target in p.kept:
+                    p.labels.add(target)
+                elif target not in p.in_code and p is plan:
+                    p.data_labels.add(target)
+                break
+
+
+def settle_word_labels(plans):
+    """A label wanted on a .word's high byte is written as start+1: label the start."""
+    for p in plans:
+        p.data_labels |= {a - 1 for a in p.data_labels if a - 1 in p.words}
+
+
+def target_name(plans, plan, fixed, target):
+    for p in (plan, plans[fixed] if fixed is not None else None):
+        if p is not None and p.base <= target < p.end:
+            name = p.label_of(target)
+            if name:
+                return name
+    return None
+
+
+def describe(plan, a, kind, run_end):
+    """The comment over a run of data of one kind starting at a."""
+    uses = {}
+    for b in range(a, run_end):
+        for k, v in plan.uses.get(b, {}).items():
+            uses.setdefault(k, set()).update(v)
+
+    def ppu_range(k):
+        addrs = sorted(int(d, 16) for d in uses.get(k, ()) if d)
+        if not addrs:
+            return ''
+        return f" -> PPU ${addrs[0]:04X}" + (f"-${addrs[-1]:04X}" if addrs[-1] != addrs[0] else '')
+
+    text = {
+        'jump': 'jump table (JMP (ptr))',
+        'rtsjump': 'jump table (pushed, then RTS: entries are target - 1)',
+        'pointer': 'pointer table',
+        'sprite': 'sprite data (OAM: Y, tile, attributes, X)',
+        'palette': 'palette' + ppu_range('pal'),
+        'attributes': 'attribute table' + ppu_range('attr'),
+        'nametable': 'nametable / tile data' + ppu_range('nt'),
+        'chr': 'CHR-RAM tile graphics' + ppu_range('chr'),
+        'sound': 'sound data -> ' + ', '.join(IO_NAMES.get(int(d, 16), d) for d in sorted(uses.get('apu', ()))),
+        'ppu': 'PPU register values -> ' + ', '.join(IO_NAMES.get(int(d, 16), d) for d in sorted(uses.get('ppu', ()))),
+        'banks': 'mapper bank numbers -> ' + ', '.join(f"${d}" for d in sorted(uses.get('mapper', ()))),
+        'data': 'data',
+    }[kind]
+    if kind == 'sprite':
+        fields = sorted({int(k[3]) for k in uses if k.startswith('oam')})
+        if fields != [0, 1, 2, 3]:
+            text = 'sprite ' + '/'.join(OAM_FIELDS[f] for f in fields) + ' values (OAM)'
+    if kind == 'pointer':
+        his = {d.split()[0] for d in uses.get('ptrlo', ()) if d.split()[0] != '-'}
+        los = {d.split()[0] for d in uses.get('ptrhi', ()) if d.split()[0] != '-'}
+        if 'ptrlo' in uses and 'ptrhi' not in uses and his:
+            text = 'pointer low bytes (high bytes at ' + ', '.join(sorted(his)[:3]) + ')'
+        elif 'ptrhi' in uses and 'ptrlo' not in uses and los:
+            text = 'pointer high bytes (low bytes at ' + ', '.join(sorted(los)[:3]) + ')'
+    readers = sorted(uses.get('read', ()))
+    if readers:
+        text += '; read by ' + ', '.join(f"L{r.replace(':', '_')}" for r in readers[:4])
+        if len(readers) > 4:
+            text += f" (+{len(readers) - 4})"
+    return text
+
+
+def emit_chunk(rom, dis, cdl, plans, fixed, plan, mark, want_bytes, out):
+    chunk, base, end, data = plan.chunk, plan.base, plan.end, plan.data
+    kept, code = plan.kept, plan.code
 
     traced = {a for (c, a) in dis.traced if c == chunk}
     logged = {a for (c, a) in cdl.code if c == chunk}
@@ -198,7 +433,6 @@ def emit_chunk(rom, dis, cdl, chunk, want_bytes, out):
 
     pc = prev_end = base
     pending = []
-    mark = cdl.files and want_bytes     # say what each .byte run is
     kind = None
 
     def flush():
@@ -206,23 +440,49 @@ def emit_chunk(rom, dis, cdl, chunk, want_bytes, out):
             out.append("    .byte " + ",".join(f"${b:02X}" for b in pending[k:k + 16]))
         pending.clear()
 
+    def run_end(a, k):
+        b = a
+        while b < end and b not in kept and (plan.kind.get(b) or ('data' if b in plan.data_read else 'unused')) == k:
+            b += 1
+        return b
+
     while pc < end:
         ins = kept.get(pc)
         if ins is None:
             if want_bytes:
+                k = plan.kind.get(pc) or ('data' if pc in plan.data_read else 'unused')
+                if pc in plan.guessed or pc - 1 in plan.guessed:
+                    k = kind             # more of the table above
                 if pc in code:           # an overlapped instruction start
                     flush()
                     out.append(f"L{chunk}_{pc:04X}:  ; also runs as {Instruction(rom, chunk, pc).name}")
-                elif pc in data_labels:
+                if mark and k != kind:
                     flush()
-                    out.append(f"D{chunk}_{pc:04X}:")
-                if mark:
-                    k = 'data' if pc in data_read else 'unused'
-                    if k != kind:
-                        flush()
-                        out.append(f"; {k}")
-                        kind = k
+                    out.append("; not seen used" if k == 'unused' else f"; {describe(plan, pc, k, run_end(pc, k))}")
+                    kind = k
+                    if k != 'unused' and pc not in plan.data_labels and plan.uses:
+                        plan.data_labels.add(pc)     # a label on every block
+                if pc in plan.data_labels and pc not in code:
+                    flush()
+                    out.append(f"{plan.label_of(pc)}:")
+                if pc in plan.words and pc + 1 < end and pc + 1 not in kept:
+                    flush()
+                    value = plan.word_value(pc)
+                    w = plan.words[pc]
+                    target = value + 1 if w == 'rtsjump' else value
+                    name = target_name(plans, plan, fixed, target)
+                    text = (f"{name}-1" if w == 'rtsjump' else name) if name else f"${value:04X}"
+                    note = f"-> ${target:04X}" if w == 'rtsjump' and not name else ''
+                    if pc in plan.guessed and pc - 2 not in plan.guessed:
+                        note = (note + ' ' if note else '') + 'not seen used from here: guessed from what it points at'
+                    out.append(f"    .word {text}" + (f"  ; {note}" if note else ''))
+                    pc += 2
+                    continue
+                if k == 'sprite' and pending and 'oam0' in plan.uses.get(pc, {}):
+                    flush()              # one sprite per line
                 pending.append(data[pc - base])
+                if len(pending) == 16:
+                    flush()
             pc += 1
             continue
         kind = None
@@ -230,17 +490,16 @@ def emit_chunk(rom, dis, cdl, chunk, want_bytes, out):
             flush()
         elif out and not out[-1].startswith(('L', '.', ';')) and pc != prev_end:
             out.append("")
-        if pc in labels:
+        if pc in plan.labels:
             out.append(f"L{chunk}_{pc:04X}:")
         raw = ' '.join(f"{data[pc - base + k]:02X}" for k in range(ins.size))
-        text = f"{ins.name} {fmt_operand(ins, label_of)}".rstrip()
+        text = f"{ins.name} {fmt_operand(ins, plan.label_of)}".rstrip()
         out.append(f"    {text:<24}; ${pc:04X}  {raw:<8}  {'T' if pc in traced else 'C' if pc in logged else 'S'}")
         pc += ins.size
         prev_end = pc
     flush()
     out.append("")
     return len(kept), n_t, base, len(data)
-
 
 
 def main():
@@ -261,6 +520,9 @@ def main():
     cdl = Cdl()
     for f in a.cdl:
         cdl.load(rom, f)
+    use = DataUse()
+    for t in a.trace:
+        use.load(t)
     if a.trace_only:
         dis.work.clear()
         for (c, addr) in dis.traced | cdl.code:
@@ -279,6 +541,7 @@ def main():
            f"; from: {', '.join(os.path.basename(t) for t in a.trace + a.cdl) or 'vectors only'}"
            f"{' (trace only)' if a.trace_only else ''}",
            "; T = ran in the code record, C = code in the CDL, S = found statically", ""]
+    out += [f"{name:<11}= ${addr:04X}" for addr, name in sorted(IO_NAMES.items())] + [""]
     raw = open(a.rom, 'rb').read()
     prg_at = 16 + (512 if raw[6] & 0x04 else 0)
     chr_data = raw[prg_at + rom.prg_size:]
@@ -291,8 +554,14 @@ def main():
     total = traced = 0
     mem = ["MEMORY {", "    HDR: start = $0000, size = $%04X, file = %%O, fill = yes;" % prg_at]
     seg = ["SEGMENTS {", "    HEADER: load = HDR, type = ro;"]
+    plans = [ChunkPlan(rom, dis, cdl, use, c) for c in range(rom.chunks)]
+    fixed = rom.chunks - 1 if rom.mapper == 4 else rom.fixed if rom.uxrom_like else None
+    extend_tables(plans, fixed)
+    add_pointer_labels(plans, fixed)
+    settle_word_labels(plans)
+    mark = bool(cdl.files or use.files)
     for c in range(rom.chunks):
-        n, t, base, size = emit_chunk(rom, dis, cdl, c, not a.no_bytes, out)
+        n, t, base, size = emit_chunk(rom, dis, cdl, plans, fixed, plans[c], mark, not a.no_bytes, out)
         total += n
         traced += t
         mem.append(f"    PRG{c}: start = ${base:04X}, size = ${size:04X}, file = %O, fill = yes;")

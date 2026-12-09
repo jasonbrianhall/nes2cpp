@@ -27,6 +27,11 @@ public:
         if (entries.insert(key(chunk, address)).second) changed = true;
     }
     void ram(int address);                // code running outside ROM (only reported)
+    // Data use (recorder only): what a ROM byte read as data ended up as
+    // ("pal", "nt", "oam0", "ptrlo" ...), for tools/trace2asm.py. Saved as
+    // "D chunk address kind [detail]" lines, which the converter ignores.
+    bool tracksData() const { return verbose; }
+    void data(int chunk, int address, const char* kind, const char* detail = "");
 
     bool hasChanges() const { return changed; }
     size_t added() const { return addedCount; }
@@ -38,6 +43,7 @@ private:
     std::string path;
     bool verbose;
     std::set<uint32_t> code, entries;
+    std::set<std::string> dataUses;       // "D ..." lines
     std::set<int> ramCode;
     size_t loaded = 0, addedCount = 0;
     bool changed = false;
