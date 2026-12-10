@@ -1,0 +1,27 @@
+// Windows resources for nes2cpp-builder.exe: wxWidgets' standard ones (the
+// manifest for modern controls and per-monitor DPI awareness) and version info.
+#define wxUSE_DPI_AWARE_MANIFEST 2
+#include "wx/msw/wx.rc"
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "nes2cpp Builder"
+      VALUE "ProductName", "nes2cpp"
+      VALUE "OriginalFilename", "nes2cpp-builder.exe"
+      VALUE "FileVersion", "1.0"
+      VALUE "ProductVersion", "1.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

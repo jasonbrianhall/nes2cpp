@@ -1,0 +1,97 @@
+// The build pipeline the builder GUI and `nes2cpp build` run, without make or
+// Python: convert the ROM (Converter.cpp), embed it, add the Windows version
+// information and icon, compile (each file on its own, kept in an object
+// cache, or everything at once with LTO) and link.
+#pragma once
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "Converter.hpp"
+
+namespace nes2cpp
+{
+
+enum class Target { Native, Windows };
+
+struct BuildOptions
+{
+    std::string rom;                  // the .nes file
+    std::string name;                 // program name (file name; default: the ROM's)
+    std::string title;                // window title (default: name)
+    std::string icon;                 // .ico (Windows; optional)
+    std::string ini;                  // [code] annotations (optional)
+    std::vector<std::string> traces;  // code records to use
+    std::string output;               // the program to write (default: next to the ROM)
+    std::string workDir;              // generated files (default: in the user's cache folder)
+#ifdef _WIN32
+    Target target = Target::Windows;
+#else
+    Target target = Target::Native;
+#endif
+    bool lto = false;                 // one-go build with link-time optimization (slower)
+    int jobs = 0;                     // parallel compiles (0: number of CPUs)
+};
+
+struct Toolchain
+{
+    std::string repo;                 // folder with runtime/ (the nes2cpp sources)
+    std::vector<std::string> cxx;     // compiler command
+    std::string windres;              // Windows resource compiler (Windows target)
+    std::vector<std::string> cflags;  // SDL2
+    std::vector<std::string> ldflags; // platform link flags
+    std::vector<std::string> libs;    // SDL2 and system libraries
+    std::string binDir;               // put first on PATH (bundled MinGW)
+    std::string description;          // e.g. "x86_64-w64-mingw32-g++ 13 (static SDL2 2.30.10)"
+    Target target = Target::Native;
+};
+
+struct BuildCallbacks
+{
+    std::function<void(const std::string&)> log;                       // text, ends in '\n'
+    std::function<void(int done, int total, const std::string&)> progress;
+    std::function<bool()> cancelled;
+};
+
+struct BuildResult
+{
+    bool ok = false;
+    std::string output;               // the program written
+    std::string error;
+    ConvertResult convert;
+    int compiled = 0, cached = 0;     // object files compiled / taken from the cache
+};
+
+struct RomInfo
+{
+    bool ok = false;
+    std::string error;
+    int mapper = 0, prgKB = 0, chrKB = 0;
+    bool battery = false, supported = false;
+    std::string mapperName;
+};
+
+// Looks for a compiler, SDL2 and the nes2cpp sources for this target
+bool findToolchain(Target target, const std::string& exeDir, Toolchain& tc, std::string& error);
+BuildResult buildGame(const BuildOptions& options, const Toolchain& tc, const BuildCallbacks& callbacks);
+
+RomInfo readRomInfo(const std::string& rom);
+std::string romHash(const std::string& rom);           // SHA-1 after the iNES header ("" if unreadable)
+std::string binName(const std::string& name);          // file-safe name, as the Makefile's BIN_NAME
+// Where a converted game keeps its settings and the code it had to interpret
+// (same rule as dataDirectory() in runtime/main.cpp)
+std::string dataDirectory();
+std::string playTracePath(const std::string& name);    // <data dir>/<bin name>.trace (may not exist)
+// game.trace next to the ROM and the played record, those that exist
+std::vector<std::string> autoFoundTraces(const std::string& rom, const std::string& name);
+std::vector<std::string> readTraceList(const std::string& listFile);  // tools/playtraces.py format
+long countTraceInstructions(const std::string& trace);  // distinct "C chunk address" lines
+std::string userCacheDir();                             // objects and generated files
+std::string executableDir(const char* argv0);
+std::string defaultOutput(const BuildOptions& options);
+
+// Runs a program and collects what it prints (stdout and stderr). No console
+// window appears on Windows. Returns the exit code, or -1 if it didn't start.
+int runProcess(const std::vector<std::string>& args, std::string& output);
+
+}  // namespace nes2cpp
