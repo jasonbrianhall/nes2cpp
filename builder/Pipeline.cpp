@@ -100,13 +100,17 @@ bool hasNonAscii(const std::string& s)
 }
 #endif
 
-// A path as a MinGW tool can open it. Those tools take their arguments in
-// the ANSI code page, so on Windows a path with other characters (a user name
-// in another script) is given in its short 8.3 form.
+// A path as a MinGW tool can open it, given in its short 8.3 form on Windows
+// when it has spaces or non-ASCII characters. The tools take arguments in the
+// ANSI code page (a user name in another script), and GCC passes paths under
+// its own folder to the linker without quotes, so a compiler in
+// C:\Program Files fails to link ("ld: cannot find C:/Program"). GCC finds
+// its folder from the path it was started with, so the compiler itself is
+// started by its short path too.
 std::string toolPath(const std::string& p)
 {
 #ifdef _WIN32
-    if (!hasNonAscii(p)) return p;
+    if (!hasNonAscii(p) && p.find(' ') == std::string::npos) return p;
     fs::path full = toPath(p);
     fs::path existing = full, rest;
     std::error_code ec;
@@ -514,10 +518,17 @@ bool findToolchain(Target target, const std::string& exeDir, Toolchain& tc, std:
                     "isn't on PATH.";
             return false;
         }
+        gxx = toolPath(gxx);
+        if (gxx.find(' ') != std::string::npos)
+        {
+            error = "The compiler's folder has a space in its name and this drive has no short (8.3) names: " +
+                    dirName(gxx) + ". Put nes2cpp in a folder without spaces (C:\\nes2cpp, say).";
+            return false;
+        }
         tc.binDir = dirName(gxx);
         tc.cxx = {gxx};
         std::string wr = joinPath(tc.binDir, "windres.exe");
-        tc.windres = fileExists(wr) ? wr : findInPath("windres");
+        tc.windres = toolPath(fileExists(wr) ? wr : findInPath("windres"));
         std::vector<std::string> sdlDirs = {joinPath(exeDir, "toolchain/SDL2"), joinPath(tc.repo, ".tools"),
                                             dirName(tc.binDir)};   // MSYS2: /mingw64
 #else
