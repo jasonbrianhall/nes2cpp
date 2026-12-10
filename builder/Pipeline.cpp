@@ -562,6 +562,14 @@ bool findToolchain(Target target, const std::string& exeDir, Toolchain& tc, std:
                      "-Dmain=SDL_main"};
         tc.ldflags = {"-s", "-static", "-static-libgcc", "-static-libstdc++", "-mwindows",
                       "-Wl,--dynamicbase", "-Wl,--nxcompat", "-Wl,--high-entropy-va"};
+#ifdef _WIN32
+        // GCC adds its default manifest with %:if-exists(default-manifest.o%s), which
+        // pastes the path back in as text: under C:\Program Files it splits at the
+        // space ("ld: cannot find C:/Program"). -B makes GCC look in this folder
+        // first, by its short path, so the path it pastes has no space.
+        std::string crtDir = joinPath(dirName(tc.binDir), "x86_64-w64-mingw32/lib");
+        if (fileExists(joinPath(crtDir, "default-manifest.o"))) tc.ldflags.push_back("-B" + toolPath(crtDir) + "/");
+#endif
         tc.libs = {"-L" + toolPath(joinPath(prefix, "lib")), "-lmingw32", "-lSDL2main", "-lSDL2"};
         for (const char* l : kWindowsSystemLibs) tc.libs.push_back(l);
         std::string v;
