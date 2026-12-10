@@ -247,6 +247,9 @@ BuilderFrame::BuilderFrame(const std::string& dir, const wxString& startRom)
     makeDirs(cfgDir);
     config.reset(new wxFileConfig("nes2cpp Builder", "", W(joinPath(cfgDir, "builder.ini")), "",
                                   wxCONFIG_USE_LOCAL_FILE));
+#ifdef __WXMSW__
+    SetIcon(wxICON(aaaa));    // builder.rc
+#endif
     makeControls();
     makeMenus();
     SetDropTarget(new DropTarget(this));

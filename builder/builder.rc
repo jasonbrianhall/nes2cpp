@@ -1,5 +1,9 @@
 // Windows resources for nes2cpp-builder.exe: wxWidgets' standard ones (the
 // manifest for modern controls and per-monitor DPI awareness) and version info.
+// "aaaa" sorts first, so Explorer and the taskbar use it for the program;
+// the window sets it too (wxICON(aaaa)). Found through --include-dir res.
+aaaa ICON "nes2cpp.ico"
+
 #define wxUSE_DPI_AWARE_MANIFEST 2
 #include "wx/msw/wx.rc"
 

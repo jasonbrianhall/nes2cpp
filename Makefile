@@ -355,13 +355,13 @@ $(BUILDER_WIN)/nes2cpp.exe: $(BUILDER_LIB) $(BUILDER_HDR) builder/cli.cpp
 	@mkdir -p $(BUILDER_WIN)
 	$(WIN_CXX) $(BUILDER_FLAGS) $(BUILDER_LIB) builder/cli.cpp $(WIN_STATIC) -o $@
 
-$(BUILDER_WIN)/nes2cpp-builder.exe: $(BUILDER_LIB) $(BUILDER_HDR) builder/BuilderApp.cpp builder/builder.rc
+$(BUILDER_WIN)/nes2cpp-builder.exe: $(BUILDER_LIB) $(BUILDER_HDR) builder/BuilderApp.cpp builder/builder.rc res/nes2cpp.ico
 	@$(WX_CONFIG_WIN) --static=yes --version >/dev/null 2>&1 || { \
 	    echo "No static wxWidgets for MinGW. Build one (tools/build-wx-mingw.sh puts it in .tools/wx-mingw)"; \
 	    echo "or pass WX_CONFIG_WIN=/path/to/its/bin/wx-config."; exit 1; }
 	@mkdir -p $(BUILDER_WIN)
 	$(WIN_WINDRES) $$($(WX_CONFIG_WIN) --static=yes --rescomp | sed 's/^windres//; s/^[^ ]*windres//') \
-	    builder/builder.rc -O coff -o $(BUILDER_WIN)/builder.res.o
+	    --include-dir res builder/builder.rc -O coff -o $(BUILDER_WIN)/builder.res.o
 	$(WIN_CXX) $(BUILDER_FLAGS) $$($(WX_CONFIG_WIN) --static=yes --cxxflags) $(BUILDER_LIB) builder/BuilderApp.cpp \
 	    $(BUILDER_WIN)/builder.res.o $$($(WX_CONFIG_WIN) --static=yes --libs core,base) $(WIN_STATIC) -mwindows -o $@
 
