@@ -805,13 +805,23 @@ class Emitter:
         return used, total
 
 
+def read_trace_list(path):
+    """Paths from a tools/playtraces.py list (path<TAB>size<TAB>mtime lines)."""
+    if not path or not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return [line.rstrip('\n').split('\t')[0] for line in f if line.strip()]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('rom')
     ap.add_argument('outdir')
     ap.add_argument('--trace', action='append', default=[], help='code record from make trace (repeatable)')
+    ap.add_argument('--trace-list', help='file listing code records, one path per line (tools/playtraces.py --stamp)')
     ap.add_argument('--ini', help='annotations ([code] entries)')
     args = ap.parse_args()
+    args.trace += read_trace_list(args.trace_list)
 
     rom = Rom(args.rom)
     print(f"mapper {rom.mapper}: {rom.prg_size // 1024} KB PRG, {rom.chunks} chunk(s) of "

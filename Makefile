@@ -69,8 +69,9 @@ else
 # or in ~/go/bin; otherwise `make` builds a pinned version into .tools/
 # (needs Go; any Go >= 1.21 fetches the 1.25 toolchain it requires).
 RETRODISASM_VERSION ?= 255d6c22eafade3d70c28da0c125750db775d160
+# Only the CONVERTER=asm path needs it (and Go); the default doesn't.
 TOOLS       := $(CURDIR)/.tools
-GOBIN_DIR   := $(shell go env GOPATH 2>/dev/null)/bin
+GOBIN_DIR    = $(shell go env GOPATH 2>/dev/null)/bin
 DISASSEMBLER ?= $(firstword $(shell command -v retrodisasm nesgodisasm 2>/dev/null) \
                   $(wildcard $(GOBIN_DIR)/retrodisasm $(GOBIN_DIR)/nesgodisasm) \
                   $(TOOLS)/retrodisasm)
@@ -102,9 +103,10 @@ TRACE    ?= $(basename $(ROM)).trace
 # make trace writes here (default: the first TRACE file)
 TRACE_OUT ?=
 # Code the converted game had to interpret (not translated) is logged here
-# while you play; the next build translates it too
-CONFIG_DIR := $(if $(XDG_CONFIG_HOME),$(XDG_CONFIG_HOME),$(HOME)/.config)/nes2cpp
-PLAY_TRACE := $(wildcard $(CONFIG_DIR)/$(BIN_NAME).trace)
+# while you play (~/.config/nes2cpp/<program>.trace); the next build translates
+# it too. tools/playtraces.py finds it and lists it in PLAY_LIST, rewritten only
+# when it changed.
+PLAY_LIST := $(OUT)/play-traces.txt
 MAPPER   := $(if $(ROM),$(shell $(PYTHON) tools/rominfo.py $(ROM) 2>/dev/null))
 CONVERTER ?= banked
 RECORDER := $(OUT)/recorder
@@ -120,6 +122,7 @@ check-rom:
 	@test -n "$(ROM)" || (echo "usage: make ROM=path/to/game.nes [NAME=name] [TITLE=\"Window title\"]   (or: make dos ROM=...)" && exit 1)
 
 # ---------------------------------------------------------------- disassemble
+ifneq ($(CONVERTER),banked)
 $(OUT)/$(GAME).asm: $(ROM) $(ANNOTATIONS) | $(DISASSEMBLER)
 	@mkdir -p $(OUT)
 	$(DISASSEMBLER) $(if $(ANNOTATIONS),-annotations $(ANNOTATIONS)) -o $@ $(ROM)
@@ -135,6 +138,10 @@ $(TOOLS)/retrodisasm:
 	GOBIN=$(TOOLS) GOTOOLCHAIN=auto go install github.com/retroenv/retrodisasm@$(RETRODISASM_VERSION)
 
 tools: $(DISASSEMBLER)
+else
+tools:
+	@echo "the default converter needs no extra tools (CONVERTER=asm uses retrodisasm)"
+endif
 
 # ---------------------------------------------------------------- translate + embed
 # Which converter made gen/: switching converters (or the default changing)
@@ -146,10 +153,10 @@ $(CONVERTER_STAMP):
 	@touch $@
 
 ifeq ($(CONVERTER),banked)
-$(GEN)/Game.cpp: $(CONVERTER_STAMP) $(ROM) $(ANNOTATIONS) $(wildcard $(TRACE)) $(PLAY_TRACE) $(wildcard converter/*.py)
+$(GEN)/Game.cpp: $(CONVERTER_STAMP) $(ROM) $(ANNOTATIONS) $(wildcard $(TRACE)) $(PLAY_LIST) $(wildcard converter/*.py)
 	@mkdir -p $(GEN)
 	$(PYTHON) converter/banked.py $(ROM) $(GEN) $(foreach t,$(wildcard $(TRACE)),--trace $(t)) \
-	    $(if $(PLAY_TRACE),--trace $(PLAY_TRACE)) \
+	    --trace-list $(PLAY_LIST) \
 	    $(if $(ANNOTATIONS),--ini $(ANNOTATIONS)) > $(OUT)/convert.log
 	@grep -vE "^  [$$]" $(OUT)/convert.log
 else
@@ -163,6 +170,8 @@ endif
 # stamp is only rewritten (and so only newer) when the title changes.
 TITLE_STAMP := $(OUT)/.title
 FORCE:
+$(PLAY_LIST): FORCE
+	@$(PYTHON) tools/playtraces.py $(call sq,$(BIN_NAME)) --stamp $@
 $(TITLE_STAMP): FORCE
 	@mkdir -p $(OUT)
 	@printf '%s' $(call sq,$(TITLE)) | cmp -s - $@ 2>/dev/null || printf '%s' $(call sq,$(TITLE)) > $@
@@ -201,21 +210,21 @@ trace: check-rom $(RECORDER)
 ASM_OUT  ?= $(OUT)/$(GAME).s
 # Table file for text (NN=char lines): game.tbl next to the ROM, or TBL=file
 TBL      ?= $(wildcard $(basename $(ROM)).tbl)
-asm: check-rom
+asm: check-rom $(PLAY_LIST)
 	@mkdir -p $(dir $(ASM_OUT))
-	@test -n "$(wildcard $(TRACE))$(PLAY_TRACE)" || \
+	@test -n "$(wildcard $(TRACE))" || test -s $(PLAY_LIST) || \
 	    echo "no code record ($(TRACE)): only code reachable from the vectors is found. Run make trace ROM=$(ROM) first."
 	$(PYTHON) tools/trace2asm.py $(ROM) $(ASM_OUT) $(foreach t,$(wildcard $(TRACE)),--trace $(t)) \
-	    $(if $(PLAY_TRACE),--trace $(PLAY_TRACE)) $(if $(ANNOTATIONS),--ini $(ANNOTATIONS)) \
+	    --trace-list $(PLAY_LIST) $(if $(ANNOTATIONS),--ini $(ANNOTATIONS)) \
 	    $(if $(TBL),--tbl $(call sq,$(TBL))) $(ASMFLAGS)
 	@echo "rebuild it: cd $(dir $(ASM_OUT)) && ca65 $(notdir $(ASM_OUT)) -o $(notdir $(basename $(ASM_OUT))).o && ld65 -C $(notdir $(basename $(ASM_OUT))).cfg $(notdir $(basename $(ASM_OUT))).o -o rebuilt.nes"
 
 # Draft table file for text: every tile the code record saw drawn as
 # background, with its picture; fill in the characters and save it as game.tbl
-tbl: check-rom
+tbl: check-rom $(PLAY_LIST)
 	@mkdir -p $(OUT)
 	$(PYTHON) tools/trace2asm.py $(ROM) $(OUT)/tbl-draft.s $(foreach t,$(wildcard $(TRACE)),--trace $(t)) \
-	    $(if $(PLAY_TRACE),--trace $(PLAY_TRACE)) --no-bytes --make-tbl $(OUT)/$(GAME).tbl.draft >/dev/null
+	    --trace-list $(PLAY_LIST) --no-bytes --make-tbl $(OUT)/$(GAME).tbl.draft >/dev/null
 	@rm -f $(OUT)/tbl-draft.s $(OUT)/tbl-draft.cfg $(OUT)/tbl-draft.chr $(OUT)/tbl-draft.chr.s $(OUT)/tbl-draft.chr.png
 	@echo "wrote $(OUT)/$(GAME).tbl.draft: fill in the characters and save it next to the ROM as $(basename $(ROM)).tbl"
 

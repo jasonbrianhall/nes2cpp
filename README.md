@@ -4,7 +4,7 @@ Turns an NES ROM (mapper 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 5 MMC5, 7 AxR
 standalone native program, for desktop (SDL2) or MS-DOS (DJGPP + SDL3's DOS port):
 
 ```
-game.nes ──retrodisasm──► game.asm ──converter──► Game.cpp ──+ runtime + embedded ROM──► game / game.exe
+game.nes ──converter/banked.py──► Game.cpp ──+ runtime + embedded ROM──► game / game.exe
 ```
 
 The game logic is static C++ (one `goto`-based function, SuperMarioBros-C
@@ -15,7 +15,7 @@ it runs with no files next to it.
 ## Requirements
 
 - Python 3, make
-- Go ≥ 1.21: the first build compiles a pinned [retrodisasm](https://github.com/retroenv/retrodisasm) (formerly nesgodisasm) into `.tools/`. If you already have `retrodisasm` on `PATH` or in `~/go/bin`, that one is used. Override with `DISASSEMBLER=/path/to/retrodisasm`.
+- Go is not needed. Only the old `CONVERTER=asm` path uses it (Go ≥ 1.21): the first such build compiles a pinned [retrodisasm](https://github.com/retroenv/retrodisasm) (formerly nesgodisasm) into `.tools/`. If you already have `retrodisasm` on `PATH` or in `~/go/bin`, that one is used. Override with `DISASSEMBLER=/path/to/retrodisasm`.
 - Desktop: a C++17 compiler and SDL2 (`libsdl2-dev`, `brew install sdl2`, MSYS2 `mingw-w64-x86_64-SDL2`)
 - DOS: a DJGPP cross compiler (`i586-pc-msdosdjgpp-g++` on PATH; prebuilt at https://github.com/andrewwutw/build-djgpp/releases) **or** Docker (uses `djfdyuruiry/djgpp`). Everything else for DOS (SDL3, CWSDPMI) is in `msdos/`.
 
