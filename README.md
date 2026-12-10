@@ -119,6 +119,38 @@ build/ducktales/ducktales        # play; untranslated code is interpreted and lo
 make ROM=ducktales.nes           # rebuild: the logged code is now translated too
 ```
 
+## The builder (Windows program, no make or Python)
+
+`builder/` is the same pipeline in C++: the converter (`Converter.cpp`, a port
+of `converter/banked.py` that writes the same files), embedding the ROM, the
+Windows icon and version information, and compiling with the object cache.
+On top of it sit a window (`nes2cpp-builder`, wxWidgets) and a command line
+(`nes2cpp`):
+
+```sh
+make builder                         # build/builder/nes2cpp-builder and nes2cpp (needs wx-config)
+make builder-cli                     # just nes2cpp
+build/builder/nes2cpp build game.nes --title "My Game" --icon game.ico --target windows -o MyGame.exe
+build/builder/nes2cpp convert game.nes gen/ --trace game.trace     # what banked.py does
+```
+
+In the window: open a ROM (or drop it on the window), set the program name,
+window title and icon, and press Build. The code records are found by
+themselves (`game.trace` next to the ROM, and the one the built game writes
+while you play); more can be added. After you play, the builder sees the new
+code in the record and offers to build again. Settings are kept per ROM, by
+its SHA-1, in `builder.ini` in the settings folder.
+
+For Windows users, `tools/package-windows.sh` puts everything in one folder
+and a zip (about 140 MB): `nes2cpp-builder.exe` and `nes2cpp.exe` (static, no
+DLLs), `runtime/`, MinGW-w64 (WinLibs GCC, trimmed to what compiling C++
+needs) and SDL2. Nothing has to be installed. It needs `make builder-windows`,
+which needs a static wxWidgets for MinGW: `tools/build-wx-mingw.sh` builds one
+into `.tools/wx-mingw`.
+
+`tools/check_converter.sh build/builder/nes2cpp game.nes [game.trace]`
+checks that the C++ converter and `banked.py` still write the same files.
+
 ## Movies (.fm2)
 
 Converted games and the recorder play FCEUX movies:
@@ -273,6 +305,7 @@ the converter's 3rd argument (`*_targets.txt`, `data_labels.txt`, ...).
 ```
 converter/   Python: lexer, parser, translator (ca65 / retrodisasm input)
 runtime/     Engine (memory map, CPU flags, frame timing), PPU, APU, SDL host
+builder/     C++: converter, build pipeline, nes2cpp command line, builder window
 tools/       bin2cpp.py: embeds the ROM
 msdos/       DOS build: SDL3 DOS port (trimmed to what's compiled), SDL2 compat
              layer, DOSVideo, CWSDPMI. From WarpNES's msdos/ (via SDLPoP-DOS).

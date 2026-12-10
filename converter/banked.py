@@ -851,7 +851,7 @@ def main():
         for t in sorted(unresolved):
             callers = ', '.join(f"${a:04X}" for _, a in sorted(unresolved[t])[:4])
             print(f"  ${t:04X}  (from {callers})")
-    for note in dis.notes:
+    for note in sorted(set(dis.notes)):     # (sorted: the same in builder/Converter.cpp)
         print("WARNING:", note)
     if not dis.traced:
         print("\nNo code record: only code reachable from the vectors was found. "

@@ -5,6 +5,8 @@
 #   make dos-run ROM=game.nes         ...and start it in DOSBox
 #   make windows ROM=game.nes         Windows, one .exe with no DLLs (MinGW-w64, static SDL2)
 #                                     -> build/game/windows/game.exe; ICON=game.ico adds an icon
+#   make builder                      the builder (GUI, wxWidgets) and nes2cpp (command line):
+#                                     build/builder/; make builder-windows: static .exe files
 #   make ROM=game.nes LTO=0           quick rebuilds (also make windows): no link-time
 #                                     optimization; each file is compiled on its own and kept in
 #                                     build/.objcache, so the runtime is compiled once for all
@@ -125,7 +127,7 @@ RECORDER := $(OUT)/recorder
 RUNTIME_SRC := $(filter-out runtime/main.cpp,$(wildcard runtime/*.cpp)) runtime/main.cpp
 RUNTIME_HDR := $(wildcard runtime/*.hpp runtime/*.inc)
 
-.PHONY: all windows dos dos-run run clean distclean example example-dos check-rom tools trace asm tbl FORCE
+.PHONY: all windows builder builder-cli builder-windows dos dos-run run clean distclean example example-dos check-rom tools trace asm tbl FORCE
 
 all: check-rom $(BIN)
 
@@ -314,6 +316,54 @@ else
 	    $(GEN)/*.cpp $(ROMDATA) $(WIN_RES) $(WIN_LDFLAGS) $(WIN_SDL_LIBS) -o $@
 endif
 	@echo "built $@ (one file: ROM embedded, no DLLs needed)"
+
+# ---------------------------------------------------------------- the builder
+# builder/: the converter and build pipeline in C++ (no Python or make needed
+# to build a game), the nes2cpp command line and the wxWidgets GUI.
+#   make builder           build/builder/nes2cpp-builder and nes2cpp (wx-config)
+#   make builder-cli       just the command line (no wxWidgets needed)
+#   make builder-windows   build/builder-windows/*.exe, static (no DLLs): MinGW-w64
+#                          and a static wxWidgets for it (WX_CONFIG=.../bin/wx-config)
+# They find runtime/ next to themselves or in a folder above; tools/package-windows.sh
+# puts them, the sources they need, MinGW and SDL2 into one folder for Windows users.
+BUILDER_LIB  := builder/Util.cpp builder/Converter.cpp builder/Pipeline.cpp
+BUILDER_HDR  := $(wildcard builder/*.hpp)
+BUILDER_OUT  := $(BUILD)/builder
+BUILDER_FLAGS = -O2 -std=c++17 -Wall -Wextra -Wno-unused-parameter -Ibuilder
+WX_CONFIG   ?= wx-config
+WX_CONFIG_WIN ?= $(firstword $(wildcard $(TOOLS)/wx-mingw/bin/wx-config) wx-config)
+
+builder-cli: $(BUILDER_OUT)/nes2cpp
+builder: builder-cli $(BUILDER_OUT)/nes2cpp-builder
+
+$(BUILDER_OUT)/nes2cpp: $(BUILDER_LIB) $(BUILDER_HDR) builder/cli.cpp
+	@mkdir -p $(BUILDER_OUT)
+	$(CXX) $(BUILDER_FLAGS) $(BUILDER_LIB) builder/cli.cpp -lpthread -o $@
+
+$(BUILDER_OUT)/nes2cpp-builder: $(BUILDER_LIB) $(BUILDER_HDR) builder/BuilderApp.cpp
+	@command -v $(WX_CONFIG) >/dev/null 2>&1 || { echo "wxWidgets not found ($(WX_CONFIG)): apt install libwxgtk3.2-dev, brew install wxwidgets"; exit 1; }
+	@mkdir -p $(BUILDER_OUT)
+	$(CXX) $(BUILDER_FLAGS) $$($(WX_CONFIG) --cxxflags) $(BUILDER_LIB) builder/BuilderApp.cpp \
+	    $$($(WX_CONFIG) --libs) -lpthread -o $@
+
+BUILDER_WIN := $(BUILD)/builder-windows
+WIN_STATIC  := -s -static -static-libgcc -static-libstdc++
+
+builder-windows: $(BUILDER_WIN)/nes2cpp.exe $(BUILDER_WIN)/nes2cpp-builder.exe
+
+$(BUILDER_WIN)/nes2cpp.exe: $(BUILDER_LIB) $(BUILDER_HDR) builder/cli.cpp
+	@mkdir -p $(BUILDER_WIN)
+	$(WIN_CXX) $(BUILDER_FLAGS) $(BUILDER_LIB) builder/cli.cpp $(WIN_STATIC) -o $@
+
+$(BUILDER_WIN)/nes2cpp-builder.exe: $(BUILDER_LIB) $(BUILDER_HDR) builder/BuilderApp.cpp builder/builder.rc
+	@$(WX_CONFIG_WIN) --static=yes --version >/dev/null 2>&1 || { \
+	    echo "No static wxWidgets for MinGW. Build one (tools/build-wx-mingw.sh puts it in .tools/wx-mingw)"; \
+	    echo "or pass WX_CONFIG_WIN=/path/to/its/bin/wx-config."; exit 1; }
+	@mkdir -p $(BUILDER_WIN)
+	$(WIN_WINDRES) $$($(WX_CONFIG_WIN) --static=yes --rescomp | sed 's/^windres//; s/^[^ ]*windres//') \
+	    builder/builder.rc -O coff -o $(BUILDER_WIN)/builder.res.o
+	$(WIN_CXX) $(BUILDER_FLAGS) $$($(WX_CONFIG_WIN) --static=yes --cxxflags) $(BUILDER_LIB) builder/BuilderApp.cpp \
+	    $(BUILDER_WIN)/builder.res.o $$($(WX_CONFIG_WIN) --static=yes --libs core,base) $(WIN_STATIC) -mwindows -o $@
 
 # ---------------------------------------------------------------- MS-DOS (DJGPP + SDL3)
 dos: check-rom $(GEN)/Game.cpp $(ROMDATA)
