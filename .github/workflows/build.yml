@@ -17,13 +17,20 @@
 #
 # Pull requests, pushes to other branches and "Run workflow" build and test
 # everything and keep the files as workflow artifacts (7 days), without a release.
+#
+# A push or pull request that only changes traces/ (code records) starts no
+# run and makes no release; one that also changes anything else runs as usual.
 name: Build
 
 on:
   push:
     branches: [master, Windows]
+    paths-ignore:
+      - 'traces/**'
   pull_request:
     branches: [master]
+    paths-ignore:
+      - 'traces/**'
   workflow_dispatch:
 
 # One run at a time per branch, so two pushes to master can't pick the same tag
