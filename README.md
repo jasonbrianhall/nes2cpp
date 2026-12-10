@@ -4,14 +4,31 @@ Converts an NES ROM (mapper 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 5 MMC5, 7 
 standalone native program, for desktop (SDL2) or MS-DOS (DJGPP + SDL3's DOS port):
 
 ```
-game.nes ──converter/banked.py──► Game.cpp ──+ runtime + embedded ROM──► game / game.exe
+game.nes ──converter──► Game.cpp ──+ runtime + embedded ROM──► game / game.exe
 ```
+
+## Windows: install and go
+
+Download `nes2cpp-Windows-x64.msi` from the
+[latest release](https://github.com/jasonbrianhall/nes2cpp/releases/latest) and
+install it, or unzip `nes2cpp-Windows-x64-Portable.zip` anywhere. Start
+**nes2cpp Builder**, open a `.nes` file, choose a name, window title and icon,
+and press Build. Nothing else needs installing: the compiler (MinGW-w64) and
+SDL2 come with it, and there is no Python, Go or make involved. See
+[The builder](#the-builder-no-python-go-or-make) for how it works.
 
 The game logic is static C++. The runtime supplies RAM, a scanline PPU, an APU, input and the
 screen. The ROM's graphics and data tables are embedded in the program, so it runs with no 
 files next to it.
 
 ## Requirements
+
+The builder and its command line (`nes2cpp-builder`, `nes2cpp`; see
+[The builder](#the-builder-no-python-go-or-make)) need no Python, Go or make:
+on Windows, the installer has everything. To build them yourself: a C++17
+compiler, SDL2 and wxWidgets 3.2 (`make builder`).
+
+The `make ROM=...` way below, and the tools around it (`make trace`, `make asm`), need:
 
 - Python 3, make
 - Go is not needed. Only the old `CONVERTER=asm` path uses it (Go ≥ 1.21): the first such build compiles a pinned [retrodisasm](https://github.com/retroenv/retrodisasm) (formerly nesgodisasm) into `.tools/`. If you already have `retrodisasm` on `PATH` or in `~/go/bin`, that one is used. Override with `DISASSEMBLER=/path/to/retrodisasm`.
@@ -118,7 +135,7 @@ build/ducktales/ducktales        # play; untranslated code is interpreted and lo
 make ROM=ducktales.nes           # rebuild: the logged code is now translated too
 ```
 
-## The builder (Windows program, no make or Python)
+## The builder (no Python, Go or make)
 
 `builder/` is the same pipeline in C++: the converter (`Converter.cpp`, a port
 of `converter/banked.py` that writes the same files), embedding the ROM, the
