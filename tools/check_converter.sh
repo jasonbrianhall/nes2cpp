@@ -10,11 +10,15 @@ set -e
 [ $# -ge 2 ] || { echo "usage: $0 path/to/nes2cpp game.nes [trace ...]" >&2; exit 2; }
 tool=$1 rom=$2
 shift 2
+# Both run from a temporary folder: make the paths absolute
+abspath() { case $1 in /*) echo "$1";; */*) echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")";; *) command -v "$1";; esac; }
+tool=$(abspath "$tool")
+rom=$(abspath "$rom")
 here=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 traces=
-for t in "$@"; do traces="$traces --trace $t"; done
+for t in "$@"; do traces="$traces --trace $(abspath "$t")"; done
 ini=$(dirname "$rom")/$(basename "$rom" .nes).ini
 [ -f "$ini" ] && traces="$traces --ini $ini"
 # Both write to the same folder name, so the reports match word for word

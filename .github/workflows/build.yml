@@ -1,6 +1,6 @@
 # Builds nes2cpp for Windows: the builder (nes2cpp-builder.exe), the command
 # line (nes2cpp.exe) and everything they compile games with, as a portable
-# zip and an installer (MSI). On every push to main it publishes a release.
+# zip and an installer (MSI). On every push to master it publishes a release.
 #
 #   build      (Ubuntu)  cross-compiles the builder (MinGW-w64, static
 #                        wxWidgets) and runs tools/package-windows.sh: the
@@ -10,7 +10,7 @@
 #                        same frame as the Linux build; then makes the MSI with
 #                        WiX 3, installs it, builds a game from the installed
 #                        copy and uninstalls it
-#   release              on pushes to main
+#   release              on pushes to master
 #
 # Releases are tagged by date (US Eastern): the first of the day is
 # 2026.12.10a, then 2026.12.10b, c, ... (after z: aa, ab, ...).
@@ -21,12 +21,12 @@ name: Build
 
 on:
   push:
-    branches: [main, Windows]
+    branches: [master, Windows]
   pull_request:
-    branches: [main]
+    branches: [master]
   workflow_dispatch:
 
-# One run at a time per branch, so two pushes to main can't pick the same tag
+# One run at a time per branch, so two pushes to master can't pick the same tag
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -236,7 +236,7 @@ jobs:
 
   release:
     needs: [version, build, windows]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: write
