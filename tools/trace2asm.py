@@ -1409,11 +1409,20 @@ def write_chr_png(chr_data, tiles, path, scale=2):
     write_png(path, width, height, img)
 
 
+def read_trace_list(path):
+    """Paths from a tools/playtraces.py list (path<TAB>size<TAB>mtime lines)."""
+    if not path or not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return [line.rstrip('\n').split('\t')[0] for line in f if line.strip()]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('rom')
     ap.add_argument('out')
     ap.add_argument('--trace', action='append', default=[])
+    ap.add_argument('--trace-list', help='file listing code records, one path per line (tools/playtraces.py --stamp)')
     ap.add_argument('--cdl', action='append', default=[])
     ap.add_argument('--ini')
     ap.add_argument('--trace-only', action='store_true')
@@ -1422,6 +1431,7 @@ def main():
     ap.add_argument('--tbl')
     ap.add_argument('--make-tbl')
     a = ap.parse_args()
+    a.trace += read_trace_list(a.trace_list)
 
     rom = Rom(a.rom)
     dis = Disassembler(rom)

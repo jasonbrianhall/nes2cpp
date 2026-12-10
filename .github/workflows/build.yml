@@ -1,0 +1,275 @@
+# Builds nes2cpp for Windows: the builder (nes2cpp-builder.exe), the command
+# line (nes2cpp.exe) and everything they compile games with, as a portable
+# zip and an installer (MSI). On every push to main it publishes a release.
+#
+#   build      (Ubuntu)  cross-compiles the builder (MinGW-w64, static
+#                        wxWidgets) and runs tools/package-windows.sh: the
+#                        folder with MinGW-w64 (WinLibs) and SDL2 -> portable zip
+#   windows    (Windows) uses that folder for real: builds examples/hello with
+#                        the bundled toolchain, runs it and checks it draws the
+#                        same frame as the Linux build; then makes the MSI with
+#                        WiX 3, installs it, builds a game from the installed
+#                        copy and uninstalls it
+#   release              on pushes to main
+#
+# Releases are tagged by date (US Eastern): the first of the day is
+# 2026.12.10a, then 2026.12.10b, c, ... (after z: aa, ab, ...).
+#
+# Pull requests, pushes to other branches and "Run workflow" build and test
+# everything and keep the files as workflow artifacts (7 days), without a release.
+name: Build
+
+on:
+  push:
+    branches: [main, Windows]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# One run at a time per branch, so two pushes to main can't pick the same tag
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      msi_version: ${{ steps.v.outputs.msi_version }}
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Pick the release tag (date + letter)
+      id: v
+      run: |
+        DATE=$(TZ=America/New_York date +%Y.%m.%d)
+        EXISTING=$(git ls-remote --tags origin "refs/tags/${DATE}*" | sed 's#.*refs/tags/##; s#\^{}$##' | sort -u)
+        # n -> a, b, ..., z, aa, ab, ...
+        suffix() {
+          local n=$1 s=""
+          while :; do
+            s=$(printf "\\$(printf '%03o' $((97 + n % 26)))")$s
+            n=$((n / 26 - 1))
+            [ $n -lt 0 ] && break
+          done
+          echo "$s"
+        }
+        n=0
+        while grep -qx "${DATE}$(suffix $n)" <<< "$EXISTING"; do n=$((n + 1)); done
+        TAG="${DATE}$(suffix $n)"
+        # MSI versions are numbers (major < 256, minor < 256, build < 65536):
+        # YY.MM.DDnn, nn = 00 for a, 01 for b, ...
+        YY=$(TZ=America/New_York date +%y); MM=$(TZ=America/New_York date +%-m); DD=$(TZ=America/New_York date +%-d)
+        NN=$(( n > 99 ? 99 : n ))
+        MSI_VERSION="${YY}.${MM}.$(( DD * 100 + NN ))"
+        echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+        echo "msi_version=$MSI_VERSION" >> "$GITHUB_OUTPUT"
+        echo "Tag $TAG, MSI version $MSI_VERSION"
+
+  build:
+    # Pinned: the cached wxWidgets is built with this image's MinGW-w64
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install tools
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y -q g++-mingw-w64-x86-64-posix libsdl2-dev zip unzip
+
+    - name: Restore static wxWidgets for MinGW
+      id: wx-cache
+      uses: actions/cache@v4
+      with:
+        path: .tools/wx-mingw
+        key: wx-mingw-3.2.6-ubuntu24.04-${{ hashFiles('tools/build-wx-mingw.sh') }}
+
+    - name: Build static wxWidgets for MinGW (first run only, ~15 minutes)
+      if: steps.wx-cache.outputs.cache-hit != 'true'
+      run: |
+        tools/build-wx-mingw.sh 3.2.6
+        rm -rf .tools/wxWidgets-3.2.6
+
+    - name: Restore MinGW-w64 (WinLibs) and SDL2 downloads
+      uses: actions/cache@v4
+      with:
+        path: |
+          .tools/winlibs-*.zip
+          .tools/SDL2-*
+        key: windows-downloads-${{ hashFiles('tools/package-windows.sh') }}
+
+    - name: Build and package (tools/package-windows.sh)
+      run: tools/package-windows.sh
+
+    - name: Check the C++ converter against converter/banked.py
+      run: |
+        make builder-cli
+        tools/check_converter.sh build/builder/nes2cpp "$PWD/examples/hello/hello.nes"
+        tools/check_converter.sh build/builder/nes2cpp "$PWD/examples/fireworks/fireworks.nes"
+
+    - name: Reference frame (Linux build of examples/hello)
+      env:
+        SDL_VIDEODRIVER: dummy
+        SDL_AUDIODRIVER: dummy
+      run: |
+        make ROM=examples/hello/hello.nes LTO=0
+        build/hello/hello --headless 300 hello-linux.ppm --press 60-65:START
+        ls -l hello-linux.ppm
+
+    - name: Name the zip
+      run: mv dist/nes2cpp-windows.zip nes2cpp-Windows-x64-Portable.zip
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: nes2cpp-windows-x64
+        path: nes2cpp-Windows-x64-Portable.zip
+        retention-days: 7
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: reference-frame
+        path: hello-linux.ppm
+        retention-days: 7
+
+  windows:
+    # WiX 3 has no ARM64 support; the installer is x64
+    needs: [version, build]
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: nes2cpp-windows-x64
+        path: .
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: reference-frame
+        path: .
+
+    - name: Unpack
+      run: Expand-Archive -Path nes2cpp-Windows-x64-Portable.zip -DestinationPath stage -Force
+
+    - name: Build a game with the packaged toolchain
+      env:
+        SDL_VIDEODRIVER: dummy
+        SDL_AUDIODRIVER: dummy
+      run: |
+        $nes2cpp = "stage\nes2cpp-windows\nes2cpp.exe"
+        New-Item -ItemType Directory -Force -Path test | Out-Null
+        & $nes2cpp build stage\nes2cpp-windows\examples\hello\hello.nes --title "Hello (test)" `
+            --icon res\nes2cpp.ico -o test\Hello.exe
+        if ($LASTEXITCODE -ne 0) { Write-Error "nes2cpp build failed"; exit 1 }
+        Get-Item test\Hello.exe | Format-Table Name, Length
+        # again: everything should come from the object cache
+        $out = & $nes2cpp build stage\nes2cpp-windows\examples\hello\hello.nes --title "Hello (test)" `
+            --icon res\nes2cpp.ico -o test\Hello.exe
+        $out
+        if ($LASTEXITCODE -ne 0) { Write-Error "second build failed"; exit 1 }
+        if (-not ($out -match "Compiling 0 of")) { Write-Error "the second build didn't reuse the cached objects"; exit 1 }
+        # run it and compare its frame with the Linux build's
+        $p = Start-Process -FilePath test\Hello.exe -ArgumentList "--headless 300 test\hello-windows.ppm --press 60-65:START" `
+            -Wait -PassThru -NoNewWindow
+        if ($p.ExitCode -ne 0) { Write-Error "Hello.exe exited with $($p.ExitCode)"; exit 1 }
+        $a = (Get-FileHash test\hello-windows.ppm).Hash; $b = (Get-FileHash hello-linux.ppm).Hash
+        if ($a -ne $b) { Write-Error "the Windows build draws a different frame than the Linux build"; exit 1 }
+        Write-Output "Windows build draws the same frame as the Linux build"
+
+    - name: Check the builder window starts
+      run: |
+        $p = Start-Process -FilePath stage\nes2cpp-windows\nes2cpp-builder.exe -PassThru
+        Start-Sleep -Seconds 10
+        if ($p.HasExited) { Write-Error "nes2cpp-builder.exe exited ($($p.ExitCode))"; exit 1 }
+        Stop-Process -Id $p.Id
+        Write-Output "nes2cpp-builder.exe runs"
+
+    - name: Set up WiX Toolset 3
+      run: |
+        Invoke-WebRequest -Uri "https://github.com/wixtoolset/wix3/releases/download/wix3112rtm/wix311-binaries.zip" -OutFile wix.zip
+        Expand-Archive -Path wix.zip -DestinationPath wix
+        echo "$env:GITHUB_WORKSPACE\wix" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+    - name: Build MSI
+      run: |
+        $version = "${{ needs.version.outputs.msi_version }}"
+        $src = "stage\nes2cpp-windows"
+        # runtime\, examples\ and toolchain\ (MinGW-w64, SDL2): thousands of files, harvested
+        foreach ($h in @(@("runtime", "RuntimeFiles", "RuntimeDir"), @("examples", "ExampleFiles", "ExamplesDir"),
+                         @("toolchain", "ToolchainFiles", "ToolchainDir"))) {
+          & heat.exe dir "$src\$($h[0])" -nologo -cg $h[1] -dr INSTALLFOLDER -var "var.$($h[2])" `
+              -ag -scom -sreg -sfrag -out "$($h[0]).wxs"
+          if ($LASTEXITCODE -ne 0) { Write-Error "heat failed for $($h[0])"; exit 1 }
+        }
+        & candle.exe -nologo -arch x64 `
+          "-dVersion=$version" "-dSourceDir=$src" "-dResDir=res" "-dInstallerDir=installer" `
+          "-dRuntimeDir=$src\runtime" "-dExamplesDir=$src\examples" "-dToolchainDir=$src\toolchain" `
+          installer\nes2cpp.wxs runtime.wxs examples.wxs toolchain.wxs
+        if ($LASTEXITCODE -ne 0) { Write-Error "candle failed"; exit 1 }
+        & light.exe -nologo -ext WixUIExtension -out nes2cpp-Windows-x64.msi `
+          nes2cpp.wixobj runtime.wixobj examples.wixobj toolchain.wixobj
+        if ($LASTEXITCODE -ne 0) { Write-Error "light failed"; exit 1 }
+        Get-Item nes2cpp-Windows-x64.msi | Format-Table Name, Length
+
+    - name: Install, use and uninstall the MSI
+      env:
+        SDL_VIDEODRIVER: dummy
+        SDL_AUDIODRIVER: dummy
+      run: |
+        $p = Start-Process msiexec.exe -ArgumentList "/i nes2cpp-Windows-x64.msi /quiet /norestart /l*v install.log" -Wait -PassThru
+        if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 60; Write-Error "install failed ($($p.ExitCode))"; exit 1 }
+        $dir = "$env:ProgramFiles\nes2cpp"
+        Get-ChildItem $dir | Format-Table Name, Length
+        & "$dir\nes2cpp.exe" build "$dir\examples\hello\hello.nes" -o "$env:RUNNER_TEMP\installed\Hello.exe"
+        if ($LASTEXITCODE -ne 0) { Write-Error "building with the installed nes2cpp failed"; exit 1 }
+        $p = Start-Process msiexec.exe -ArgumentList "/x nes2cpp-Windows-x64.msi /quiet /norestart /l*v uninstall.log" -Wait -PassThru
+        if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 60; Write-Error "uninstall failed ($($p.ExitCode))"; exit 1 }
+        if (Test-Path "$dir\nes2cpp.exe") { Write-Error "uninstall left nes2cpp.exe behind"; exit 1 }
+        Write-Output "installed, built a game, uninstalled"
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: nes2cpp-msi
+        path: nes2cpp-Windows-x64.msi
+        retention-days: 7
+
+  release:
+    needs: [version, build, windows]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        path: release
+        merge-multiple: true
+
+    - run: ls -l release
+
+    - name: Create GitHub release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ${{ needs.version.outputs.tag }}
+        target_commitish: ${{ github.sha }}
+        name: nes2cpp ${{ needs.version.outputs.tag }}
+        make_latest: true
+        files: |
+          release/nes2cpp-Windows-x64.msi
+          release/nes2cpp-Windows-x64-Portable.zip
+        body: |
+          **Commit:** ${{ github.sha }}
+
+          ### Downloads
+          - **nes2cpp-Windows-x64.msi**: Windows installer (64-bit) for nes2cpp Builder, with a Start Menu shortcut and a desktop shortcut. Everything it compiles games with (MinGW-w64, SDL2) is included; nothing else to install.
+          - **nes2cpp-Windows-x64-Portable.zip**: the same without installing. Unzip anywhere and run `nes2cpp-builder.exe`.
+
+          Open a .nes file, pick a name, window title and icon, and press Build: you get one .exe that needs nothing else. Play it, then build again: code the game had to interpret while you played is translated too.
+
+          ### Silent install
+          ```
+          msiexec /i nes2cpp-Windows-x64.msi /quiet /norestart
+          msiexec /i nes2cpp-Windows-x64.msi /quiet /norestart DESKTOP_SHORTCUT=0 ADD_TO_PATH=1
+          msiexec /x nes2cpp-Windows-x64.msi /quiet /norestart
+          ```

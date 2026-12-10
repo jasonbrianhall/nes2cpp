@@ -4,7 +4,7 @@ Turns an NES ROM (mapper 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 5 MMC5, 7 AxR
 standalone native program, for desktop (SDL2) or MS-DOS (DJGPP + SDL3's DOS port):
 
 ```
-game.nes ──retrodisasm──► game.asm ──converter──► Game.cpp ──+ runtime + embedded ROM──► game / game.exe
+game.nes ──converter/banked.py──► Game.cpp ──+ runtime + embedded ROM──► game / game.exe
 ```
 
 The game logic is static C++ (one `goto`-based function, SuperMarioBros-C
@@ -15,8 +15,9 @@ it runs with no files next to it.
 ## Requirements
 
 - Python 3, make
-- Go ≥ 1.21: the first build compiles a pinned [retrodisasm](https://github.com/retroenv/retrodisasm) (formerly nesgodisasm) into `.tools/`. If you already have `retrodisasm` on `PATH` or in `~/go/bin`, that one is used. Override with `DISASSEMBLER=/path/to/retrodisasm`.
+- Go is not needed. Only the old `CONVERTER=asm` path uses it (Go ≥ 1.21): the first such build compiles a pinned [retrodisasm](https://github.com/retroenv/retrodisasm) (formerly nesgodisasm) into `.tools/`. If you already have `retrodisasm` on `PATH` or in `~/go/bin`, that one is used. Override with `DISASSEMBLER=/path/to/retrodisasm`.
 - Desktop: a C++17 compiler and SDL2 (`libsdl2-dev`, `brew install sdl2`, MSYS2 `mingw-w64-x86_64-SDL2`)
+- Windows (`make windows`, one `.exe` with no DLLs): MinGW-w64. On Windows, MSYS2's MINGW64 shell with `pacman -S make python mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2`; from Linux, `apt install g++-mingw-w64-x86-64-posix` (SDL2's MinGW release is then fetched into `.tools/` on the first build, with curl).
 - DOS: a DJGPP cross compiler (`i586-pc-msdosdjgpp-g++` on PATH; prebuilt at https://github.com/andrewwutw/build-djgpp/releases) **or** Docker (uses `djfdyuruiry/djgpp`). Everything else for DOS (SDL3, CWSDPMI) is in `msdos/`.
 
 ## Usage
@@ -26,6 +27,9 @@ make ROM=popeye.nes                  # -> build/popeye/popeye
 make ROM=popeye.nes NAME=Popeye      # -> build/popeye/Popeye (also the window title)
 make ROM=popeye.nes TITLE="Popeye (Arcade Edition)"   # window title only; the program keeps its name
 make run ROM=popeye.nes
+make windows ROM=popeye.nes          # -> build/popeye/windows/popeye.exe (no DLLs needed)
+make windows ROM=popeye.nes ICON=popeye.ico   # ...with an icon
+make ROM=popeye.nes LTO=0            # quick rebuilds (also with make windows), see below
 make dos ROM=popeye.nes              # -> build/popeye/dos/popeye.exe
 make dos-run ROM=popeye.nes          # ...and start it in DOSBox
 make example / make example-dos      # the bundled homebrew demo
@@ -37,6 +41,20 @@ plain name in `build/roms/` (make can't use such names), its `.ini` and `.trace`
 next to it are still used, and the window title keeps the full name. `TRACE` takes such names too (quote
 them: `TRACE='traces/Super Mario Bros. 3 (U) (PRG1) [!].trace'`), alone or in
 a list with other files; `make trace` still writes to the file you named.
+
+`LTO=0` skips link-time optimization and compiles each file on its own with
+`tools/build.py`, which keeps the objects in `build/.objcache` under a hash of
+the compiler, flags, source and headers. The runtime is then compiled once for
+all games, and a rebuild after playing only compiles the banks that changed
+(the hello example: 5 s the first time, under 1 s after that, against about
+10 s for every build with LTO). Objects unused for 30 days are deleted. The
+default (`LTO=1`) builds as before.
+
+The Windows `.exe` links SDL2, libstdc++ and libgcc in statically, so it is a
+single file you can copy anywhere; Explorer's Properties show the title as its
+description. It has no console window (`WINCONSOLE=1` keeps one, for
+`--headless` output). It isn't packed with UPX, because antivirus programs
+distrust packed programs.
 
 If [UPX](https://upx.github.io/) is installed (`upx` or the `upx-ucl` package),
 `make dos` packs the EXE with it (`-9`: a 9 MB game becomes about 1 MB); it still
@@ -100,6 +118,38 @@ make ROM=ducktales.nes           # convert and build
 build/ducktales/ducktales        # play; untranslated code is interpreted and logged
 make ROM=ducktales.nes           # rebuild: the logged code is now translated too
 ```
+
+## The builder (Windows program, no make or Python)
+
+`builder/` is the same pipeline in C++: the converter (`Converter.cpp`, a port
+of `converter/banked.py` that writes the same files), embedding the ROM, the
+Windows icon and version information, and compiling with the object cache.
+On top of it sit a window (`nes2cpp-builder`, wxWidgets) and a command line
+(`nes2cpp`):
+
+```sh
+make builder                         # build/builder/nes2cpp-builder and nes2cpp (needs wx-config)
+make builder-cli                     # just nes2cpp
+build/builder/nes2cpp build game.nes --title "My Game" --icon game.ico --target windows -o MyGame.exe
+build/builder/nes2cpp convert game.nes gen/ --trace game.trace     # what banked.py does
+```
+
+In the window: open a ROM (or drop it on the window), set the program name,
+window title and icon, and press Build. The code records are found by
+themselves (`game.trace` next to the ROM, and the one the built game writes
+while you play); more can be added. After you play, the builder sees the new
+code in the record and offers to build again. Settings are kept per ROM, by
+its SHA-1, in `builder.ini` in the settings folder.
+
+For Windows users, `tools/package-windows.sh` puts everything in one folder
+and a zip (about 140 MB): `nes2cpp-builder.exe` and `nes2cpp.exe` (static, no
+DLLs), `runtime/`, MinGW-w64 (WinLibs GCC, trimmed to what compiling C++
+needs) and SDL2. Nothing has to be installed. It needs `make builder-windows`,
+which needs a static wxWidgets for MinGW: `tools/build-wx-mingw.sh` builds one
+into `.tools/wx-mingw`.
+
+`tools/check_converter.sh build/builder/nes2cpp game.nes [game.trace]`
+checks that the C++ converter and `banked.py` still write the same files.
 
 ## Movies (.fm2)
 
@@ -255,6 +305,7 @@ the converter's 3rd argument (`*_targets.txt`, `data_labels.txt`, ...).
 ```
 converter/   Python: lexer, parser, translator (ca65 / retrodisasm input)
 runtime/     Engine (memory map, CPU flags, frame timing), PPU, APU, SDL host
+builder/     C++: converter, build pipeline, nes2cpp command line, builder window
 tools/       bin2cpp.py: embeds the ROM
 msdos/       DOS build: SDL3 DOS port (trimmed to what's compiled), SDL2 compat
              layer, DOSVideo, CWSDPMI. From WarpNES's msdos/ (via SDLPoP-DOS).

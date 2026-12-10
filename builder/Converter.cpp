@@ -1,0 +1,1188 @@
+// C++ port of converter/banked.py. It writes the same files: keep the two in
+// step (tools/check_converter.sh compares them on a ROM). Comments here are
+// short; banked.py explains each heuristic.
+#include "Converter.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <set>
+#include <sstream>
+#include <unordered_map>
+
+#include "Util.hpp"
+
+namespace nes2cpp
+{
+namespace
+{
+
+const char* const TAB = "    ";
+const int RTI_RESULT = -1;
+const int BRK_RESULT = -2;
+
+enum Mode { IMP, ACC, IMM, ZP, ZPX, ZPY, REL, ABS, ABX, ABY, IND, IZX, IZY };
+const int kOperandSize[] = {0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 1, 1};
+const char* const kModeNames[] = {"imp", "acc", "imm", "zp", "zpx", "zpy", "rel",
+                                  "abs", "abx", "aby", "ind", "izx", "izy"};
+
+// Official 6502 opcodes, as in converter/opcodes6502.py
+const char* const kOpcodeTable =
+    "00 brk imp 7|01 ora izx 6|05 ora zp 3|06 asl zp 5|08 php imp 3|09 ora imm 2|0a asl acc 2|"
+    "0d ora abs 4|0e asl abs 6|10 bpl rel 2|11 ora izy 5|15 ora zpx 4|16 asl zpx 6|18 clc imp 2|"
+    "19 ora aby 4|1d ora abx 4|1e asl abx 7|20 jsr abs 6|21 and izx 6|24 bit zp 3|25 and zp 3|"
+    "26 rol zp 5|28 plp imp 4|29 and imm 2|2a rol acc 2|2c bit abs 4|2d and abs 4|2e rol abs 6|"
+    "30 bmi rel 2|31 and izy 5|35 and zpx 4|36 rol zpx 6|38 sec imp 2|39 and aby 4|3d and abx 4|"
+    "3e rol abx 7|40 rti imp 6|41 eor izx 6|45 eor zp 3|46 lsr zp 5|48 pha imp 3|49 eor imm 2|"
+    "4a lsr acc 2|4c jmp abs 3|4d eor abs 4|4e lsr abs 6|50 bvc rel 2|51 eor izy 5|55 eor zpx 4|"
+    "56 lsr zpx 6|58 cli imp 2|59 eor aby 4|5d eor abx 4|5e lsr abx 7|60 rts imp 6|61 adc izx 6|"
+    "65 adc zp 3|66 ror zp 5|68 pla imp 4|69 adc imm 2|6a ror acc 2|6c jmp ind 5|6d adc abs 4|"
+    "6e ror abs 6|70 bvs rel 2|71 adc izy 5|75 adc zpx 4|76 ror zpx 6|78 sei imp 2|79 adc aby 4|"
+    "7d adc abx 4|7e ror abx 7|81 sta izx 6|84 sty zp 3|85 sta zp 3|86 stx zp 3|88 dey imp 2|"
+    "8a txa imp 2|8c sty abs 4|8d sta abs 4|8e stx abs 4|90 bcc rel 2|91 sta izy 6|94 sty zpx 4|"
+    "95 sta zpx 4|96 stx zpy 4|98 tya imp 2|99 sta aby 5|9a txs imp 2|9d sta abx 5|a0 ldy imm 2|"
+    "a1 lda izx 6|a2 ldx imm 2|a4 ldy zp 3|a5 lda zp 3|a6 ldx zp 3|a8 tay imp 2|a9 lda imm 2|"
+    "aa tax imp 2|ac ldy abs 4|ad lda abs 4|ae ldx abs 4|b0 bcs rel 2|b1 lda izy 5|b4 ldy zpx 4|"
+    "b5 lda zpx 4|b6 ldx zpy 4|b8 clv imp 2|b9 lda aby 4|ba tsx imp 2|bc ldy abx 4|bd lda abx 4|"
+    "be ldx aby 4|c0 cpy imm 2|c1 cmp izx 6|c4 cpy zp 3|c5 cmp zp 3|c6 dec zp 5|c8 iny imp 2|"
+    "c9 cmp imm 2|ca dex imp 2|cc cpy abs 4|cd cmp abs 4|ce dec abs 6|d0 bne rel 2|d1 cmp izy 5|"
+    "d5 cmp zpx 4|d6 dec zpx 6|d8 cld imp 2|d9 cmp aby 4|dd cmp abx 4|de dec abx 7|e0 cpx imm 2|"
+    "e1 sbc izx 6|e4 cpx zp 3|e5 sbc zp 3|e6 inc zp 5|e8 inx imp 2|e9 sbc imm 2|ea nop imp 2|"
+    "ec cpx abs 4|ed sbc abs 4|ee inc abs 6|f0 beq rel 2|f1 sbc izy 5|f5 sbc zpx 4|f6 inc zpx 6|"
+    "f8 sed imp 2|f9 sbc aby 4|fd sbc abx 4|fe inc abx 7";
+
+struct OpInfo
+{
+    bool valid = false;
+    std::string name;
+    Mode mode = IMP;
+    int cycles = 0;
+};
+
+const OpInfo* opcodes()
+{
+    static OpInfo table[256];
+    static bool ready = false;
+    if (ready) return table;
+    std::istringstream all(kOpcodeTable);
+    std::string entry;
+    while (std::getline(all, entry, '|'))
+    {
+        std::istringstream f(entry);
+        std::string code, name, mode;
+        int cycles = 0;
+        f >> code >> name >> mode >> cycles;
+        OpInfo& op = table[std::strtol(code.c_str(), nullptr, 16) & 0xff];
+        op.valid = true;
+        op.name = name;
+        op.cycles = cycles;
+        for (int m = 0; m <= IZY; m++)
+            if (mode == kModeNames[m]) op.mode = (Mode)m;
+    }
+    ready = true;
+    return table;
+}
+
+bool isOpcode(int byte) { return opcodes()[byte & 0xff].valid; }
+
+bool isBranch(const std::string& n)
+{
+    return n == "bpl" || n == "bmi" || n == "bvc" || n == "bvs" || n == "bcc" || n == "bcs" ||
+           n == "bne" || n == "beq";
+}
+
+// Python's %: never negative for a positive modulus
+int pymod(int a, int m) { return ((a % m) + m) % m; }
+
+int64_t key(int chunk, int addr) { return ((int64_t)chunk << 24) | (int64_t)(addr & 0xffffff); }
+
+const int NONE = -1000000;   // "None" for a chunk
+
+// ------------------------------------------------------------------ ROM
+struct Rom
+{
+    std::vector<uint8_t> prg;
+    int prgSize = 0, mapper = 0, chunkSize = 0, chunks = 0, fixed = NONE;
+    bool uxromLike = false, prgSwitchable = false;
+
+    explicit Rom(const std::string& path)
+    {
+        std::vector<uint8_t> data;
+        if (!readFile(path, data)) throw ConvertError(path + ": can't read it");
+        if (data.size() < 16 || data[0] != 'N' || data[1] != 'E' || data[2] != 'S' || data[3] != 0x1a)
+            throw ConvertError(path + ": not an iNES ROM");
+        int prgUnits = data[4];
+        if ((data[7] & 0x0c) == 0x08) prgUnits |= (data[9] & 0x0f) << 8;   // NES 2.0
+        prgSize = prgUnits * 0x4000;
+        mapper = (data[6] >> 4) | (data[7] & 0xf0);
+        size_t offset = 16 + ((data[6] & 0x04) ? 512 : 0);
+        if (prgSize == 0 || data.size() < offset + (size_t)prgSize)
+            throw ConvertError(path + ": the file is shorter than its header says");
+        prg.assign(data.begin() + offset, data.begin() + offset + prgSize);
+        static const int supported[] = {0, 1, 2, 3, 4, 5, 7, 9};
+        if (std::find(std::begin(supported), std::end(supported), mapper) == std::end(supported))
+            throw ConvertError(format("mapper %d is not supported "
+                                      "(0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 5 MMC5, 7 AxROM, 9 MMC2)",
+                                      mapper));
+        uxromLike = mapper == 1 || mapper == 2;
+        if (uxromLike) chunkSize = 0x4000;
+        else if (mapper == 4 || mapper == 5 || mapper == 9) chunkSize = 0x2000;
+        else chunkSize = std::min(prgSize, 0x8000);
+        chunks = std::max(1, prgSize / chunkSize);
+        fixed = uxromLike ? chunks - 1 : NONE;
+        if (mapper == 9)
+        {
+            if (prgSize < 0x8000) throw ConvertError("MMC2 ROM with less than 32 KB PRG");
+            chunks = prgSize / 0x2000 - 2;
+            fixed = chunks - 1;
+        }
+        prgSwitchable = mapper == 1 || mapper == 2 || mapper == 4 || mapper == 5 || mapper == 7 || mapper == 9;
+    }
+
+    bool sameWindow(int a, int b) const { return !(mapper == 4 || mapper == 5) || ((a ^ b) & 0xe000) == 0; }
+
+    int byte(int chunk, int addr) const
+    {
+        long index;
+        if (mapper == 9)
+        {
+            if (chunk == fixed) index = (long)prgSize - 0x6000 + pymod(addr - 0xa000, 0x6000);
+            else index = (long)chunk * 0x2000 + (addr & 0x1fff);
+        }
+        else
+            index = (long)chunk * chunkSize + pymod(addr, chunkSize);
+        return index >= 0 && index < (long)prg.size() ? prg[index] : 0;
+    }
+
+    bool addrOk(int chunk, int addr) const
+    {
+        if (addr < 0x8000 || addr > 0xffff) return false;
+        if (uxromLike) return chunk == fixed ? addr >= 0xc000 : addr < 0xc000;
+        if (mapper == 9) return chunk == fixed ? addr >= 0xa000 : addr < 0xa000;
+        return true;
+    }
+
+    // Chunk a direct jump/call lands in, or NONE when it depends on the bank
+    // selected at run time
+    int resolve(int srcChunk, int srcAddr, int target) const
+    {
+        if (target < 0x8000) return NONE;
+        if (mapper == 4)
+        {
+            if (target >= 0xe000) return chunks - 1;
+            return ((srcAddr ^ target) & 0xe000) == 0 ? srcChunk : NONE;
+        }
+        if (mapper == 5) return sameWindow(srcAddr, target) ? srcChunk : NONE;
+        if (uxromLike || mapper == 9)
+        {
+            int split = mapper == 9 ? 0xa000 : 0xc000;
+            if (target >= split) return fixed;
+            if (srcAddr < split) return srcChunk;
+            return NONE;
+        }
+        return srcChunk;
+    }
+
+    int powerOnChunk() const
+    {
+        if (mapper == 4 || mapper == 5) return chunks - 1;
+        return uxromLike || mapper == 9 ? fixed : 0;
+    }
+};
+
+// ------------------------------------------------------------------ instructions
+struct Ins
+{
+    int chunk = 0, addr = 0, opcode = 0;
+    std::string name;
+    Mode mode = IMP;
+    int cycles = 0, size = 1, lo = 0, hi = 0, operand = 0;
+
+    Ins(const Rom& rom, int c, int a) : chunk(c), addr(a)
+    {
+        opcode = rom.byte(c, a);
+        const OpInfo& op = opcodes()[opcode];
+        name = op.name;
+        mode = op.mode;
+        cycles = op.cycles;
+        size = 1 + kOperandSize[mode];
+        lo = size > 1 ? rom.byte(c, (a + 1) & 0xffff) : 0;
+        hi = size > 2 ? rom.byte(c, (a + 2) & 0xffff) : 0;
+        operand = lo | (hi << 8);
+    }
+    int next() const { return addr + size; }
+    int branchTarget() const { return (addr + 2 + (lo >= 128 ? lo - 256 : lo)) & 0xffff; }
+
+    std::string text() const
+    {
+        std::string b;
+        for (int k = 0; k < size; k++)
+        {
+            if (k) b += ' ';
+            b += format("%02X", k == 0 ? opcode : k == 1 ? lo : hi);
+        }
+        std::string arg;
+        switch (mode)
+        {
+        case IMP: break;
+        case ACC: arg = "a"; break;
+        case IMM: arg = format("#$%02X", lo); break;
+        case ZP: arg = format("$%02X", lo); break;
+        case ZPX: arg = format("$%02X,x", lo); break;
+        case ZPY: arg = format("$%02X,y", lo); break;
+        case REL: arg = format("$%04X", branchTarget()); break;
+        case ABS: arg = format("$%04X", operand); break;
+        case ABX: arg = format("$%04X,x", operand); break;
+        case ABY: arg = format("$%04X,y", operand); break;
+        case IND: arg = format("($%04X)", operand); break;
+        case IZX: arg = format("($%02X,x)", lo); break;
+        case IZY: arg = format("($%02X),y", lo); break;
+        }
+        std::string s = format("$%04X  %-8s  %s %s", addr, b.c_str(), name.c_str(), arg.c_str());
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
+        return s;
+    }
+};
+
+bool oneOf(const std::string& s, std::initializer_list<const char*> names)
+{
+    for (const char* n : names)
+        if (s == n) return true;
+    return false;
+}
+
+bool modeIn(Mode m, std::initializer_list<Mode> modes)
+{
+    for (Mode x : modes)
+        if (m == x) return true;
+    return false;
+}
+
+// ------------------------------------------------------------------ disassembler
+struct Disassembler
+{
+    const Rom& rom;
+    std::deque<Ins> store;                       // owns the instructions (stable addresses)
+    std::unordered_map<int64_t, const Ins*> code;
+    std::vector<const Ins*> order;               // in the order they were found
+    std::map<int, std::set<int>> entries;        // chunk -> entered from outside
+    std::map<int, std::set<int>> targets;        // chunk -> local jump/branch targets
+    std::set<int64_t> traced;                    // (chunk, addr) that ran in the recorder
+    std::map<int, std::set<int>> tracedEntries;  // addr -> chunks it was entered in
+    std::map<int, std::set<std::pair<int, int>>> unresolved;
+    std::vector<std::string> notes;
+    struct Work { int chunk, addr; };
+    std::vector<Work> work;
+    std::unordered_map<int64_t, const Ins*> ends;
+    std::unordered_map<int64_t, bool> engines;
+
+    explicit Disassembler(const Rom& r) : rom(r) {}
+
+    const Ins* at(int chunk, int addr) const
+    {
+        auto it = code.find(key(chunk, addr));
+        return it == code.end() ? nullptr : it->second;
+    }
+    bool isTraced(int chunk, int addr) const { return traced.count(key(chunk, addr)) != 0; }
+    const std::set<int>& tracedChunks(int addr) const
+    {
+        static const std::set<int> none;
+        auto it = tracedEntries.find(addr);
+        return it == tracedEntries.end() ? none : it->second;
+    }
+
+    // ------------------------------------------------------------ inputs
+    static bool parseInt(const std::string& s, int base, long& out)
+    {
+        std::string t = s;
+        if (base == 16 && t.size() > 2 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X')) t = t.substr(2);
+        if (t.empty()) return false;
+        char* end = nullptr;
+        out = std::strtol(t.c_str(), &end, base);
+        return end && *end == '\0';
+    }
+
+    void loadTrace(const std::string& path, std::ostream& log)
+    {
+        std::string text;
+        if (!readText(path, text)) return;
+        std::istringstream lines(text);
+        std::string line;
+        while (std::getline(lines, line))
+        {
+            std::istringstream ls(line);
+            std::vector<std::string> f;
+            std::string w;
+            while (ls >> w) f.push_back(w);
+            if (f.size() != 3 || (f[0] != "C" && f[0] != "E")) continue;
+            long chunk, addr;
+            if (!parseInt(f[1], 10, chunk) || !parseInt(f[2], 16, addr)) continue;
+            if (chunk >= rom.chunks || chunk < 0 || addr < 0 || addr > 0xffffff) continue;
+            if (f[0] == "C")
+                traced.insert(key((int)chunk, (int)addr));
+            else
+            {
+                tracedEntries[(int)addr].insert((int)chunk);
+                addEntry((int)chunk, (int)addr);
+            }
+        }
+        for (int64_t k : traced) seed((int)(k >> 24), (int)(k & 0xffffff));
+        size_t entryCount = 0;
+        for (auto& e : tracedEntries) entryCount += e.second.size();
+        log << "code record " << path << ": " << traced.size() << " instructions, " << entryCount
+            << " entry points\n";
+    }
+
+    static std::string trim(const std::string& s)
+    {
+        size_t a = 0, b = s.size();
+        while (a < b && std::isspace((unsigned char)s[a])) a++;
+        while (b > a && std::isspace((unsigned char)s[b - 1])) b--;
+        return s.substr(a, b - a);
+    }
+
+    void loadIni(const std::string& path)
+    {
+        std::string text;
+        if (!readText(path, text)) return;
+        std::istringstream lines(text);
+        std::string raw, section;
+        bool haveSection = false;
+        while (std::getline(lines, raw))
+        {
+            std::string line = raw.substr(0, raw.find(';'));
+            line = trim(line.substr(0, line.find('#')));
+            if (line.empty()) continue;
+            if (line.size() >= 3 && line.front() == '[' && line.back() == ']')
+            {
+                std::string name = line.substr(1, line.size() - 2);
+                bool word = !name.empty();
+                for (unsigned char ch : name)
+                    if (!(std::isalnum(ch) || ch == '_' || ch >= 0x80)) word = false;
+                if (word)
+                {
+                    section = name;
+                    for (auto& ch : section) ch = (char)std::tolower((unsigned char)ch);
+                    haveSection = true;
+                    continue;
+                }
+            }
+            if (!haveSection || section != "code") continue;
+            // "3:$8A40", "$C123", or "$C090 = $C0A6" (start used)
+            size_t p = 0;
+            long chunk = -1;
+            {
+                size_t q = 0;
+                while (q < line.size() && std::isdigit((unsigned char)line[q])) q++;
+                if (q > 0)
+                {
+                    size_t r = q;
+                    while (r < line.size() && std::isspace((unsigned char)line[r])) r++;
+                    if (r < line.size() && line[r] == ':')
+                    {
+                        chunk = std::strtol(line.substr(0, q).c_str(), nullptr, 10);
+                        r++;
+                        while (r < line.size() && std::isspace((unsigned char)line[r])) r++;
+                        p = r;
+                    }
+                }
+            }
+            if (p < line.size() && line[p] == '$') p++;
+            if (p + 4 > line.size()) continue;
+            bool hex = true;
+            for (size_t k = p; k < p + 4; k++)
+                if (!std::isxdigit((unsigned char)line[k])) hex = false;
+            if (!hex) continue;
+            int addr = (int)std::strtol(line.substr(p, 4).c_str(), nullptr, 16);
+            std::vector<int> chunks;
+            if (chunk >= 0)
+            {
+                if (chunk >= rom.chunks) continue;    // (banked.py fails on these)
+                chunks.push_back((int)chunk);
+            }
+            else
+            {
+                for (int c = 0; c < rom.chunks; c++)
+                    if (rom.addrOk(c, addr)) chunks.push_back(c);
+                if ((rom.uxromLike && addr >= 0xc000) || (rom.mapper == 9 && addr >= 0xa000))
+                    chunks = {rom.fixed};
+            }
+            for (int c : chunks) addEntry(c, addr);
+        }
+    }
+
+    void addVectors()
+    {
+        std::vector<int> chunkList;
+        if (rom.mapper == 7)
+            for (int c = 0; c < rom.chunks; c++) chunkList.push_back(c);
+        else
+            chunkList.push_back(rom.powerOnChunk());
+        for (int c : chunkList)
+        {
+            std::vector<int> vectors = rom.mapper == 5 ? std::vector<int>{0xfffa, 0xfffc, 0xfffe}
+                                                       : std::vector<int>{0xfffa, 0xfffc};
+            for (int vec : vectors)
+            {
+                int addr = rom.byte(c, vec) | (rom.byte(c, vec + 1) << 8);
+                if (rom.addrOk(c, addr)) addEntry(c, addr);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ tracing
+    void addEntry(int chunk, int addr)
+    {
+        if (rom.addrOk(chunk, addr))
+        {
+            entries[chunk].insert(addr);
+            seed(chunk, addr);
+        }
+    }
+
+    void seed(int chunk, int addr)
+    {
+        if (!at(chunk, addr) && rom.addrOk(chunk, addr)) work.push_back({chunk, addr});
+    }
+
+    void run()
+    {
+        while (!work.empty())
+        {
+            Work w = work.back();
+            work.pop_back();
+            int chunk = w.chunk, addr = w.addr;
+            for (;;)
+            {
+                if (at(chunk, addr) || !rom.addrOk(chunk, addr)) break;
+                if (!isOpcode(rom.byte(chunk, addr)))
+                {
+                    if (isTraced(chunk, addr))
+                        notes.push_back(format("chunk %d $%04X: undocumented opcode $%02X ran in the recorder",
+                                               chunk, addr, rom.byte(chunk, addr)));
+                    break;
+                }
+                Ins ins(rom, chunk, addr);
+                if (ins.next() > 0x10000 || !rom.addrOk(chunk, ins.next() - 1) ||
+                    !rom.sameWindow(addr, ins.next() - 1))
+                    break;
+                store.push_back(ins);
+                const Ins* p = &store.back();
+                code[key(chunk, addr)] = p;
+                order.push_back(p);
+                if (!follow(*p)) break;
+                if (!rom.sameWindow(addr, p->next())) break;
+                addr = p->next();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ tables
+    void runToFixpoint()
+    {
+        for (;;)
+        {
+            run();
+            size_t before = code.size();
+            findTables();
+            run();
+            if (code.size() == before) return;
+        }
+    }
+
+    std::vector<const Ins*> window(const Ins& ins, int count = 16) const
+    {
+        std::vector<const Ins*> out;
+        const Ins* atIns = &ins;
+        for (int k = 0; k < count; k++)
+        {
+            auto it = ends.find(key(atIns->chunk, atIns->addr));
+            if (it == ends.end()) break;
+            const Ins* prev = it->second;
+            if (isBranch(prev->name) || oneOf(prev->name, {"jmp", "jsr", "rts", "rti", "brk"})) break;
+            out.push_back(prev);
+            atIns = prev;
+        }
+        return out;
+    }
+
+    static const Ins* loaderOf(const Ins* storeIns, const std::vector<const Ins*>& before, size_t from)
+    {
+        for (size_t k = from; k < before.size(); k++)
+        {
+            const Ins* ins = before[k];
+            if (ins == storeIns) continue;
+            if (ins->name == "lda") return ins;
+            if (oneOf(ins->name, {"pla", "txa", "tya", "adc", "sbc", "and", "ora", "eor", "asl", "lsr", "rol", "ror"}) &&
+                modeIn(ins->mode, {IMP, ACC, IMM, ZP, ABS, ABX, ABY, ZPX, IZY, IZX}))
+            {
+                if (!oneOf(ins->name, {"asl", "lsr", "rol", "ror"}) || ins->mode == ACC) return nullptr;
+            }
+        }
+        return nullptr;
+    }
+
+    void tableEntries(const Ins& ins, int loBase, int hiBase, int adjust = 0)
+    {
+        int chunk = ins.chunk;
+        int loChunk = rom.resolve(chunk, ins.addr, loBase);
+        int hiChunk = rom.resolve(chunk, ins.addr, hiBase);
+        if (loChunk == NONE || hiChunk == NONE) return;
+        int step, limit;
+        if (hiBase == loBase + 1) { step = 2; limit = 128; }
+        else if (hiBase - loBase > 0 && hiBase - loBase <= 128) { step = 1; limit = hiBase - loBase; }
+        else if (loBase - hiBase > 0 && loBase - hiBase <= 128) { step = 1; limit = loBase - hiBase; }
+        else { step = 1; limit = 64; }
+        for (int k = 0; k < limit; k++)
+        {
+            int la = loBase + k * step, ha = hiBase + k * step;
+            if (!(rom.addrOk(loChunk, la) && rom.addrOk(hiChunk, ha))) break;
+            int ptr = (rom.byte(loChunk, la) | (rom.byte(hiChunk, ha) << 8)) + adjust;
+            int dest = rom.resolve(chunk, ins.addr, ptr);
+            if (dest == NONE)
+            {
+                for (int c : std::set<int>(tracedChunks(ptr))) addEntry(c, ptr);
+                continue;
+            }
+            if (!rom.addrOk(dest, ptr) || !isOpcode(rom.byte(dest, ptr)))
+            {
+                if (step == 2) break;
+                continue;
+            }
+            addEntry(dest, ptr);
+        }
+    }
+
+    void constantPointerTargets(const Ins& jmp)
+    {
+        int ptr = jmp.operand;
+        std::map<int, std::set<int>> values = {{ptr, {}}, {ptr + 1, {}}};
+        for (const Ins* ins : order)
+        {
+            const char* loader = ins->name == "sta" ? "lda" : ins->name == "stx" ? "ldx" : ins->name == "sty" ? "ldy" : nullptr;
+            if (!loader || !(ins->mode == ZP || ins->mode == ABS) || !values.count(ins->operand)) continue;
+            for (const Ins* prev : window(*ins, 4))
+            {
+                if (prev->name == loader)
+                {
+                    if (prev->mode == IMM) values[ins->operand].insert(prev->lo);
+                    break;
+                }
+            }
+        }
+        const std::set<int>& los = values[ptr];
+        const std::set<int>& his = values[ptr + 1];
+        if (los.empty() || his.empty() || los.size() * his.size() > 256) return;
+        for (int hi : his)
+            for (int lo : los)
+            {
+                int target = (hi << 8) | lo;
+                int dest = rom.resolve(jmp.chunk, jmp.addr, target);
+                if (dest == NONE)
+                {
+                    for (int c : std::set<int>(tracedChunks(target))) addEntry(c, target);
+                }
+                else if (rom.addrOk(dest, target) && isOpcode(rom.byte(dest, target)))
+                    addEntry(dest, target);
+            }
+    }
+
+    void findTables()
+    {
+        ends.clear();
+        for (const Ins* ins : order) ends[key(ins->chunk, ins->next())] = ins;
+        std::vector<const Ins*> snapshot = order;
+        for (const Ins* insp : snapshot)
+        {
+            const Ins& ins = *insp;
+            if (ins.name == "jmp" && ins.mode == IND && ins.operand < 0x8000)
+            {
+                std::vector<const Ins*> before = window(ins);
+                std::map<int, const Ins*> stores;
+                for (const Ins* b : before)
+                    if (b->name == "sta" && (b->mode == ZP || b->mode == ABS) &&
+                        (b->operand == ins.operand || b->operand == ins.operand + 1))
+                        stores.emplace(b->operand, b);
+                if (stores.size() == 2)
+                {
+                    size_t k = std::find(before.begin(), before.end(), stores[ins.operand]) - before.begin();
+                    const Ins* lo = loaderOf(stores[ins.operand], before, k);
+                    k = std::find(before.begin(), before.end(), stores[ins.operand + 1]) - before.begin();
+                    const Ins* hi = loaderOf(stores[ins.operand + 1], before, k);
+                    if (lo && hi && lo->mode == hi->mode && (lo->mode == ABX || lo->mode == ABY) &&
+                        lo->operand >= 0x8000 && hi->operand >= 0x8000)
+                        tableEntries(ins, lo->operand, hi->operand);
+                }
+                constantPointerTargets(ins);
+            }
+            else if (ins.name == "pha")
+            {
+                std::vector<const Ins*> before = window(ins, 6);
+                const Ins* ldaLo = !before.empty() && before[0]->name == "lda" ? before[0] : nullptr;
+                if (!ldaLo || before.size() < 3 || before[1]->name != "pha" || before[2]->name != "lda") continue;
+                const Ins* ldaHi = before[2];
+                if (ldaLo->mode == IMM && ldaHi->mode == IMM)
+                {
+                    int ptr = ((ldaHi->lo << 8) | ldaLo->lo) + 1;
+                    int dest = rom.resolve(ins.chunk, ins.addr, ptr);
+                    if (dest != NONE) addEntry(dest, ptr);
+                }
+                else if (ldaLo->mode == ldaHi->mode && (ldaLo->mode == ABX || ldaLo->mode == ABY) &&
+                         ldaLo->operand >= 0x8000 && ldaHi->operand >= 0x8000)
+                    tableEntries(ins, ldaLo->operand, ldaHi->operand, 1);
+            }
+        }
+    }
+
+    void transfer(const Ins& ins, int target)
+    {
+        int dest = rom.resolve(ins.chunk, ins.addr, target);
+        if (dest != NONE)
+        {
+            if (dest == ins.chunk) targets[dest].insert(target);
+            else entries[dest].insert(target);
+            seed(dest, target);
+        }
+        else if (target >= 0x8000)
+        {
+            unresolved[target].insert({ins.chunk, ins.addr});
+            for (int c : std::set<int>(tracedChunks(target))) addEntry(c, target);
+        }
+    }
+
+    bool follow(const Ins& ins)
+    {
+        const std::string& name = ins.name;
+        if (isBranch(name))
+        {
+            targets[ins.chunk].insert(ins.branchTarget());
+            seed(ins.chunk, ins.branchTarget());
+            return true;
+        }
+        if (name == "jmp")
+        {
+            if (ins.mode == ABS) transfer(ins, ins.operand);
+            return false;
+        }
+        if (name == "jsr")
+        {
+            transfer(ins, ins.operand);
+            int ret = ins.next();
+            int dest = rom.resolve(ins.chunk, ins.addr, ins.operand);
+            if (dest != NONE && isJumpEngine(dest, ins.operand))
+            {
+                guessPointerTable(ins.chunk, ret);
+                return false;
+            }
+            if (isTraced(ins.chunk, ins.addr) && !isTraced(ins.chunk, ret))
+            {
+                guessPointerTable(ins.chunk, ret);
+                return false;
+            }
+            entries[ins.chunk].insert(ret);
+            return true;
+        }
+        if (oneOf(name, {"rts", "rti", "brk"})) return false;
+        if (endsAfterMapperWrite(ins)) entries[ins.chunk].insert(ins.next());
+        return true;
+    }
+
+    bool isJumpEngine(int chunk, int addr)
+    {
+        int64_t k = key(chunk, addr);
+        auto it = engines.find(k);
+        if (it != engines.end()) return it->second;
+        int pulls = 0;
+        bool result = false;
+        for (int n = 0; n < 32; n++)
+        {
+            if (!rom.addrOk(chunk, addr) || !isOpcode(rom.byte(chunk, addr))) break;
+            Ins ins(rom, chunk, addr);
+            if (oneOf(ins.name, {"pha", "php", "jsr", "rts", "rti", "brk"}) || isBranch(ins.name)) break;
+            if (ins.name == "pla") pulls++;
+            if (ins.name == "jmp")
+            {
+                result = ins.mode == IND && pulls >= 2;
+                break;
+            }
+            addr = ins.next();
+        }
+        engines[k] = result;
+        return result;
+    }
+
+    void guessPointerTable(int chunk, int addr)
+    {
+        for (int k = 0; k < 128; k++)
+        {
+            int atAddr = addr + 2 * k;
+            if (isTraced(chunk, atAddr) || !rom.addrOk(chunk, atAddr + 1)) break;
+            int ptr = rom.byte(chunk, atAddr) | (rom.byte(chunk, atAddr + 1) << 8);
+            int dest = rom.resolve(chunk, addr, ptr);
+            if (dest == NONE || !rom.addrOk(dest, ptr) || !isOpcode(rom.byte(dest, ptr))) break;
+            entries[dest].insert(ptr);
+            seed(dest, ptr);
+        }
+    }
+
+    bool endsAfterMapperWrite(const Ins& ins) const
+    {
+        if (!rom.prgSwitchable ||
+            !oneOf(ins.name, {"sta", "stx", "sty", "inc", "dec", "asl", "lsr", "rol", "ror"}))
+            return false;
+        if (!(ins.mode == ABS || ins.mode == ABX || ins.mode == ABY)) return false;
+        int reach = ins.mode == ABS ? 0 : 0xff;
+        if (rom.mapper == 4)
+        {
+            if (ins.chunk == rom.chunks - 1) return false;
+            return ins.operand <= 0x9fff && ins.operand + reach >= 0x8000;
+        }
+        if (rom.mapper == 5) return ins.operand <= 0x5117 && ins.operand + reach >= 0x5114;
+        if (ins.operand < 0x8000) return false;
+        if ((rom.uxromLike || rom.mapper == 9) && ins.chunk == rom.fixed) return false;
+        if (rom.mapper == 9) return ins.operand <= 0xafff && ins.operand + reach >= 0xa000;
+        return true;
+    }
+};
+
+// ------------------------------------------------------------------ emitter
+struct Emitter
+{
+    Disassembler& dis;
+    const Rom& rom;
+    int ioLo = 0x2000, ioHi = 0x4017;
+    std::set<int> resumePoints;
+    std::set<int> labels;
+    std::map<int, std::vector<int>> nativeEntries;
+
+    explicit Emitter(Disassembler& d) : dis(d), rom(d.rom)
+    {
+        if (rom.mapper == 5) ioHi = 0x5fff;
+    }
+
+    static std::string ea(const Ins& ins)
+    {
+        int lo = ins.lo, w = ins.operand;
+        switch (ins.mode)
+        {
+        case ZP: return format("0x%02x", lo);
+        case ZPX: return format("(uint8_t)(0x%02x + registerX)", lo);
+        case ZPY: return format("(uint8_t)(0x%02x + registerY)", lo);
+        case ABS: return format("0x%04x", w);
+        case ABX: return format("(uint16_t)(0x%04x + registerX)", w);
+        case ABY: return format("(uint16_t)(0x%04x + registerY)", w);
+        case IZX: return format("getMemoryWord((uint8_t)(0x%02x + registerX))", lo);
+        case IZY: return format("(uint16_t)(getMemoryWord(0x%02x) + registerY)", lo);
+        default: throw ConvertError("ea: bad mode");
+        }
+    }
+
+    static std::string read(const Ins& ins)
+    {
+        if (ins.mode == IMM) return format("0x%02x", ins.lo);
+        if (ins.mode == ZP || ins.mode == ZPX || ins.mode == ZPY) return "M(" + ea(ins) + ")";
+        return "readData(" + ea(ins) + ")";
+    }
+
+    bool touchesIo(const Ins& ins) const
+    {
+        if (ins.mode == ABS || ins.mode == ABX || ins.mode == ABY)
+        {
+            int base = ins.operand;
+            if (rom.mapper == 4 && oneOf(ins.name, {"sta", "stx", "sty"}) && base + 0xff >= 0x8000) return true;
+            return (ioLo <= base && base <= ioHi) || (base < ioLo && base + 255 >= ioLo);
+        }
+        return ins.mode == IZX || ins.mode == IZY;
+    }
+
+    bool idleLoop(const Ins& ins) const
+    {
+        int start;
+        if (isBranch(ins.name)) start = ins.branchTarget();
+        else if (ins.name == "jmp" && ins.mode == ABS) start = ins.operand;
+        else return false;
+        if (start > ins.addr || rom.resolve(ins.chunk, ins.addr, start) != ins.chunk) return false;
+        int addr = start;
+        while (addr != ins.addr)
+        {
+            const Ins* body = dis.at(ins.chunk, addr);
+            if (!body) return false;
+            if (addr != start && labels.count(addr)) return false;
+            if (isBranch(body->name))
+            {
+                if (start <= body->branchTarget() && body->branchTarget() <= ins.addr) return false;
+            }
+            else if (!oneOf(body->name, {"lda", "ldx", "ldy", "cmp", "cpx", "cpy", "and", "ora", "eor", "bit", "nop"}))
+                return false;
+            else if (body->mode == ABS && 0x2000 <= body->operand && body->operand < 0x6000)
+                return false;
+            else if (!modeIn(body->mode, {IMM, IMP, ZP, ABS}))
+                return false;
+            addr = body->next();
+        }
+        return ins.addr == start || !labels.count(ins.addr);
+    }
+
+    std::string waitCall(const Ins& ins, int target, int cycles) const
+    {
+        if (!idleLoop(ins)) return format("tick(%d);", cycles);
+        return target == ins.addr ? format("idle(%d, true);", cycles) : format("idle(%d);", cycles);
+    }
+
+    std::string gotoLine(const Ins& ins, int target)
+    {
+        int dest = rom.resolve(ins.chunk, ins.addr, target);
+        if (dest == ins.chunk && dis.at(dest, target))
+        {
+            resumePoints.insert(target);
+            return format("JUMP(0x%04x, L_%04X);", target, target);
+        }
+        return format("return 0x%04x;", target);
+    }
+
+    // C++ lines for one instruction, and whether it falls through
+    std::vector<std::string> instruction(const Ins& ins, int pending, bool& falls)
+    {
+        const std::string& n = ins.name;
+        Mode m = ins.mode;
+        falls = true;
+        if (n == "lda") return {"a = " + read(ins) + ";"};
+        if (n == "ldx") return {"x = " + read(ins) + ";"};
+        if (n == "ldy") return {"y = " + read(ins) + ";"};
+        if (n == "sta") return {"writeData(" + ea(ins) + ", registerA);"};
+        if (n == "stx") return {"writeData(" + ea(ins) + ", registerX);"};
+        if (n == "sty") return {"writeData(" + ea(ins) + ", registerY);"};
+        if (n == "adc") return {"a += " + read(ins) + ";"};
+        if (n == "sbc") return {"a -= " + read(ins) + ";"};
+        if (n == "and") return {"a &= " + read(ins) + ";"};
+        if (n == "ora") return {"a |= " + read(ins) + ";"};
+        if (n == "eor") return {"a ^= " + read(ins) + ";"};
+        if (n == "cmp") return {"compare(registerA, " + read(ins) + ");"};
+        if (n == "cpx") return {"compare(registerX, " + read(ins) + ");"};
+        if (n == "cpy") return {"compare(registerY, " + read(ins) + ");"};
+        if (n == "bit") return {"bit(" + read(ins) + ");"};
+        if (n == "inc") return {"incMem(" + ea(ins) + ");"};
+        if (n == "dec") return {"decMem(" + ea(ins) + ");"};
+        if (n == "inx") return {"++x;"};
+        if (n == "iny") return {"++y;"};
+        if (n == "dex") return {"--x;"};
+        if (n == "dey") return {"--y;"};
+        if (n == "asl") return {m == ACC ? "a <<= 1;" : "aslMem(" + ea(ins) + ");"};
+        if (n == "lsr") return {m == ACC ? "a >>= 1;" : "lsrMem(" + ea(ins) + ");"};
+        if (n == "rol") return {m == ACC ? "a.rol();" : "rolMem(" + ea(ins) + ");"};
+        if (n == "ror") return {m == ACC ? "a.ror();" : "rorMem(" + ea(ins) + ");"};
+        if (n == "tax") return {"x = registerA;"};
+        if (n == "tay") return {"y = registerA;"};
+        if (n == "txa") return {"a = registerX;"};
+        if (n == "tya") return {"a = registerY;"};
+        if (n == "tsx") return {"x = registerS;"};
+        if (n == "txs") return {"registerS = registerX;"};
+        if (n == "pha") return {"push(registerA);"};
+        if (n == "pla") return {"a = pull();"};
+        if (n == "php") return {"push(getP());"};
+        if (n == "plp") return {"setP(pull());"};
+        if (n == "clc") return {"c = false;"};
+        if (n == "sec") return {"c = true;"};
+        if (n == "cli") return {"i = false;"};
+        if (n == "sei") return {"i = true;"};
+        if (n == "clv") return {"v = false;"};
+        if (n == "cld") return {"d = false;"};
+        if (n == "sed") return {"d = true;"};
+        if (n == "nop") return {";"};
+        static const std::map<std::string, const char*> conds = {
+            {"bpl", "!n"}, {"bmi", "n"}, {"bvc", "!v"}, {"bvs", "v"},
+            {"bcc", "!c"}, {"bcs", "c"}, {"bne", "!z"}, {"beq", "z"}};
+        auto cond = conds.find(n);
+        if (cond != conds.end())
+        {
+            int t = ins.branchTarget();
+            std::string wait = waitCall(ins, t, pending + 3);
+            return {format("if (%s) { %s %s }", cond->second, wait.c_str(), gotoLine(ins, t).c_str())};
+        }
+        falls = false;
+        if (n == "jmp")
+        {
+            if (m == ABS) return {waitCall(ins, ins.operand, pending + 3), gotoLine(ins, ins.operand)};
+            return {format("tick(%d);", pending + 5), format("return readWordBug(0x%04x);", ins.operand)};
+        }
+        if (n == "jsr")
+            return {format("tick(%d);", pending + 6), format("push16(0x%04x);", (ins.addr + 2) & 0xffff),
+                    gotoLine(ins, ins.operand)};
+        if (n == "rts") return {format("tick(%d);", pending + 6), "return (uint16_t)(pull16() + 1);"};
+        if (n == "rti") return {format("tick(%d);", pending + 6), "return rti();"};
+        if (n == "brk") return {format("tick(%d);", pending + 7), format("return %d;", BRK_RESULT)};
+        throw ConvertError("unknown instruction " + n);
+    }
+
+    std::string chunkSource(int chunk, int& count)
+    {
+        std::vector<const Ins*> instructions;
+        for (const Ins* ins : dis.order)
+            if (ins->chunk == chunk) instructions.push_back(ins);
+        std::sort(instructions.begin(), instructions.end(),
+                  [](const Ins* a, const Ins* b) { return a->addr < b->addr; });
+        std::set<int> addrs;
+        for (const Ins* ins : instructions) addrs.insert(ins->addr);
+        std::set<int> entrySet;
+        for (int a : dis.entries[chunk])
+            if (addrs.count(a)) entrySet.insert(a);
+        for (int a : dis.targets[chunk])
+            if (addrs.count(a)) entrySet.insert(a);
+        labels = entrySet;
+        for (const Ins* ins : instructions)
+        {
+            if (isBranch(ins->name)) labels.insert(ins->branchTarget());
+            else if ((ins->name == "jmp" || ins->name == "jsr") && ins->mode == ABS) labels.insert(ins->operand);
+        }
+        for (size_t k = 0; k < instructions.size(); k++)
+        {
+            int nxt = k + 1 < instructions.size() ? instructions[k + 1]->addr : -1;
+            if (instructions[k]->next() != nxt && addrs.count(instructions[k]->next()))
+                labels.insert(instructions[k]->next());
+        }
+
+        std::vector<std::string> head = {format("// PRG chunk %d: %d instructions", chunk, (int)instructions.size()), "",
+                                         "#include \"Game.hpp\"", "",
+                                         format("template <> int Engine::chunk<%d>(int pc)", chunk), "{",
+                                         std::string(TAB) + "switch (pc)", std::string(TAB) + "{"};
+        std::vector<std::string> out;
+        resumePoints.clear();
+        int pending = 0;
+        auto flush = [&](int extra = 0) {
+            int total = pending + extra;
+            pending = 0;
+            if (total) out.push_back(format("%stick(%d);", TAB, total));
+        };
+
+        for (size_t k = 0; k < instructions.size(); k++)
+        {
+            const Ins& ins = *instructions[k];
+            if (labels.count(ins.addr))
+            {
+                flush();
+                out.push_back(format("L_%04X:", ins.addr));
+            }
+            if (touchesIo(ins) && ins.name != "jmp" && ins.name != "jsr") flush();
+            bool falls;
+            std::vector<std::string> body = instruction(ins, pending, falls);
+            for (size_t b = 0; b + 1 < body.size(); b++) out.push_back(TAB + body[b]);
+            out.push_back(format("%s%-48s // %s", TAB, body.back().c_str(), ins.text().c_str()));
+            if (isBranch(ins.name)) pending += ins.cycles;
+            else if (oneOf(ins.name, {"jmp", "jsr", "rts", "rti", "brk"})) pending = 0;
+            else pending += ins.cycles;
+            if (falls && dis.endsAfterMapperWrite(ins))
+            {
+                flush();
+                out.push_back(format("%sreturn 0x%04x;   // bank may have changed", TAB, ins.next()));
+                continue;
+            }
+            if (falls && !rom.sameWindow(ins.addr, ins.next()))
+            {
+                flush();
+                out.push_back(format("%sreturn 0x%04x;   // next window: whichever bank is mapped there", TAB,
+                                     ins.next()));
+                continue;
+            }
+            if (falls)
+            {
+                int nxt = k + 1 < instructions.size() ? instructions[k + 1]->addr : -1;
+                if (ins.next() != nxt)
+                {
+                    flush();
+                    out.push_back(TAB + gotoLine(ins, ins.next()));
+                }
+            }
+        }
+        out.push_back("}");
+        out.push_back("");
+        std::set<int> cases = entrySet;
+        for (int r : resumePoints)
+            if (labels.count(r)) cases.insert(r);
+        nativeEntries[chunk] = std::vector<int>(cases.begin(), cases.end());
+        for (int a : cases) head.push_back(format("%scase 0x%04x: goto L_%04X;", TAB, a, a));
+        head.push_back(format("%sdefault: return unknownCode(%d, pc);", TAB, chunk));
+        head.push_back(std::string(TAB) + "}");
+        head.push_back("");
+        std::string src;
+        std::vector<std::string> all = head;
+        all.insert(all.end(), out.begin(), out.end());
+        for (size_t k = 0; k < all.size(); k++)
+        {
+            if (k) src += '\n';
+            src += all[k];
+        }
+        count = (int)instructions.size();
+        return src;
+    }
+
+    void writeOut(const std::string& path, const std::string& text)
+    {
+        if (!writeFile(path, text)) throw ConvertError("can't write " + path);
+    }
+
+    void write(const std::string& outdir, std::vector<int>& used, long& total)
+    {
+        if (!makeDirs(outdir)) throw ConvertError("can't make " + outdir);
+        std::error_code ec;
+        for (auto& e : fs::directory_iterator(toPath(outdir), ec))
+        {
+            std::string n = fromPath(e.path().filename());
+            if (n.size() > 13 && n.compare(0, 9, "GameChunk") == 0 && n.compare(n.size() - 4, 4, ".cpp") == 0 &&
+                std::all_of(n.begin() + 9, n.end() - 4, [](char ch) { return std::isdigit((unsigned char)ch); }))
+                fs::remove(e.path(), ec);
+        }
+        used.clear();
+        total = 0;
+        for (int chunk = 0; chunk < rom.chunks; chunk++)
+        {
+            int count = 0;
+            std::string src = chunkSource(chunk, count);
+            if (count == 0) continue;
+            used.push_back(chunk);
+            total += count;
+            writeOut(joinPath(outdir, format("GameChunk%d.cpp", chunk)),
+                     "// This is an automatically generated file (converter/banked.py).\n" + src);
+        }
+
+        std::vector<std::string> game = {
+            "// This is an automatically generated file (converter/banked.py).",
+            format("// Mapper %d, %d KB PRG in %d chunk(s) of %d KB.", rom.mapper, rom.prgSize / 1024, rom.chunks,
+                   rom.chunkSize / 1024),
+            "", "#include <cstdio>", "#include <cstdlib>", "", "#include \"Game.hpp\"", ""};
+        for (int c : used) game.push_back(format("template <> int Engine::chunk<%d>(int pc);", c));
+        game.insert(game.end(), {"", "namespace", "{"});
+        auto isUsed = [&](int c) { return std::find(used.begin(), used.end(), c) != used.end(); };
+        for (int c : used)
+        {
+            std::string body;
+            for (int a : nativeEntries[c]) body += (body.empty() ? "" : ", ") + format("0x%04x", a);
+            if (body.empty()) body = "0";
+            game.push_back(format("const uint16_t kNative%d[] = {%s};", c, body.c_str()));
+        }
+        std::string tables, counts;
+        for (int c = 0; c < rom.chunks; c++)
+        {
+            if (c)
+            {
+                tables += ", ";
+                counts += ", ";
+            }
+            bool has = isUsed(c) && !nativeEntries[c].empty();
+            tables += has ? format("kNative%d", c) : "nullptr";
+            counts += isUsed(c) ? format("%d", (int)nativeEntries[c].size()) : "0";
+        }
+        game.push_back(format("const uint16_t* const kNativeTable[%d] = {%s};", rom.chunks, tables.c_str()));
+        game.push_back(format("const int kNativeCount[%d] = {%s};", rom.chunks, counts.c_str()));
+        game.push_back(format("const Engine::NativeEntries kNative = {%d, kNativeTable, kNativeCount};", rom.chunks));
+        game.push_back("}");
+        game.insert(game.end(), {"", "int Engine::runChunk(int chunkIndex, int pc)", "{",
+                                 std::string(TAB) + "switch (chunkIndex)", std::string(TAB) + "{"});
+        for (int c : used) game.push_back(format("%scase %d: return chunk<%d>(pc);", TAB, c, c));
+        const std::string T(TAB), T2 = T + T, T3 = T2 + T;
+        game.insert(game.end(), {
+            T + "default: return unknownCode(chunkIndex, pc);", T + "}", "}", "",
+            "void Engine::code(int mode)", "{",
+            T + "interruptUsesStack = true;",
+            T + "resumable = true;   // mode 2: continue a loaded save state",
+            T + "native = &kNative;",
+            T + "int pc = mode == 2 ? resumePc : readWord(mode == 0 ? 0xfffc : mode == 3 ? 0xfffe : 0xfffa);",
+            T + "for (;;)", T + "{",
+            T2 + format("if (pc == %d) return;", RTI_RESULT),
+            T2 + format("if (pc == %d) { std::fprintf(stderr, \"fatal: BRK\\n\"); std::exit(1); }", BRK_RESULT),
+            T2 + "if (mode == 1 && interruptLeft()) continueAsMain(pc);   // NMI returned past its frame",
+            T2 + "if (jumpCheck) checkpoint(pc);",
+            T2 + "int chunkIndex = pc >= 0x8000 ? chunkFor((uint16_t)pc) : -1;",
+            T2 + "if (chunkIndex < 0 || !hasNative(chunkIndex, pc))",
+            T3 + "pc = interpret(pc);   // code in RAM, or not translated (logged for the next build)",
+            T2 + "else",
+            T3 + "pc = runChunk(chunkIndex, pc);",
+            T + "}", "}", ""});
+        std::string gameText;
+        for (size_t k = 0; k < game.size(); k++)
+        {
+            if (k) gameText += '\n';
+            gameText += game[k];
+        }
+        writeOut(joinPath(outdir, "Game.cpp"), gameText);
+        writeOut(joinPath(outdir, "GameData.cpp"),
+                 "// Banked ROMs read their data straight from the mapped PRG banks.\n"
+                 "#include \"Game.hpp\"\n\nvoid Engine::loadConstantData() {}\n");
+        writeOut(joinPath(outdir, "GameDataPointers.hpp"),
+                 "#ifndef GAMEDATAPOINTERS_HPP\n#define GAMEDATAPOINTERS_HPP\n"
+                 "struct GameDataPointers {};\n#endif\n");
+        writeOut(joinPath(outdir, "GameConstants.hpp"),
+                 "#ifndef GAMECONSTANTS_HPP\n#define GAMECONSTANTS_HPP\n#endif\n");
+    }
+};
+
+}  // namespace
+
+ConvertResult convertRom(const ConvertOptions& options, std::ostream& log)
+{
+    Rom rom(options.rom);
+    log << "mapper " << rom.mapper << ": " << rom.prgSize / 1024 << " KB PRG, " << rom.chunks << " chunk(s) of "
+        << rom.chunkSize / 1024 << " KB\n";
+    Disassembler dis(rom);
+    for (const std::string& t : options.traces)
+        if (fileExists(t)) dis.loadTrace(t, log);
+    if (!options.ini.empty() && fileExists(options.ini)) dis.loadIni(options.ini);
+    dis.addVectors();
+    dis.runToFixpoint();
+
+    Emitter emitter(dis);
+    std::vector<int> used;
+    long total = 0;
+    emitter.write(options.outDir, used, total);
+    for (int c = 0; c < rom.chunks; c++)
+    {
+        long n = 0, t = 0;
+        for (const Ins* ins : dis.order)
+            if (ins->chunk == c) n++;
+        for (int64_t k : dis.traced)
+            if ((int)(k >> 24) == c) t++;
+        log << format("  chunk %d: %6ld instructions (%ld seen in the code record)\n", c, n, t);
+    }
+    log << "wrote " << total << " instructions in " << used.size() << " chunk function(s) to " << options.outDir
+        << "\n";
+
+    std::map<int, std::set<std::pair<int, int>>> unresolved;
+    for (auto& u : dis.unresolved)
+        if (dis.tracedChunks(u.first).empty()) unresolved.insert(u);
+    if (!unresolved.empty())
+    {
+        log << "\n" << unresolved.size()
+            << " call/jump target(s) in the switchable window whose bank depends on "
+               "run time and that the code record never reached. They run interpreted (slower) "
+               "until a build includes them: the game logs them to ~/.config/nes2cpp/<game>.trace, "
+               "which make reads (list in convert.log):\n";
+        for (auto& u : unresolved)
+        {
+            std::string callers;
+            int n = 0;
+            for (auto& caller : u.second)
+            {
+                if (n++ == 4) break;
+                callers += (callers.empty() ? "" : ", ") + format("$%04X", caller.second);
+            }
+            log << format("  $%04X  (from %s)\n", u.first, callers.c_str());
+        }
+    }
+    for (const std::string& note : std::set<std::string>(dis.notes.begin(), dis.notes.end()))
+        log << "WARNING: " << note << "\n";
+    if (dis.traced.empty())
+        log << "\nNo code record: only code reachable from the vectors was found. "
+               "Run  make trace ROM=...  and play the game for a much better result.\n";
+
+    ConvertResult result;
+    result.mapper = rom.mapper;
+    result.chunks = rom.chunks;
+    result.chunksWritten = (int)used.size();
+    result.instructions = total;
+    result.traced = (long)dis.traced.size();
+    result.unresolved = (int)unresolved.size();
+    return result;
+}
+
+}  // namespace nes2cpp
