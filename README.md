@@ -1,16 +1,15 @@
 # nes2cpp
 
-Turns an NES ROM (mapper 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 5 MMC5, 7 AxROM, 9 MMC2) into a
+Converts an NES ROM (mapper 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 5 MMC5, 7 AxROM, 9 MMC2) into a
 standalone native program, for desktop (SDL2) or MS-DOS (DJGPP + SDL3's DOS port):
 
 ```
 game.nes ──converter/banked.py──► Game.cpp ──+ runtime + embedded ROM──► game / game.exe
 ```
 
-The game logic is static C++ (one `goto`-based function, SuperMarioBros-C
-style). The runtime supplies RAM, a scanline PPU, an APU, input and the
-screen. The ROM's graphics and data tables are embedded in the program, so
-it runs with no files next to it.
+The game logic is static C++. The runtime supplies RAM, a scanline PPU, an APU, input and the
+screen. The ROM's graphics and data tables are embedded in the program, so it runs with no 
+files next to it.
 
 ## Requirements
 
