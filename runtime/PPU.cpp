@@ -339,6 +339,12 @@ uint8_t PPU::readRegister(uint16_t address, int cycle)
     {
         uint8_t status = 0;
         if (vblank && cycle < Timing::PRERENDER) status |= 0x80;
+        // The code calls this with the cycle its instruction starts on, but
+        // lda $2002 reads on its last (4th) cycle: one that starts in the last
+        // 3 cycles of the frame sees VBlank begin, and the NMI comes only after
+        // it. Games that wait for VBlank with NMI on and an NMI handler longer
+        // than VBlank (Battle Chess) get out of their wait loop only this way.
+        if (cycle >= Timing::CYCLES_PER_FRAME - 3) status |= 0x80;
         // Sprite 0 hit: set from the hit until the pre-render line of the
         // next frame (games wait for it to clear to find the end of VBlank)
         if (cycle < Timing::PRERENDER) { if (sprite0Held) status |= 0x40; }

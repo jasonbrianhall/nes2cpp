@@ -187,20 +187,32 @@ public:
                0x30 | (v ? 0x40 : 0) | (n ? 0x80 : 0);
     }
     // Read-modify-write on memory (writes go through writeData, so I/O and
-    // mapper registers see them)
-    void incMem(uint16_t address) { uint8_t t = readData(address) + 1; setZN(t); writeData(address, t); }
-    void decMem(uint16_t address) { uint8_t t = readData(address) - 1; setZN(t); writeData(address, t); }
-    void aslMem(uint16_t address) { uint8_t t = readData(address); c = t & 0x80; t <<= 1; setZN(t); writeData(address, t); }
-    void lsrMem(uint16_t address) { uint8_t t = readData(address); c = t & 0x01; t >>= 1; setZN(t); writeData(address, t); }
+    // mapper registers see them). The 6502 writes the old value back first,
+    // then the new one on the next cycle. Mappers see both: games reset MMC1
+    // with "inc $FFFF" (the old ROM byte has bit 7 set), and MMC1 ignores the
+    // second of two writes on consecutive cycles.
+    void rmwWrite(uint16_t address, uint8_t old, uint8_t value)
+    {
+        if (address >= 0x8000)
+        {
+            writeData(address, old);
+            if (mapper == 1) return;
+        }
+        writeData(address, value);
+    }
+    void incMem(uint16_t address) { uint8_t o = readData(address), t = o + 1; setZN(t); rmwWrite(address, o, t); }
+    void decMem(uint16_t address) { uint8_t o = readData(address), t = o - 1; setZN(t); rmwWrite(address, o, t); }
+    void aslMem(uint16_t address) { uint8_t o = readData(address), t = o << 1; c = o & 0x80; setZN(t); rmwWrite(address, o, t); }
+    void lsrMem(uint16_t address) { uint8_t o = readData(address), t = o >> 1; c = o & 0x01; setZN(t); rmwWrite(address, o, t); }
     void rolMem(uint16_t address)
     {
-        uint8_t t = readData(address); bool o = c; c = t & 0x80;
-        t = (t << 1) | (o ? 1 : 0); setZN(t); writeData(address, t);
+        uint8_t o = readData(address); bool oc = c; c = o & 0x80;
+        uint8_t t = (uint8_t)((o << 1) | (oc ? 1 : 0)); setZN(t); rmwWrite(address, o, t);
     }
     void rorMem(uint16_t address)
     {
-        uint8_t t = readData(address); bool o = c; c = t & 0x01;
-        t = (t >> 1) | (o ? 0x80 : 0); setZN(t); writeData(address, t);
+        uint8_t o = readData(address); bool oc = c; c = o & 0x01;
+        uint8_t t = (uint8_t)((o >> 1) | (oc ? 0x80 : 0)); setZN(t); rmwWrite(address, o, t);
     }
 
     int mapperNumber() const { return mapper; }
