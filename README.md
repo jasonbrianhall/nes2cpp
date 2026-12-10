@@ -17,6 +17,7 @@ it runs with no files next to it.
 - Python 3, make
 - Go is not needed. Only the old `CONVERTER=asm` path uses it (Go ≥ 1.21): the first such build compiles a pinned [retrodisasm](https://github.com/retroenv/retrodisasm) (formerly nesgodisasm) into `.tools/`. If you already have `retrodisasm` on `PATH` or in `~/go/bin`, that one is used. Override with `DISASSEMBLER=/path/to/retrodisasm`.
 - Desktop: a C++17 compiler and SDL2 (`libsdl2-dev`, `brew install sdl2`, MSYS2 `mingw-w64-x86_64-SDL2`)
+- Windows (`make windows`, one `.exe` with no DLLs): MinGW-w64. On Windows, MSYS2's MINGW64 shell with `pacman -S make python mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2`; from Linux, `apt install g++-mingw-w64-x86-64-posix` (SDL2's MinGW release is then fetched into `.tools/` on the first build, with curl).
 - DOS: a DJGPP cross compiler (`i586-pc-msdosdjgpp-g++` on PATH; prebuilt at https://github.com/andrewwutw/build-djgpp/releases) **or** Docker (uses `djfdyuruiry/djgpp`). Everything else for DOS (SDL3, CWSDPMI) is in `msdos/`.
 
 ## Usage
@@ -26,6 +27,8 @@ make ROM=popeye.nes                  # -> build/popeye/popeye
 make ROM=popeye.nes NAME=Popeye      # -> build/popeye/Popeye (also the window title)
 make ROM=popeye.nes TITLE="Popeye (Arcade Edition)"   # window title only; the program keeps its name
 make run ROM=popeye.nes
+make windows ROM=popeye.nes          # -> build/popeye/windows/popeye.exe (no DLLs needed)
+make windows ROM=popeye.nes ICON=popeye.ico   # ...with an icon
 make dos ROM=popeye.nes              # -> build/popeye/dos/popeye.exe
 make dos-run ROM=popeye.nes          # ...and start it in DOSBox
 make example / make example-dos      # the bundled homebrew demo
@@ -37,6 +40,12 @@ plain name in `build/roms/` (make can't use such names), its `.ini` and `.trace`
 next to it are still used, and the window title keeps the full name. `TRACE` takes such names too (quote
 them: `TRACE='traces/Super Mario Bros. 3 (U) (PRG1) [!].trace'`), alone or in
 a list with other files; `make trace` still writes to the file you named.
+
+The Windows `.exe` links SDL2, libstdc++ and libgcc in statically, so it is a
+single file you can copy anywhere; Explorer's Properties show the title as its
+description. It has no console window (`WINCONSOLE=1` keeps one, for
+`--headless` output). It isn't packed with UPX, because antivirus programs
+distrust packed programs.
 
 If [UPX](https://upx.github.io/) is installed (`upx` or the `upx-ucl` package),
 `make dos` packs the EXE with it (`-9`: a 9 MB game becomes about 1 MB); it still

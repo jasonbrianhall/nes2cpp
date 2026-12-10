@@ -3,6 +3,8 @@
 #   make ROM=game.nes                 Linux/macOS/Windows (SDL2)   -> build/game/game
 #   make dos ROM=game.nes             MS-DOS (DJGPP + SDL3 DOS)    -> build/game/dos/game.exe
 #   make dos-run ROM=game.nes         ...and start it in DOSBox
+#   make windows ROM=game.nes         Windows, one .exe with no DLLs (MinGW-w64, static SDL2)
+#                                     -> build/game/windows/game.exe; ICON=game.ico adds an icon
 #                                     (the EXE is packed with UPX if it's installed; UPX=0: don't)
 #   make ROM=game.nes NAME=mygame     choose the program name
 #   make ROM=game.nes TITLE="My Game" choose the window title (default: NAME)
@@ -114,7 +116,7 @@ RECORDER := $(OUT)/recorder
 RUNTIME_SRC := $(filter-out runtime/main.cpp,$(wildcard runtime/*.cpp)) runtime/main.cpp
 RUNTIME_HDR := $(wildcard runtime/*.hpp runtime/*.inc)
 
-.PHONY: all dos dos-run run clean distclean example example-dos check-rom tools trace asm tbl FORCE
+.PHONY: all windows dos dos-run run clean distclean example example-dos check-rom tools trace asm tbl FORCE
 
 all: check-rom $(BIN)
 
@@ -227,6 +229,64 @@ tbl: check-rom $(PLAY_LIST)
 	    --trace-list $(PLAY_LIST) --no-bytes --make-tbl $(OUT)/$(GAME).tbl.draft >/dev/null
 	@rm -f $(OUT)/tbl-draft.s $(OUT)/tbl-draft.cfg $(OUT)/tbl-draft.chr $(OUT)/tbl-draft.chr.s $(OUT)/tbl-draft.chr.png
 	@echo "wrote $(OUT)/$(GAME).tbl.draft: fill in the characters and save it next to the ROM as $(basename $(ROM)).tbl"
+
+# ---------------------------------------------------------------- Windows (MinGW-w64, static)
+# One .exe that needs no DLLs: libstdc++, libgcc, winpthreads and SDL2 are all
+# linked in. Native under MSYS2 (pacman -S mingw-w64-x86_64-gcc
+# mingw-w64-x86_64-SDL2) or cross from Linux/macOS (x86_64-w64-mingw32-g++,
+# e.g. apt install g++-mingw-w64-x86-64-posix). SDL2 comes from sdl2-config on
+# MSYS2; when cross-compiling, SDL2's MinGW release is fetched into .tools/ once
+# (or point WIN_SDL2 at its x86_64-w64-mingw32 folder).
+# WINCONSOLE=1 keeps a console window (for --headless output and printf).
+ifeq ($(OS),Windows_NT)
+WIN_CXX     ?= g++
+WIN_WINDRES ?= windres
+else
+WIN_CXX     ?= $(firstword $(shell command -v x86_64-w64-mingw32-g++-posix x86_64-w64-mingw32-g++ 2>/dev/null) x86_64-w64-mingw32-g++)
+WIN_WINDRES ?= x86_64-w64-mingw32-windres
+endif
+WIN_SDL2_VERSION ?= 2.30.10
+WIN_SDL2_DIR := $(TOOLS)/SDL2-$(WIN_SDL2_VERSION)/x86_64-w64-mingw32
+WIN_SDL2    ?= $(if $(filter Windows_NT,$(OS)),,$(WIN_SDL2_DIR))
+WIN_SDL_CFLAGS = $(if $(WIN_SDL2),-I$(WIN_SDL2)/include -I$(WIN_SDL2)/include/SDL2 -Dmain=SDL_main,$(shell sdl2-config --cflags))
+# (SDL2's own list for a static link; sdl2-config --static-libs on MSYS2)
+WIN_SDL_LIBS   = $(if $(WIN_SDL2),-L$(WIN_SDL2)/lib -lmingw32 -lSDL2main -lSDL2 \
+    -lm -ldinput8 -ldxguid -ldxerr8 -luser32 -lgdi32 -lwinmm -limm32 -lole32 -loleaut32 \
+    -lshell32 -lsetupapi -lversion -luuid,$(filter-out -mwindows,$(shell sdl2-config --static-libs)))
+WIN_CXXFLAGS ?= -O2 -flto -std=c++17 -Wall -Wno-unused-label -Wno-unused-variable
+WIN_LDFLAGS  := -s -static -static-libgcc -static-libstdc++ $(if $(WINCONSOLE),-mconsole,-mwindows) \
+    -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va
+WIN_OUT  := $(OUT)/windows
+WIN_EXE  := $(WIN_OUT)/$(BIN_NAME).exe
+WIN_RC   := $(WIN_OUT)/$(BIN_NAME).rc
+WIN_RES  := $(WIN_OUT)/$(BIN_NAME).res.o
+ICON     ?=
+
+windows: check-rom $(WIN_EXE)
+
+$(WIN_SDL2_DIR)/lib/libSDL2.a:
+	@mkdir -p $(TOOLS)
+	@echo "fetching SDL2 $(WIN_SDL2_VERSION) for MinGW into .tools/ (one time)"
+	curl -sSfL -o $(TOOLS)/SDL2-mingw.tar.gz \
+	    https://github.com/libsdl-org/SDL/releases/download/release-$(WIN_SDL2_VERSION)/SDL2-devel-$(WIN_SDL2_VERSION)-mingw.tar.gz
+	tar xzf $(TOOLS)/SDL2-mingw.tar.gz -C $(TOOLS)
+	rm -f $(TOOLS)/SDL2-mingw.tar.gz
+	@touch $@
+
+$(WIN_RES): $(TITLE_STAMP) tools/winres.py $(ICON)
+	@mkdir -p $(WIN_OUT)
+	$(PYTHON) tools/winres.py $(WIN_RC) $(call sq,$(TITLE)) $(call sq,$(BIN_NAME).exe) $(call sq,$(ICON))
+	$(WIN_WINDRES) $(WIN_RC) -O coff -o $@
+
+$(WIN_EXE): $(GEN)/Game.cpp $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) $(WIN_RES) \
+            $(if $(filter $(WIN_SDL2_DIR),$(WIN_SDL2)),$(WIN_SDL2_DIR)/lib/libSDL2.a)
+	@command -v $(firstword $(WIN_CXX)) >/dev/null 2>&1 || { \
+	    echo "MinGW-w64 not found ($(WIN_CXX)). On Linux: apt install g++-mingw-w64-x86-64-posix;"; \
+	    echo "on Windows: MSYS2 with pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2."; exit 1; }
+	@mkdir -p $(WIN_OUT)
+	$(WIN_CXX) $(WIN_CXXFLAGS) $(WIN_SDL_CFLAGS) -Iruntime -I$(GEN) $(RUNTIME_SRC) \
+	    $(GEN)/*.cpp $(ROMDATA) $(WIN_RES) $(WIN_LDFLAGS) $(WIN_SDL_LIBS) -o $@
+	@echo "built $@ (one file: ROM embedded, no DLLs needed)"
 
 # ---------------------------------------------------------------- MS-DOS (DJGPP + SDL3)
 dos: check-rom $(GEN)/Game.cpp $(ROMDATA)
