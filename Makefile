@@ -5,6 +5,10 @@
 #   make dos-run ROM=game.nes         ...and start it in DOSBox
 #   make windows ROM=game.nes         Windows, one .exe with no DLLs (MinGW-w64, static SDL2)
 #                                     -> build/game/windows/game.exe; ICON=game.ico adds an icon
+#   make ROM=game.nes LTO=0           quick rebuilds (also make windows): no link-time
+#                                     optimization; each file is compiled on its own and kept in
+#                                     build/.objcache, so the runtime is compiled once for all
+#                                     games and a rebuild only compiles the banks that changed
 #                                     (the EXE is packed with UPX if it's installed; UPX=0: don't)
 #   make ROM=game.nes NAME=mygame     choose the program name
 #   make ROM=game.nes TITLE="My Game" choose the window title (default: NAME)
@@ -80,6 +84,11 @@ DISASSEMBLER ?= $(firstword $(shell command -v retrodisasm nesgodisasm 2>/dev/nu
 
 CXX         ?= g++
 CXXFLAGS    ?= -O2 -flto -std=c++17 -Wall -Wno-unused-label -Wno-unused-variable
+# LTO=1: everything compiled in one go with link-time optimization (the
+# default). LTO=0: tools/build.py compiles file by file into OBJCACHE and
+# reuses what it compiled before (the same flags without -flto).
+LTO         ?= 1
+OBJCACHE    ?= $(BUILD)/.objcache
 SDL_CFLAGS  := $(shell sdl2-config --cflags 2>/dev/null)
 SDL_LIBS    := $(shell sdl2-config --libs 2>/dev/null)
 
@@ -172,6 +181,11 @@ endif
 # stamp is only rewritten (and so only newer) when the title changes.
 TITLE_STAMP := $(OUT)/.title
 FORCE:
+# LTO=0/1 relinks when it changes (same idea as the title stamp)
+LTO_STAMP := $(OUT)/.lto
+$(LTO_STAMP): FORCE
+	@mkdir -p $(OUT)
+	@printf '%s' '$(LTO)' | cmp -s - $@ 2>/dev/null || printf '%s' '$(LTO)' > $@
 $(PLAY_LIST): FORCE
 	@$(PYTHON) tools/playtraces.py $(call sq,$(BIN_NAME)) --stamp $@
 $(TITLE_STAMP): FORCE
@@ -183,10 +197,16 @@ $(ROMDATA): $(ROM) tools/bin2cpp.py $(TITLE_STAMP)
 	$(PYTHON) tools/bin2cpp.py $(ROM) $(call sq,$(TITLE)) $@ $(call sq,$(NAME))
 
 # ---------------------------------------------------------------- desktop (SDL2)
-$(BIN): $(GEN)/Game.cpp $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR)
+$(BIN): $(GEN)/Game.cpp $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) $(LTO_STAMP)
 	@test -n "$(SDL_LIBS)" || (echo "SDL2 not found (sdl2-config). Install libsdl2-dev / brew install sdl2." && exit 1)
+ifeq ($(LTO),0)
+	$(PYTHON) tools/build.py --cxx=$(call sq,$(CXX)) --cxxflags=$(call sq,$(filter-out -flto,$(CXXFLAGS))) \
+	    --cflags=$(call sq,$(SDL_CFLAGS)) -I runtime -I $(GEN) --libs=$(call sq,$(SDL_LIBS)) \
+	    --cache $(OBJCACHE) -o $@ $(RUNTIME_SRC) $(GEN)/*.cpp $(ROMDATA)
+else
 	$(CXX) $(CXXFLAGS) $(SDL_CFLAGS) -Iruntime -I$(GEN) $(RUNTIME_SRC) \
 	    $(GEN)/*.cpp $(ROMDATA) $(SDL_LIBS) -o $@
+endif
 	@echo "built $@ (ROM embedded; run it directly)"
 
 run: all
@@ -278,14 +298,21 @@ $(WIN_RES): $(TITLE_STAMP) tools/winres.py $(ICON)
 	$(PYTHON) tools/winres.py $(WIN_RC) $(call sq,$(TITLE)) $(call sq,$(BIN_NAME).exe) $(call sq,$(ICON))
 	$(WIN_WINDRES) $(WIN_RC) -O coff -o $@
 
-$(WIN_EXE): $(GEN)/Game.cpp $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) $(WIN_RES) \
+$(WIN_EXE): $(GEN)/Game.cpp $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) $(WIN_RES) $(LTO_STAMP) \
             $(if $(filter $(WIN_SDL2_DIR),$(WIN_SDL2)),$(WIN_SDL2_DIR)/lib/libSDL2.a)
 	@command -v $(firstword $(WIN_CXX)) >/dev/null 2>&1 || { \
 	    echo "MinGW-w64 not found ($(WIN_CXX)). On Linux: apt install g++-mingw-w64-x86-64-posix;"; \
 	    echo "on Windows: MSYS2 with pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2."; exit 1; }
 	@mkdir -p $(WIN_OUT)
+ifeq ($(LTO),0)
+	$(PYTHON) tools/build.py --cxx=$(call sq,$(WIN_CXX)) --cxxflags=$(call sq,$(filter-out -flto,$(WIN_CXXFLAGS))) \
+	    --cflags=$(call sq,$(WIN_SDL_CFLAGS)) -I runtime -I $(GEN) --obj $(WIN_RES) \
+	    --ldflags=$(call sq,$(WIN_LDFLAGS)) --libs=$(call sq,$(WIN_SDL_LIBS)) \
+	    --cache $(OBJCACHE) -o $@ $(RUNTIME_SRC) $(GEN)/*.cpp $(ROMDATA)
+else
 	$(WIN_CXX) $(WIN_CXXFLAGS) $(WIN_SDL_CFLAGS) -Iruntime -I$(GEN) $(RUNTIME_SRC) \
 	    $(GEN)/*.cpp $(ROMDATA) $(WIN_RES) $(WIN_LDFLAGS) $(WIN_SDL_LIBS) -o $@
+endif
 	@echo "built $@ (one file: ROM embedded, no DLLs needed)"
 
 # ---------------------------------------------------------------- MS-DOS (DJGPP + SDL3)

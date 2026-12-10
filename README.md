@@ -29,6 +29,7 @@ make ROM=popeye.nes TITLE="Popeye (Arcade Edition)"   # window title only; the p
 make run ROM=popeye.nes
 make windows ROM=popeye.nes          # -> build/popeye/windows/popeye.exe (no DLLs needed)
 make windows ROM=popeye.nes ICON=popeye.ico   # ...with an icon
+make ROM=popeye.nes LTO=0            # quick rebuilds (also with make windows), see below
 make dos ROM=popeye.nes              # -> build/popeye/dos/popeye.exe
 make dos-run ROM=popeye.nes          # ...and start it in DOSBox
 make example / make example-dos      # the bundled homebrew demo
@@ -40,6 +41,14 @@ plain name in `build/roms/` (make can't use such names), its `.ini` and `.trace`
 next to it are still used, and the window title keeps the full name. `TRACE` takes such names too (quote
 them: `TRACE='traces/Super Mario Bros. 3 (U) (PRG1) [!].trace'`), alone or in
 a list with other files; `make trace` still writes to the file you named.
+
+`LTO=0` skips link-time optimization and compiles each file on its own with
+`tools/build.py`, which keeps the objects in `build/.objcache` under a hash of
+the compiler, flags, source and headers. The runtime is then compiled once for
+all games, and a rebuild after playing only compiles the banks that changed
+(the hello example: 5 s the first time, under 1 s after that, against about
+10 s for every build with LTO). Objects unused for 30 days are deleted. The
+default (`LTO=1`) builds as before.
 
 The Windows `.exe` links SDL2, libstdc++ and libgcc in statically, so it is a
 single file you can copy anywhere; Explorer's Properties show the title as its
