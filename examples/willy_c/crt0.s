@@ -10,7 +10,7 @@
 .export   _vq_hi, _vq_lo, _vq_t
 .import   _main, copydata
 .import   __STACK_START__, __STACKSIZE__
-.importzp c_sp
+.importzp sp              ; "sp" works on every cc65 (newer ones also call it c_sp)
 
 PPUCTRL   = $2000
 PPUMASK   = $2001
@@ -74,9 +74,9 @@ Reset:
   bit PPUSTATUS
   bpl @vb2
   lda #<(__STACK_START__ + __STACKSIZE__)
-  sta c_sp
+  sta sp
   lda #>(__STACK_START__ + __STACKSIZE__)
-  sta c_sp+1
+  sta sp+1
   jsr copydata
   lda #$02
   sta _pal_bg
