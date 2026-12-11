@@ -87,7 +87,11 @@ has CWSDPMI built in, so it runs on plain DOS (486+, VESA or VGA, optional
 Sound Blaster via `BLASTER`). Pick a video mode with `SET WARPNES_VIDEO=320x240x16`
 (see `msdos/DOSVideo.cpp`).
 
-Controls: arrows, X = A, Z = B, Enter = Start, Right Shift = Select. Esc opens
+Controls: arrows, X = A, Z = B, Enter = Start, Right Shift = Select, V = Turbo A,
+C = Turbo B (player 2: WASD, K = A, J = B, I = Start, U = Select, M = Turbo A,
+N = Turbo B). Turbo A/B press and release A or B by themselves while held (30, 15,
+10 or 7.5 times a second, set per player under Input); on a joystick they default
+to buttons 3 and 2 (X and Y on a SNES-style pad). Esc opens
 the menus (WarpNES style): change keys and joystick buttons for both players
 under Input, the window size or DOS video mode under Video, the volume (apart
 from the system's) under Sound, Reset/Pause/Exit under Game. Ctrl+= and

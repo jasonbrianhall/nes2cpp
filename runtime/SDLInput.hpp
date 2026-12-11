@@ -9,6 +9,10 @@
  * Each NES button has one keyboard key, and each player can have a joystick:
  * its stick and first hat give the directions, and A/B/Select/Start (and
  * optionally the directions too) can be bound to its buttons.
+ *
+ * Turbo A and Turbo B are two more bindings (a key and a joystick button
+ * each): held, they press and release A or B on their own, turboRate frames
+ * pressed then turboRate frames released (2: 15 presses a second at 60 fps).
  */
 
 #include <SDL2/SDL.h>
@@ -17,12 +21,15 @@
 class SimpleINI;
 
 enum { NES_BUTTONS = 8 };   // A, B, Select, Start, Up, Down, Left, Right (ControllerButton order)
+enum { TURBO_A = 8, TURBO_B = 9, INPUT_BINDINGS = 10 };   // the NES buttons, then the turbo buttons
+enum { TURBO_RATE_MIN = 1, TURBO_RATE_MAX = 4 };
 
 struct PlayerInput
 {
-    int key[NES_BUTTONS];        // SDL scancode, 0 = none
-    int joystick;                // joystick number (0, 1, ...), -1 = none
-    int joyButton[NES_BUTTONS];  // joystick button, -1 = none (directions: stick/hat)
+    int key[INPUT_BINDINGS];        // SDL scancode, 0 = none
+    int joystick;                   // joystick number (0, 1, ...), -1 = none
+    int joyButton[INPUT_BINDINGS];  // joystick button, -1 = none (directions: stick/hat)
+    int turboRate;                  // frames on, then frames off
 };
 
 class InputConfig
@@ -46,6 +53,10 @@ public:
     // Current state of player p's NES buttons, from the keyboard state and
     // the joysticks.
     void read(int p, const Uint8* keys, bool out[NES_BUTTONS]) const;
+    // Once per emulated frame: moves the turbo buttons on.
+    void nextFrame() { turboFrame++; }
+    // Turbo presses a second at 60 fps, e.g. "15/s"
+    static std::string turboRateName(int rate);
 
     static const char* buttonName(int b);
     static std::string keyName(int scancode);
@@ -54,6 +65,10 @@ private:
     enum { MAX_JOYSTICKS = 4 };
     SDL_Joystick* joy[MAX_JOYSTICKS];
     int joyCount;
+    unsigned turboFrame = 0;
+    // per player, Turbo A / Turbo B: held last frame, and the frame it went down
+    mutable bool turboWasHeld[2][2] = {};
+    mutable unsigned turboStart[2][2] = {};
 };
 
 #endif // SDL_INPUT_HPP

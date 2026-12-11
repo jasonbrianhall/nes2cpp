@@ -490,7 +490,7 @@ class InputDialog : public GuiDialog
 {
 public:
     InputDialog(Gui& g, int p)
-        : GuiDialog(g, "Player " + std::to_string(p + 1) + " Controls", 236, 182), player(p)
+        : GuiDialog(g, "Player " + std::to_string(p + 1) + " Controls", 236, 216), player(p)
     {
         saved = gui.host.input().player[p];
     }
@@ -515,11 +515,11 @@ public:
 
         int ty = y + 31;
         text(x + 6, ty, "Button", C_GRAY);
-        static_assert(NES_BUTTONS == 8, "row order");
+        static_assert(INPUT_BINDINGS == 10, "row order");
         text(x + 56, ty, "Key", C_GRAY);
         text(x + 158, ty, "Joystick", C_GRAY);
         bool blink = (now / 400) % 2 == 0;
-        for (int b = 0; b < NES_BUTTONS; b++) {
+        for (int b = 0; b < INPUT_BINDINGS; b++) {
             int nb = order[b];
             int ry = ty + 11 + b * 13;
             text(x + 6, ry + 3, InputConfig::buttonName(nb), C_TEXT);
@@ -531,10 +531,14 @@ public:
             std::string j;
             if (captureJoy == nb) j = blink ? "Press button" : "";
             else if (pi.joyButton[nb] >= 0) j = "Button " + std::to_string(pi.joyButton[nb]);
-            else j = (nb >= 4) ? "Stick/hat" : "(none)";
+            else j = (nb >= 4 && nb < NES_BUTTONS) ? "Stick/hat" : "(none)";
             joyCell[nb].set(x + 152, ry, w - 158, j);
             joyCell[nb].draw(joyCell[nb].hit(mx(), my()), captureJoy == nb);
         }
+        int sy = ty + 11 + INPUT_BINDINGS * 13;
+        text(x + 6, sy + 3, "Turbo speed:", C_TEXT);
+        rateBtn.set(x + 84, sy, 50, InputConfig::turboRateName(pi.turboRate));
+        rateBtn.draw(rateBtn.hit(mx(), my()));
         int by = y + h - 17;
         defaultsBtn.set(x + 6, by, 60, "Defaults");
         okBtn.set(x + w - 112, by, 52, "OK");
@@ -580,7 +584,8 @@ public:
                     pi.joystick = (pi.joystick + 2) % (n + 1) - 1;
                     break;
                 }
-                for (int b = 0; b < NES_BUTTONS; b++) {
+                if (rateBtn.hit(e.x, e.y)) { nextRate(pi); break; }
+                for (int b = 0; b < INPUT_BINDINGS; b++) {
                     if (keyBtn[b].hit(e.x, e.y)) {
                         if (e.button == 3) pi.key[b] = 0; else captureKey = b;
                         return DialogResult::Keep;
@@ -599,16 +604,16 @@ public:
             case GuiEvent::KeyDown: {
                 // Keyboard use: arrows move the focus, Enter/Space activates,
                 // Delete/Backspace clears a binding, Esc cancels
-                int cols = focusRow == 0 ? 1 : (focusRow <= NES_BUTTONS ? 2 : 3);
+                int cols = focusRow == 0 || focusRow == RATE_ROW ? 1 : (focusRow < RATE_ROW ? 2 : 3);
                 switch (e.scancode) {
                     case SDL_SCANCODE_ESCAPE: pi = saved; return DialogResult::Close;
                     case SDL_SCANCODE_UP: focusRow = std::max(0, focusRow - 1); break;
-                    case SDL_SCANCODE_DOWN: focusRow = std::min(NES_BUTTONS + 1, focusRow + 1); break;
+                    case SDL_SCANCODE_DOWN: focusRow = std::min(RATE_ROW + 1, focusRow + 1); break;
                     case SDL_SCANCODE_LEFT: focusCol = std::max(0, std::min(focusCol, cols - 1) - 1); break;
                     case SDL_SCANCODE_RIGHT: focusCol = std::min(cols - 1, focusCol + 1); break;
                     case SDL_SCANCODE_DELETE:
                     case SDL_SCANCODE_BACKSPACE:
-                        if (focusRow >= 1 && focusRow <= NES_BUTTONS) {
+                        if (focusRow >= 1 && focusRow <= INPUT_BINDINGS) {
                             int nb = order[focusRow - 1];
                             if (focusCol == 0) pi.key[nb] = 0; else pi.joyButton[nb] = -1;
                         }
@@ -619,9 +624,11 @@ public:
                         if (focusRow == 0) {
                             int n = std::max(2, in.joystickCount());
                             pi.joystick = (pi.joystick + 2) % (n + 1) - 1;
-                        } else if (focusRow <= NES_BUTTONS) {
+                        } else if (focusRow <= INPUT_BINDINGS) {
                             int nb = order[focusRow - 1];
                             if (std::min(focusCol, 1) == 0) captureKey = nb; else captureJoy = nb;
+                        } else if (focusRow == RATE_ROW) {
+                            nextRate(pi);
                         } else {
                             int c = std::min(focusCol, 2);
                             if (c == 0) in.setDefaults(player);
@@ -639,25 +646,31 @@ public:
     }
 
 private:
-    // rows in the usual order: directions, then Select, Start, B, A
-    static constexpr int order[NES_BUTTONS] = { 4, 5, 6, 7, 2, 3, 1, 0 };
+    // rows in the usual order: directions, then Select, Start, B, A, Turbo B, Turbo A
+    static constexpr int order[INPUT_BINDINGS] = { 4, 5, 6, 7, 2, 3, 1, 0, TURBO_B, TURBO_A };
+    enum { RATE_ROW = INPUT_BINDINGS + 1 };
+    static void nextRate(PlayerInput& pi)
+    {
+        pi.turboRate = pi.turboRate >= TURBO_RATE_MAX ? TURBO_RATE_MIN : pi.turboRate + 1;
+    }
     int player;
     PlayerInput saved;
     int captureKey = -1, captureJoy = -1;
-    // keyboard focus: row 0 joystick, 1-8 the buttons (col 0 key, 1 joystick),
-    // 9 Defaults / OK / Cancel
+    // keyboard focus: row 0 joystick, 1-10 the buttons (col 0 key, 1 joystick),
+    // 11 turbo speed, 12 Defaults / OK / Cancel
     int focusRow = 1, focusCol = 0;
     const Button* focused() const
     {
         if (focusRow == 0) return &joyBtn;
-        if (focusRow <= NES_BUTTONS) {
+        if (focusRow <= INPUT_BINDINGS) {
             int nb = order[focusRow - 1];
             return std::min(focusCol, 1) == 0 ? &keyBtn[nb] : &joyCell[nb];
         }
+        if (focusRow == RATE_ROW) return &rateBtn;
         int c = std::min(focusCol, 2);
         return c == 0 ? &defaultsBtn : (c == 1 ? &okBtn : &cancelBtn);
     }
-    Button joyBtn, keyBtn[NES_BUTTONS], joyCell[NES_BUTTONS], defaultsBtn, okBtn, cancelBtn;
+    Button joyBtn, keyBtn[INPUT_BINDINGS], joyCell[INPUT_BINDINGS], rateBtn, defaultsBtn, okBtn, cancelBtn;
 };
 
 // --- about / keys

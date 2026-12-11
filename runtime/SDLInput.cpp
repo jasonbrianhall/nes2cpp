@@ -7,11 +7,11 @@
 #include <cstdio>
 #include <cstring>
 
-static const char* const buttonNames[NES_BUTTONS] = {
-    "A", "B", "Select", "Start", "Up", "Down", "Left", "Right"
+static const char* const buttonNames[INPUT_BINDINGS] = {
+    "A", "B", "Select", "Start", "Up", "Down", "Left", "Right", "Turbo A", "Turbo B"
 };
-static const char* const buttonKeys[NES_BUTTONS] = {
-    "a", "b", "select", "start", "up", "down", "left", "right"
+static const char* const buttonKeys[INPUT_BINDINGS] = {
+    "a", "b", "select", "start", "up", "down", "left", "right", "turbo_a", "turbo_b"
 };
 
 static const int JOY_DEADZONE = 8000;
@@ -28,23 +28,29 @@ void InputConfig::setDefaults(int p)
     PlayerInput& in = player[p];
     if (p == 0) {
         // nes2cpp's usual keys: X = A, Z = B, Right Shift = Select, Enter = Start
-        const int keys[NES_BUTTONS] = {
+        // (turbo: the keys beside B and A, Z X C V = B A TurboB TurboA)
+        const int keys[INPUT_BINDINGS] = {
             SDL_SCANCODE_X, SDL_SCANCODE_Z, SDL_SCANCODE_RSHIFT, SDL_SCANCODE_RETURN,
-            SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT
+            SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
+            SDL_SCANCODE_V, SDL_SCANCODE_C
         };
         memcpy(in.key, keys, sizeof(keys));
     } else {
-        const int keys[NES_BUTTONS] = {
+        // (turbo: below B and A, J K = B A, N M = TurboB TurboA)
+        const int keys[INPUT_BINDINGS] = {
             SDL_SCANCODE_K, SDL_SCANCODE_J, SDL_SCANCODE_U, SDL_SCANCODE_I,
-            SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D
+            SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D,
+            SDL_SCANCODE_M, SDL_SCANCODE_N
         };
         memcpy(in.key, keys, sizeof(keys));
     }
     in.joystick = p;  // player 1: first joystick, player 2: second
     // A on button 1, B on button 0 (the old defaults), Select 8, Start 9;
-    // directions on the stick/hat
-    const int buttons[NES_BUTTONS] = { 1, 0, 8, 9, -1, -1, -1, -1 };
+    // directions on the stick/hat; Turbo A on 3, Turbo B on 2 (a SNES-style
+    // pad's X and Y; a Gravis GamePad Pro's X and Y; a 4-button stick's 4, 3)
+    const int buttons[INPUT_BINDINGS] = { 1, 0, 8, 9, -1, -1, -1, -1, 3, 2 };
     memcpy(in.joyButton, buttons, sizeof(buttons));
+    in.turboRate = 2;
 }
 
 void InputConfig::load(SimpleINI& ini)
@@ -54,7 +60,10 @@ void InputConfig::load(SimpleINI& ini)
         PlayerInput& in = player[p];
         snprintf(name, sizeof(name), "p%d_joystick", p + 1);
         in.joystick = ini.getInt("input", name, in.joystick);
-        for (int b = 0; b < NES_BUTTONS; b++) {
+        snprintf(name, sizeof(name), "p%d_turbo_rate", p + 1);
+        in.turboRate = ini.getInt("input", name, in.turboRate);
+        if (in.turboRate < TURBO_RATE_MIN || in.turboRate > TURBO_RATE_MAX) in.turboRate = 2;
+        for (int b = 0; b < INPUT_BINDINGS; b++) {
             snprintf(name, sizeof(name), "p%d_key_%s", p + 1, buttonKeys[b]);
             in.key[b] = ini.getInt("input", name, in.key[b]);
             snprintf(name, sizeof(name), "p%d_joy_%s", p + 1, buttonKeys[b]);
@@ -70,7 +79,9 @@ void InputConfig::save(SimpleINI& ini) const
         const PlayerInput& in = player[p];
         snprintf(name, sizeof(name), "p%d_joystick", p + 1);
         ini.setInt("input", name, in.joystick);
-        for (int b = 0; b < NES_BUTTONS; b++) {
+        snprintf(name, sizeof(name), "p%d_turbo_rate", p + 1);
+        ini.setInt("input", name, in.turboRate);
+        for (int b = 0; b < INPUT_BINDINGS; b++) {
             snprintf(name, sizeof(name), "p%d_key_%s", p + 1, buttonKeys[b]);
             ini.setInt("input", name, in.key[b]);
             snprintf(name, sizeof(name), "p%d_joy_%s", p + 1, buttonKeys[b]);
@@ -120,38 +131,61 @@ int InputConfig::joystickIndexFromID(SDL_JoystickID id) const
 void InputConfig::read(int p, const Uint8* keys, bool out[NES_BUTTONS]) const
 {
     const PlayerInput& in = player[p];
-    for (int b = 0; b < NES_BUTTONS; b++)
-        out[b] = in.key[b] > 0 && in.key[b] < SDL_NUM_SCANCODES && keys[in.key[b]];
+    bool held[INPUT_BINDINGS];
+    for (int b = 0; b < INPUT_BINDINGS; b++)
+        held[b] = in.key[b] > 0 && in.key[b] < SDL_NUM_SCANCODES && keys[in.key[b]];
 
-    if (in.joystick < 0 || in.joystick >= joyCount || !joy[in.joystick]) return;
-    SDL_Joystick* j = joy[in.joystick];
+    SDL_Joystick* j = (in.joystick >= 0 && in.joystick < joyCount) ? joy[in.joystick] : nullptr;
+    if (j) {
+        int buttons = SDL_JoystickNumButtons(j);
+        for (int b = 0; b < INPUT_BINDINGS; b++) {
+            int jb = in.joyButton[b];
+            if (jb >= 0 && jb < buttons && SDL_JoystickGetButton(j, jb)) held[b] = true;
+        }
 
-    int buttons = SDL_JoystickNumButtons(j);
-    for (int b = 0; b < NES_BUTTONS; b++) {
-        int jb = in.joyButton[b];
-        if (jb >= 0 && jb < buttons && SDL_JoystickGetButton(j, jb)) out[b] = true;
+        // Directions: first stick and first hat
+        if (SDL_JoystickNumAxes(j) >= 2) {
+            int x = SDL_JoystickGetAxis(j, 0), y = SDL_JoystickGetAxis(j, 1);
+            if (x < -JOY_DEADZONE) held[6] = true;
+            if (x > JOY_DEADZONE) held[7] = true;
+            if (y < -JOY_DEADZONE) held[4] = true;
+            if (y > JOY_DEADZONE) held[5] = true;
+        }
+        if (SDL_JoystickNumHats(j) >= 1) {
+            Uint8 h = SDL_JoystickGetHat(j, 0);
+            if (h & SDL_HAT_UP) held[4] = true;
+            if (h & SDL_HAT_DOWN) held[5] = true;
+            if (h & SDL_HAT_LEFT) held[6] = true;
+            if (h & SDL_HAT_RIGHT) held[7] = true;
+        }
     }
 
-    // Directions: first stick and first hat
-    if (SDL_JoystickNumAxes(j) >= 2) {
-        int x = SDL_JoystickGetAxis(j, 0), y = SDL_JoystickGetAxis(j, 1);
-        if (x < -JOY_DEADZONE) out[6] = true;
-        if (x > JOY_DEADZONE) out[7] = true;
-        if (y < -JOY_DEADZONE) out[4] = true;
-        if (y > JOY_DEADZONE) out[5] = true;
+    for (int b = 0; b < NES_BUTTONS; b++) out[b] = held[b];
+    // Turbo: pressed for turboRate frames, released for turboRate frames,
+    // starting pressed the frame the turbo button goes down
+    int rate = in.turboRate >= TURBO_RATE_MIN && in.turboRate <= TURBO_RATE_MAX ? in.turboRate : 2;
+    for (int t = 0; t < 2; t++) {
+        bool h = held[TURBO_A + t];
+        if (h && !turboWasHeld[p][t]) turboStart[p][t] = turboFrame;
+        turboWasHeld[p][t] = h;
+        if (h && ((turboFrame - turboStart[p][t]) / rate) % 2 == 0) out[t] = true;   // out[0] A, out[1] B
     }
-    if (SDL_JoystickNumHats(j) >= 1) {
-        Uint8 h = SDL_JoystickGetHat(j, 0);
-        if (h & SDL_HAT_UP) out[4] = true;
-        if (h & SDL_HAT_DOWN) out[5] = true;
-        if (h & SDL_HAT_LEFT) out[6] = true;
-        if (h & SDL_HAT_RIGHT) out[7] = true;
+}
+
+std::string InputConfig::turboRateName(int rate)
+{
+    switch (rate) {
+        case 1: return "30/s";
+        case 2: return "15/s";
+        case 3: return "10/s";
+        case 4: return "7.5/s";
+        default: return "?";
     }
 }
 
 const char* InputConfig::buttonName(int b)
 {
-    return (b >= 0 && b < NES_BUTTONS) ? buttonNames[b] : "?";
+    return (b >= 0 && b < INPUT_BINDINGS) ? buttonNames[b] : "?";
 }
 
 std::string InputConfig::keyName(int scancode)

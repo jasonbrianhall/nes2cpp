@@ -427,6 +427,9 @@ public:
     bool soundMuted = false;              // [sound] mute
     int cursorShown = -1;                 // what SDL_ShowCursor was last set to
     int mouseX = -1, mouseY = -1;         // picture coordinates, -1 = none yet
+    // Keys pressed with Ctrl (shortcuts such as Ctrl+M): kept from the game until
+    // they are let go, so a shortcut doesn't also press a button (M is Turbo A)
+    bool shortcutHeld[SDL_NUM_SCANCODES] = {};
     bool mouseLeftDown = false;
     int triggerHold = 0;                  // a quick click still holds the trigger for a few frames
 #ifdef __DJGPP__
@@ -811,6 +814,7 @@ public:
             ge.ctrl = (mod & KMOD_CTRL) != 0;
             ge.shift = (mod & KMOD_SHIFT) != 0;
             bool alt = (mod & KMOD_ALT) != 0;
+            if (ge.ctrl && sc >= 0 && sc < SDL_NUM_SCANCODES) shortcutHeld[sc] = true;
             if (alt && sc == SDL_SCANCODE_X) { quitRequested = true; break; }
             if (gui.active()) gui.handle(ge, now);
             else if (!event.key.repeat) hotkey(sc, ge.ctrl, alt);
@@ -967,11 +971,24 @@ public:
 #endif
     }
 
+    // Once per emulated frame: moves the turbo buttons on
+    void nextInputFrame() { inputConfig.nextFrame(); }
+
     // Player p's buttons in the engine's bit order (A B Select Start Up Down Left Right)
     uint8_t buttons(int p)
     {
+        // the keyboard, less keys still held from a Ctrl shortcut
+        int count = 0;
+        const Uint8* state = SDL_GetKeyboardState(&count);
+        Uint8 keys[SDL_NUM_SCANCODES];
+        for (int k = 0; k < SDL_NUM_SCANCODES; k++)
+        {
+            bool down = k < count && state[k];
+            if (!down) shortcutHeld[k] = false;
+            keys[k] = shortcutHeld[k] ? 0 : down;
+        }
         bool on[NES_BUTTONS];
-        inputConfig.read(p, SDL_GetKeyboardState(nullptr), on);
+        inputConfig.read(p, keys, on);
         uint8_t b = 0;
         for (int k = 0; k < NES_BUTTONS; k++)
             if (on[k]) b |= (uint8_t)(0x80 >> k);
@@ -1168,6 +1185,7 @@ int main(int argc, char** argv)
                 movieEnded = true;
                 std::printf("movie ended at frame %llu; the controllers are yours\n", (unsigned long long)f);
             }
+            fe.nextInputFrame();   // turbo A/B
             engine.setButtons(0, fe.buttons(0));
             engine.setButtons(1, fe.buttons(1));
         }
