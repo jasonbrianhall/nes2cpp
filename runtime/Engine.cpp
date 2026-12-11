@@ -9,6 +9,9 @@
 #include <type_traits>
 
 #include "StateIO.hpp"
+#include "Mappers.hpp"
+
+#include <sstream>
 
 Engine::Engine(const std::vector<uint8_t>& rom)
     : a(*this, &registerA), x(*this, &registerX), y(*this, &registerY), s(*this, &registerS)
@@ -21,10 +24,10 @@ Engine::Engine(const std::vector<uint8_t>& rom)
     size_t chrSize = (rom[5] | (nes2 ? (rom[9] & 0xf0) << 4 : 0)) * (size_t)0x2000;
     mapper = (rom[6] >> 4) | (rom[7] & 0xf0);
     size_t offset = 16 + ((rom[6] & 0x04) ? 512 : 0);
-    if (mapper != 0 && mapper != 1 && mapper != 2 && mapper != 3 && mapper != 4 && mapper != 5 &&
-        mapper != 7 && mapper != 9)
-        throw std::runtime_error("unsupported mapper " + std::to_string(mapper) +
-                                 " (supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 5 MMC5, 7 AxROM, 9 MMC2)");
+    if (!mapperSupported(mapper))
+        throw std::runtime_error("unsupported mapper " + std::to_string(mapper));
+    bool own = mapper <= 5 || mapper == 7 || mapper == 9;
+    board = own ? mapper : (mapper == 118 || mapper == 119) ? 4 : -1;
     if (mapper == 5)
     {
         // PRG-RAM: NES 2.0 says how much (RAM + battery RAM); else the most MMC5 can bank
@@ -43,6 +46,9 @@ Engine::Engine(const std::vector<uint8_t>& rom)
 
     prgRom.assign(rom.begin() + offset, rom.begin() + offset + prgSize);
     chrRom.assign(rom.begin() + offset + prgSize, rom.begin() + offset + prgSize + chrSize);
+    chrRamFrom = chrRom.size();
+    if (mapper == 119) chrRom.resize(chrRom.size() + 0x2000, 0);   // TQROM: 8 KB of CHR-RAM after the ROM
+    if (board < 0) extSetup(rom, chrSize);
 
     powerOnMapping();
 
@@ -60,10 +66,21 @@ Engine::Engine(const std::vector<uint8_t>& rom)
         ppu->setMmc5Nametables(mmc5.exram);
         mmc5ApplyChr();
     }
-    if (mapper == 4)
+    if (board == 4)
     {
-        if (chrSize) ppu->setPagedChr(chrRom.data(), chrRom.size());
+        if (mapper == 119) ppu->setPagedChrRam(chrRom.data(), chrRom.size(), chrRamFrom);
+        else if (chrSize) ppu->setPagedChr(chrRom.data(), chrRom.size());
+        if (mapper == 118) ppu->setNametablePages();
         mmc3Apply();
+    }
+    if (board < 0)
+    {
+        // CHR-ROM, or more CHR-RAM than the PPU's own 8 KB: 1 KB pages
+        extPagedChr = chrSize || chrRom.size() > 0x2000;
+        if (chrSize) ppu->setPagedChr(chrRom.data(), chrRom.size());
+        else if (extPagedChr) ppu->setPagedChrRam(chrRom.data(), chrRom.size(), 0);
+        ppu->setNametablePages();
+        extSync();
     }
 
     detectPreciseNmi();
@@ -78,11 +95,110 @@ Engine::Engine(const std::vector<uint8_t>& rom)
     romChecksum = ~crc;
 }
 
+Engine::~Engine() = default;
+
+bool Engine::mapperSupported(int m)
+{
+    return m <= 5 || m == 7 || m == 9 || m == 118 || m == 119 || mapperImplemented(m);
+}
+
+bool Engine::irqLine() const
+{
+    return (board == 5 && mmc5.irqPending && mmc5.irqEnable) || (board == 4 && mmc3.irqPending) ||
+           (ext && ext->irq);
+}
+
+// ---------------------------------------------------------------- Mappers.cpp boards
+void Engine::extSetup(const std::vector<uint8_t>& rom, size_t chrSize)
+{
+    bool nes2 = (rom[7] & 0x0c) == 0x08;
+    if (!chrSize)
+    {
+        chrRom.assign(mapperChrRamSize(mapper), 0);   // CHR-RAM, banked by some boards
+        chrRamFrom = 0;
+    }
+    MapperInfo info;
+    info.number = mapper;
+    info.submapper = nes2 ? rom[8] >> 4 : 0;
+    info.prg = prgRom.data();
+    info.prgSize = (uint32_t)prgRom.size();
+    info.chr = chrRom.data();
+    info.chrSize = (uint32_t)chrRom.size();
+    info.chrRam = chrSize == 0;
+    info.verticalMirroring = (rom[6] & 0x01) != 0;
+    info.fourScreen = (rom[6] & 0x08) != 0;
+    info.battery = (rom[6] & 0x02) != 0;
+    info.wram = prgRam.data();
+    info.wramSize = (uint32_t)prgRam.size();
+    ext.reset(createMapper(info));
+    if (!ext) throw std::runtime_error("unsupported mapper " + std::to_string(mapper));
+}
+
+void Engine::extSync()
+{
+    for (int w = 0; w < 4; w++) mapPrg(w, ext->prgOffset(w));
+    if (!ppu) return;
+    if (extPagedChr)
+        for (int k = 0; k < 8; k++)
+        {
+            // one set of pages: the PPU's sprite (A) and background (B) sets get the same
+            uint16_t page = (uint16_t)((ext->chrOffset(k) % chrRom.size()) / 0x400);
+            ppu->chrPageWrite(false, k, page, cycle);
+            ppu->chrPageWrite(true, k, page, cycle);
+        }
+    for (int t = 0; t < 4; t++)
+    {
+        uint16_t page = ext->ntFromRom(t) ? (uint16_t)(PPU::NT_ROM + ext->ntRomOffsetOf(t) / 0x400)
+                                          : (uint16_t)(ext->ntPage(t) & 3);
+        ppu->ntPageWrite(t, page, cycle);
+    }
+    ppu->setChrDisabled(ext->chrDisabled());
+}
+
+void Engine::extWrite(uint16_t address, uint8_t value)
+{
+    bool wasIrq = ext->irq;
+    bool handled = ext->cpuWrite(address, value);
+    if (address >= 0x6000 && address < 0x8000 && !handled) wramByte(address) = value;
+    if (ext->irq && !wasIrq) irqRaisedAt = cycle;
+    extSync();
+}
+
+// CPU-cycle counters (VRC, FME-7, Namco 163, ...): clocked in steps of a
+// few cycles, so tick() knows about when the IRQ came
+void Engine::extClock(int fromCycle, int cycles)
+{
+    const int STEP = 4;
+    for (int done = 0; done < cycles;)
+    {
+        int n = std::min(STEP, cycles - done);
+        bool wasIrq = ext->irq;
+        ext->cpuClock(n);
+        done += n;
+        if (ext->irq && !wasIrq) irqRaisedAt = fromCycle + done;
+    }
+}
+
+// Scanline counters (RAMBO-1, Taito TC0690): clocked like MMC3's
+void Engine::extScanlines()
+{
+    while (extNextClock <= 240)
+    {
+        int at = lineClockAt(extNextClock);
+        if (cycle < at) return;
+        extNextClock++;
+        if (!ppu->renderingOn()) continue;
+        bool wasIrq = ext->irq;
+        ext->scanline();
+        if (ext->irq && !wasIrq) irqRaisedAt = at;
+    }
+}
+
 void Engine::powerOnMapping()
 {
     size_t prgSize = prgRom.size();
     // NROM-128 images are mirrored at $C000.
-    switch (mapper)
+    switch (board)
     {
     case 1:   // MMC1: 16 KB chunks; power-on mode fixes the last bank at $C000
         chunkSize = 0x4000;
@@ -116,6 +232,11 @@ void Engine::powerOnMapping()
         chunkSize = 0x2000;
         mapPrg(0, 0);
         mapPrg(1, prgSize - 0x6000); mapPrg(2, prgSize - 0x4000); mapPrg(3, prgSize - 0x2000);
+        break;
+    case -1:  // Mappers.cpp boards: 8 KB chunks, as the board maps them
+        chunkSize = 0x2000;
+        if (ppu) { ext->reset(); extSync(); }
+        else for (int w = 0; w < 4; w++) mapPrg(w, ext->prgOffset(w));
         break;
     default:  // NROM, CNROM: fixed
         chunkSize = prgSize < 0x8000 ? (int)prgSize : 0x8000;
@@ -251,21 +372,32 @@ void Engine::mmc3Apply()
     page[2] = r[1] & 0xfe; page[3] = (r[1] & 0xfe) + 1;
     page[4] = r[2]; page[5] = r[3]; page[6] = r[4]; page[7] = r[5];
     int flip = (mmc3.select & 0x80) ? 4 : 0;
+    if (mapper == 118)
+    {
+        // TxSROM: bit 7 of the banks at PPU $0000-$0FFF picks each nametable's CIRAM page
+        for (int t = 0; t < 4; t++) ppu->ntPageWrite(t, (page[t ^ flip] & 0x80) ? 1 : 0, cycle);
+    }
     for (int k = 0; k < 8; k++)
     {
+        uint16_t p = page[k];
+        if (mapper == 118) p &= 0x7f;
+        // TQROM: bit 6 picks its 8 KB of CHR-RAM (after the ROM) instead of ROM
+        if (mapper == 119) p = (p & 0x40) ? (uint16_t)(chrRamFrom / 0x400 + (p & 7)) : (uint16_t)(p & 0x3f);
         // one set of pages: the PPU's sprite (A) and background (B) sets get the same
-        ppu->chrPageWrite(false, k ^ flip, page[k], cycle);
-        ppu->chrPageWrite(true, k ^ flip, page[k], cycle);
+        ppu->chrPageWrite(false, k ^ flip, p, cycle);
+        ppu->chrPageWrite(true, k ^ flip, p, cycle);
     }
 }
 
 // The IRQ counter is clocked when the PPU address line A12 rises: once per
 // drawn line (and the pre-render line) while rendering is on, at dot 260
 // when sprites use $1000 and the background $0000, or dot 324 the other way.
-int Engine::mmc3ClockAt() const
+int Engine::mmc3ClockAt() const { return lineClockAt(mmc3.nextClock); }
+
+int Engine::lineClockAt(int nextClock) const
 {
     int dot = (ppu->control() & 0x10) ? 324 : 260;
-    int lineStart = mmc3.nextClock == 0 ? Timing::PRERENDER : Timing::lineStart(mmc3.nextClock - 1);
+    int lineStart = nextClock == 0 ? Timing::PRERENDER : Timing::lineStart(nextClock - 1);
     return lineStart + dot / 3;
 }
 
@@ -294,7 +426,7 @@ void Engine::mmc3Scanlines()
 
 void Engine::mapperWrite(uint16_t address, uint8_t value)
 {
-    switch (mapper)
+    switch (board)
     {
     case 4:
         switch (address & 0xe001)
@@ -302,7 +434,7 @@ void Engine::mapperWrite(uint16_t address, uint8_t value)
         case 0x8000: mmc3.select = value; mmc3Apply(); break;
         case 0x8001: mmc3.reg[mmc3.select & 7] = value; mmc3Apply(); break;
         case 0xa000:
-            if (ppu->mirroringMode() != Mirroring::FourScreen)
+            if (mapper != 118 && ppu->mirroringMode() != Mirroring::FourScreen)
                 ppu->setMirroring((value & 1) ? Mirroring::Horizontal : Mirroring::Vertical, cycle);
             break;
         case 0xa001: break;                       // PRG-RAM protect: ignored (always on)
@@ -564,8 +696,13 @@ void Engine::run()
 void Engine::tick(int cycles)
 {
     cycle += cycles;
-    if (mapper == 5) mmc5Scanline();
-    else if (mapper == 4) mmc3Scanlines();
+    if (board == 5) mmc5Scanline();
+    else if (board == 4) mmc3Scanlines();
+    else if (ext)
+    {
+        if (ext->wantsCpuClock) extClock(cycle - cycles, cycles);
+        if (ext->wantsScanline) extScanlines();
+    }
     bool wrapped = false;
     while (cycle >= Timing::CYCLES_PER_FRAME)
     {
@@ -592,9 +729,13 @@ int Engine::nextEventCycle() const
 {
     if (irqLine() && !i && !inIrq) return cycle;     // tick() takes the IRQ right away
     int at = Timing::CYCLES_PER_FRAME;               // frame end: VBlank and NMI
-    if (mapper == 4 && mmc3.nextClock <= 240)
+    if (board == 4 && mmc3.nextClock <= 240)
         at = std::min(at, mmc3ClockAt());
-    if (mapper == 5 && !mmc5.irqDone && mmc5.irqCompare > 0 && mmc5.irqCompare < 240)
+    if (ext && ext->wantsScanline && extNextClock <= 240)
+        at = std::min(at, lineClockAt(extNextClock));
+    if (ext && ext->wantsCpuClock)
+        at = std::min(at, cycle + 4);                // a cycle counter can fire any time
+    if (board == 5 && !mmc5.irqDone && mmc5.irqCompare > 0 && mmc5.irqCompare < 240)
         at = std::min(at, Timing::lineStart(mmc5.irqCompare) + 1);
     return at;
 }
@@ -635,10 +776,14 @@ void Engine::endFrame()
         ppu->tilesChanged.clear();
     }
     ppu->startVBlank();
-    apu.endFrame(audioSamples);
+    if (ext && ext->hasAudio)
+        apu.endFrame(audioSamples, [](void* m, uint32_t n) { return static_cast<Mapper*>(m)->audio(n); }, ext.get());
+    else
+        apu.endFrame(audioSamples);
     frames++;
-    if (mapper == 4) mmc3.nextClock = 0;
-    if (mapper == 5)
+    if (board == 4) mmc3.nextClock = 0;
+    extNextClock = 0;
+    if (board == 5)
     {
         // A new frame: the 241st line (and the NMI's vector read) acknowledge
         // MMC5's IRQ, so one left over can't come in VBlank
@@ -735,8 +880,13 @@ uint8_t Engine::readData(uint16_t address)
         return 0x40 | bitValue;
     }
     if (address >= 0x8000) return prgByte(address);
+    if (ext && address >= 0x4020)
+    {
+        uint8_t value;
+        if (ext->cpuReadLow(address, value)) return value;
+    }
     if (address >= 0x6000) return wramByte(address);
-    if (mapper == 5 && address >= 0x5000) return mmc5Read(address);
+    if (board == 5 && address >= 0x5000) return mmc5Read(address);
     return 0;
 }
 
@@ -757,9 +907,10 @@ void Engine::writeData(uint16_t address, uint8_t value)
         if (strobe) { shiftRegister[0] = buttons[0]; shiftRegister[1] = buttons[1]; }
     }
     else if (address < 0x4018) apu.write(address, value);
+    else if (ext) { if (address >= 0x4020) extWrite(address, value); }
     else if (address >= 0x8000) mapperWrite(address, value);
     else if (address >= 0x6000) wramByte(address) = value;
-    else if (mapper == 5 && address >= 0x5000) mmc5Write(address, value);
+    else if (board == 5 && address >= 0x5000) mmc5Write(address, value);
 }
 
 void Engine::writeData(uint16_t address, const uint8_t* data, std::size_t length)
@@ -830,7 +981,8 @@ void Engine::continueAsMain(int pc)
 namespace
 {
 const char STATE_MAGIC[8] = {'N', '2', 'C', 'S', 'T', 'A', 'T', 'E'};
-const uint32_t STATE_VERSION = 9;   // 6: integer APU phases, 7: APU output high-pass, 8: MMC5 nametables, 9: mirroring per line
+const uint32_t STATE_VERSION = 10;  // 6: integer APU phases, 7: APU output high-pass, 8: MMC5 nametables, 9: mirroring per line,
+                                    // 10: Mappers.cpp boards, nametable pages
 }
 
 void Engine::checkpoint(int pc)
@@ -896,6 +1048,21 @@ void Engine::writeState(std::vector<uint8_t>& out, int pc) const
     w.pod(inIrq);
     w.bytes(&apu, sizeof(APU));
     ppu->saveState(w);
+    // Mappers.cpp board registers, CHR-RAM the PPU doesn't hold
+    std::string extRegs;
+    if (ext)
+    {
+        std::ostringstream os;
+        ext->saveState(os);
+        extRegs = os.str();
+    }
+    uint32_t extLen = (uint32_t)extRegs.size();
+    w.pod(extLen);
+    w.bytes(extRegs.data(), extLen);
+    w.pod(extNextClock);
+    uint32_t chrRamLen = (uint32_t)(chrRom.size() - chrRamFrom);
+    w.pod(chrRamLen);
+    w.bytes(chrRom.data() + chrRamFrom, chrRamLen);
 }
 
 bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string& error)
@@ -928,7 +1095,18 @@ bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string
         r.p += fixed;
         std::unique_ptr<PPU> scratch(new PPU(nullptr, true, Mirroring::Horizontal));
         scratch->loadState(r);
-        if (!r.ok || r.p != r.end) { error = "damaged"; return false; }
+        uint32_t extLen = 0, chrRamLen = 0;
+        r.pod(extLen);
+        if (!r.ok || (size_t)(r.end - r.p) < extLen) { error = "damaged"; return false; }
+        r.p += extLen;
+        int16_t nextClock = 0;
+        r.pod(nextClock);
+        r.pod(chrRamLen);
+        if (!r.ok || chrRamLen != chrRom.size() - chrRamFrom || (size_t)(r.end - r.p) != chrRamLen)
+        {
+            error = "damaged";
+            return false;
+        }
         return true;
     }
 
@@ -957,6 +1135,19 @@ bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string
     inIrq = false;            // a state is only taken outside interrupt handlers
     r.bytes(&apu, sizeof(APU));
     ppu->loadState(r);
+    uint32_t extLen = 0, chrRamLen = 0;
+    r.pod(extLen);
+    std::string extRegs(extLen, '\0');
+    r.bytes(&extRegs[0], extLen);
+    if (ext)
+    {
+        std::istringstream is(extRegs);
+        ext->loadState(is);
+        extSync();
+    }
+    r.pod(extNextClock);
+    r.pod(chrRamLen);
+    r.bytes(chrRom.data() + chrRamFrom, chrRamLen);
     if (mapper == 5)
     {
         ppu->mmc5Fill(mmc5.fillTile, mmc5.fillAttr);

@@ -100,12 +100,53 @@ int64_t key(int chunk, int addr) { return ((int64_t)chunk << 24) | (int64_t)(add
 
 const int NONE = -1000000;   // "None" for a chunk
 
+// Boards the runtime has in runtime/Mappers.cpp (from WarpNES). Their code is
+// cut into 8 KB chunks, like MMC3's, whatever size the board's banks are, and
+// a jump out of the 8 KB window it's in goes through the dispatcher.
+static const int extMappers[] = {
+    11, 13, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 32, 33, 34, 40, 48, 64, 65,
+    66, 67, 68, 69, 70, 71, 72, 73, 75, 76, 78, 79, 80, 82, 85, 86, 87, 88, 89, 92,
+    93, 94, 95, 97, 113, 140, 152, 154, 158, 159, 180, 184, 185, 206, 207, 210, 228, 232};
+
+bool isExtMapper(int mapper)
+{
+    return std::find(std::begin(extMappers), std::end(extMappers), mapper) != std::end(extMappers);
+}
+
+// The 8 KB bank at $E000 at power-on (where the RESET vector is read) when it
+// isn't the last one. Must match Mappers.cpp.
+static int extPowerOnBank(int mapper)
+{
+    switch (mapper)
+    {
+    case 11: case 34: case 66: case 79: case 86: case 113: case 140: case 228: return 3;
+    case 40: case 232: return 7;
+    case 92: case 97: case 180: return 1;
+    default: return -1;
+    }
+}
+
+// Registers below $8000 that switch PRG (the rest switch it from $8000-$FFFF)
+static bool extLowPrg(int mapper, int& lo, int& hi)
+{
+    switch (mapper)
+    {
+    case 79: case 113: lo = 0x4100; hi = 0x5fff; return true;
+    case 86: lo = 0x6000; hi = 0x6fff; return true;
+    case 140: case 16: case 159: lo = 0x6000; hi = 0x7fff; return true;
+    case 34: lo = hi = 0x7ffd; return true;
+    case 80: case 82: case 207: lo = 0x7ef0; hi = 0x7eff; return true;
+    default: return false;
+    }
+}
+
 // ------------------------------------------------------------------ ROM
 struct Rom
 {
     std::vector<uint8_t> prg;
     int prgSize = 0, mapper = 0, chunkSize = 0, chunks = 0, fixed = NONE;
     bool uxromLike = false, prgSwitchable = false;
+    bool mmc3 = false, ext = false;     // MMC3 and its TxSROM / TQROM boards; a Mappers.cpp board
 
     explicit Rom(const std::string& path)
     {
@@ -121,14 +162,12 @@ struct Rom
         if (prgSize == 0 || data.size() < offset + (size_t)prgSize)
             throw ConvertError(path + ": the file is shorter than its header says");
         prg.assign(data.begin() + offset, data.begin() + offset + prgSize);
-        static const int supported[] = {0, 1, 2, 3, 4, 5, 7, 9};
-        if (std::find(std::begin(supported), std::end(supported), mapper) == std::end(supported))
-            throw ConvertError(format("mapper %d is not supported "
-                                      "(0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 5 MMC5, 7 AxROM, 9 MMC2)",
-                                      mapper));
+        if (!converterSupports(mapper)) throw ConvertError(format("mapper %d is not supported", mapper));
+        mmc3 = mapper == 4 || mapper == 118 || mapper == 119;
+        ext = isExtMapper(mapper);
         uxromLike = mapper == 1 || mapper == 2;
         if (uxromLike) chunkSize = 0x4000;
-        else if (mapper == 4 || mapper == 5 || mapper == 9) chunkSize = 0x2000;
+        else if (mmc3 || ext || mapper == 5 || mapper == 9) chunkSize = 0x2000;
         else chunkSize = std::min(prgSize, 0x8000);
         chunks = std::max(1, prgSize / chunkSize);
         fixed = uxromLike ? chunks - 1 : NONE;
@@ -138,10 +177,10 @@ struct Rom
             chunks = prgSize / 0x2000 - 2;
             fixed = chunks - 1;
         }
-        prgSwitchable = mapper == 1 || mapper == 2 || mapper == 4 || mapper == 5 || mapper == 7 || mapper == 9;
+        prgSwitchable = mapper == 1 || mapper == 2 || mapper == 5 || mapper == 7 || mapper == 9 || mmc3 || ext;
     }
 
-    bool sameWindow(int a, int b) const { return !(mapper == 4 || mapper == 5) || ((a ^ b) & 0xe000) == 0; }
+    bool sameWindow(int a, int b) const { return !(mmc3 || ext || mapper == 5) || ((a ^ b) & 0xe000) == 0; }
 
     int byte(int chunk, int addr) const
     {
@@ -169,12 +208,12 @@ struct Rom
     int resolve(int srcChunk, int srcAddr, int target) const
     {
         if (target < 0x8000) return NONE;
-        if (mapper == 4)
+        if (mmc3)
         {
             if (target >= 0xe000) return chunks - 1;
             return ((srcAddr ^ target) & 0xe000) == 0 ? srcChunk : NONE;
         }
-        if (mapper == 5) return sameWindow(srcAddr, target) ? srcChunk : NONE;
+        if (mapper == 5 || ext) return sameWindow(srcAddr, target) ? srcChunk : NONE;
         if (uxromLike || mapper == 9)
         {
             int split = mapper == 9 ? 0xa000 : 0xc000;
@@ -187,7 +226,12 @@ struct Rom
 
     int powerOnChunk() const
     {
-        if (mapper == 4 || mapper == 5) return chunks - 1;
+        if (ext)
+        {
+            int bank = extPowerOnBank(mapper);
+            return bank < 0 ? chunks - 1 : bank % chunks;
+        }
+        if (mmc3 || mapper == 5) return chunks - 1;
         return uxromLike || mapper == 9 ? fixed : 0;
     }
 };
@@ -422,7 +466,7 @@ struct Disassembler
             chunkList.push_back(rom.powerOnChunk());
         for (int c : chunkList)
         {
-            std::vector<int> vectors = rom.mapper == 5 ? std::vector<int>{0xfffa, 0xfffc, 0xfffe}
+            std::vector<int> vectors = rom.mapper == 5 || rom.ext ? std::vector<int>{0xfffa, 0xfffc, 0xfffe}
                                                        : std::vector<int>{0xfffa, 0xfffc};
             for (int vec : vectors)
             {
@@ -734,7 +778,13 @@ struct Disassembler
             return false;
         if (!(ins.mode == ABS || ins.mode == ABX || ins.mode == ABY)) return false;
         int reach = ins.mode == ABS ? 0 : 0xff;
-        if (rom.mapper == 4)
+        if (rom.ext)
+        {
+            int lo, hi;
+            if (extLowPrg(rom.mapper, lo, hi) && ins.operand <= hi && ins.operand + reach >= lo) return true;
+            return ins.operand + reach >= 0x8000;
+        }
+        if (rom.mmc3)
         {
             if (ins.chunk == rom.chunks - 1) return false;
             return ins.operand <= 0x9fff && ins.operand + reach >= 0x8000;
@@ -759,7 +809,7 @@ struct Emitter
 
     explicit Emitter(Disassembler& d) : dis(d), rom(d.rom)
     {
-        if (rom.mapper == 5) ioHi = 0x5fff;
+        if (rom.mapper == 5 || rom.ext) ioHi = 0x5fff;
     }
 
     static std::string ea(const Ins& ins)
@@ -791,7 +841,7 @@ struct Emitter
         if (ins.mode == ABS || ins.mode == ABX || ins.mode == ABY)
         {
             int base = ins.operand;
-            if (rom.mapper == 4 && oneOf(ins.name, {"sta", "stx", "sty"}) && base + 0xff >= 0x8000) return true;
+            if ((rom.mmc3 || rom.ext) && oneOf(ins.name, {"sta", "stx", "sty"}) && base + 0xff >= 0x8000) return true;
             return (ioLo <= base && base <= ioHi) || (base < ioLo && base + 255 >= ioLo);
         }
         return ins.mode == IZX || ins.mode == IZY;
@@ -1118,6 +1168,58 @@ struct Emitter
 };
 
 }  // namespace
+
+bool converterSupports(int mapper)
+{
+    return mapper <= 5 || mapper == 7 || mapper == 9 || mapper == 118 || mapper == 119 || isExtMapper(mapper);
+}
+
+const char* mapperName(int mapper)
+{
+    switch (mapper)
+    {
+    case 0: return "NROM";
+    case 1: return "MMC1";
+    case 2: return "UxROM";
+    case 3: return "CNROM";
+    case 4: return "MMC3";
+    case 5: return "MMC5";
+    case 7: return "AxROM";
+    case 9: return "MMC2";
+    case 11: return "Color Dreams";
+    case 13: return "CPROM";
+    case 16: case 159: return "Bandai FCG";
+    case 18: return "Jaleco SS88006";
+    case 19: return "Namco 163";
+    case 21: case 23: case 25: return "VRC4";
+    case 22: return "VRC2";
+    case 24: case 26: return "VRC6";
+    case 28: return "Action 53";
+    case 30: return "UNROM 512";
+    case 32: return "Irem G-101";
+    case 33: return "Taito TC0190";
+    case 34: return "BNROM / NINA-001";
+    case 40: return "NTDEC 2722";
+    case 48: return "Taito TC0690";
+    case 64: case 158: return "RAMBO-1";
+    case 65: return "Irem H3001";
+    case 66: return "GxROM";
+    case 67: return "Sunsoft-3";
+    case 68: return "Sunsoft-4";
+    case 69: return "Sunsoft FME-7";
+    case 73: return "VRC3";
+    case 75: return "VRC1";
+    case 76: case 88: case 95: case 154: case 206: return "Namco 108";
+    case 80: case 82: case 207: return "Taito X1";
+    case 85: return "VRC7";
+    case 118: return "TxSROM";
+    case 119: return "TQROM";
+    case 210: return "Namco 175/340";
+    case 228: return "Action 52";
+    case 232: return "Camerica Quattro";
+    default: return converterSupports(mapper) ? "discrete" : "not supported";
+    }
+}
 
 ConvertResult convertRom(const ConvertOptions& options, std::ostream& log)
 {

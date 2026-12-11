@@ -56,6 +56,11 @@ public:
     virtual int currentVideoMode() = 0;
     virtual bool setVideoMode(int index) = 0;
     virtual std::string videoError() { return ""; }  // why setVideoMode failed
+    // Picture options of the desktop builds (0 scaling, 1 smoothing,
+    // 2 filter): the current choice's name, or null when there are none
+    // (MS-DOS); cycle: next choice
+    virtual const char* videoOption(int) { return nullptr; }
+    virtual void cycleVideoOption(int) {}
 
     // Sound: volume 0-100 % (of the game's own level), and mute
     virtual int volume() { return 100; }

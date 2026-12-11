@@ -27,6 +27,29 @@ PPU::PPU(const uint8_t* chrData, bool chrIsRam, Mirroring mirroring)
     std::memset(palette, 0, sizeof(palette));
     std::memset(oam, 0xff, sizeof(oam));
     frameStart.mirroring = mirroring;
+    std::memcpy(frameStart.ntPage, ntPage, sizeof(ntPage));
+}
+
+void PPU::setNametablePages()
+{
+    ntPaged = true;
+    sprite0Dirty();
+}
+
+void PPU::ntPageWrite(int table, uint16_t page, int cycle)
+{
+    if (page >= NT_ROM && !chrRom) page &= 3;
+    uint16_t& slot = ntPage[table & 3];
+    if (slot == page) return;
+    slot = page;
+    sprite0Dirty();
+    events.push_back({cycle, (uint16_t)(NT_PAGE_EVENT + (table & 3)), page});
+}
+
+void PPU::setPagedChrRam(uint8_t* data, size_t size, size_t writableFrom)
+{
+    setPagedChr(data, size);
+    chrWritable = (data && writableFrom < size) ? data + writableFrom : nullptr;
 }
 
 // spread4[n]: the 4 bits of n (MSB first) as 4 bytes of 0/1, leftmost pixel
@@ -208,7 +231,7 @@ uint8_t& PPU::paletteRef(uint16_t address)
 uint8_t PPU::readVram(uint16_t address)
 {
     address &= 0x3fff;
-    if (address < 0x2000) return chrRom ? chrByte(address) : chr[address];
+    if (address < 0x2000) return chrOff ? 0xff : chrRom ? chrByte(address) : chr[address];
     if (address < 0x3f00) return *ntPtr(address, mmc5.nt);
     return paletteRef(address);
 }
@@ -216,10 +239,20 @@ uint8_t PPU::readVram(uint16_t address)
 void PPU::writeVram(uint16_t address, uint8_t value)
 {
     address &= 0x3fff;
-    if (address < 0x2000) { if (chrIsRam) { chr[address] = value; sprite0Dirty(); } }
+    if (address < 0x2000)
+    {
+        if (chrWritable)
+        {
+            // paged CHR-RAM: through the page the PPU sees there now
+            const uint8_t* p = pagePtr(mmc5, ctrl, false, address);
+            if (p >= chrWritable) { *const_cast<uint8_t*>(p) = value; chrRamVersion++; sprite0Dirty(); }
+        }
+        else if (chrIsRam) { chr[address] = value; sprite0Dirty(); }
+    }
     else if (address < 0x3f00)
     {
         uint8_t* p = const_cast<uint8_t*>(ntPtr(address, mmc5.nt));
+        if (ntPaged && ntPage[(address >> 10) & 3] >= NT_ROM) return;   // CHR ROM as a nametable
         if (p < fillNt || p >= fillNt + sizeof(fillNt)) *p = value;   // the fill table and hidden ExRAM aren't RAM
         if (p >= zeroNt && p < zeroNt + sizeof(zeroNt)) *p = 0;
         sprite0Dirty();
@@ -433,7 +466,7 @@ void PPU::startVBlank()
     for (const Event& e : events)
         if (e.reg == 0x2001 && (e.value & 0x18)) rendered = true;
     if (rendered) oamAddr = 0;
-    frameStart = {v, t, fineX, w, ctrl, mask, mmc2, mmc5, mirroring};
+    frameStart = {v, t, fineX, w, ctrl, mask, mmc2, mmc5, mirroring, {ntPage[0], ntPage[1], ntPage[2], ntPage[3]}};
     events.clear();
     frameCounter++;
     vblank = true;
@@ -464,6 +497,9 @@ void PPU::applyEvent(ScrollState& s, const Event& e)
         break;
     case MIRRORING_EVENT:
         s.mirroring = (Mirroring)e.value;
+        break;
+    case NT_PAGE_EVENT: case NT_PAGE_EVENT + 1: case NT_PAGE_EVENT + 2: case NT_PAGE_EVENT + 3:
+        s.ntPage[e.reg - NT_PAGE_EVENT] = e.value;
         break;
     case 0x5105:                                         // MMC5 nametable slots
         s.mmc5.nt = (uint8_t)e.value;
@@ -549,7 +585,8 @@ bool PPU::sameState(const ScrollState& a, const ScrollState& b)
         && std::memcmp(&a.mmc2, &b.mmc2, sizeof(Mmc2)) == 0
         && std::memcmp(a.mmc5.a, b.mmc5.a, sizeof(a.mmc5.a)) == 0
         && std::memcmp(a.mmc5.b, b.mmc5.b, sizeof(a.mmc5.b)) == 0
-        && a.mmc5.lastB == b.mmc5.lastB && a.mmc5.nt == b.mmc5.nt && a.mirroring == b.mirroring;
+        && a.mmc5.lastB == b.mmc5.lastB && a.mmc5.nt == b.mmc5.nt && a.mirroring == b.mirroring
+        && std::memcmp(a.ntPage, b.ntPage, sizeof(a.ntPage)) == 0;
 }
 
 // When a write logged at this cycle takes effect in the picture: -1 before
@@ -591,6 +628,7 @@ bool PPU::sameAsDrawn(const uint32_t* fb, const uint16_t* fb565) const
                    || std::memcmp(d.fillNt, fillNt, sizeof(fillNt)) != 0))
         return false;
     if (!chrRom && std::memcmp(d.chr, chr, sizeof(chr)) != 0) return false;   // CHR-RAM / copied banks
+    if (chrWritable && d.chrRamVersion != chrRamVersion) return false;        // paged CHR-RAM
     return true;
 }
 
@@ -616,6 +654,7 @@ void PPU::rememberDrawn(uint32_t* fb, uint16_t* fb565)
     d.chrRomSize = chrRomSize;
     d.chrLatched = chrLatched;
     d.chrPaged = chrPaged;
+    d.chrRamVersion = chrRamVersion;
     std::memcpy(d.latchAfter, mmc2.latch, sizeof(d.latchAfter));
     d.valid = true;
 }
@@ -679,6 +718,14 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
             if (ntMapNow == s.mmc5.nt) return;
             ntMapNow = s.mmc5.nt;
             for (int k = 0; k < 4; k++) nametable[k] = mmc5Table(s.mmc5.nt, k);
+        }
+        else if (ntPaged)
+        {
+            bool same = ntMapNow >= 0;
+            for (int k = 0; k < 4 && same; k++) same = nametable[k] == pageTable(s.ntPage[k]);
+            if (same) return;
+            ntMapNow = 0;
+            for (int k = 0; k < 4; k++) nametable[k] = pageTable(s.ntPage[k]);
         }
         else if (ntMapNow != (int)s.mirroring)
         {
@@ -940,6 +987,8 @@ void PPU::saveState(StateWriter& out) const
     out.pod(frameCounter);
     out.pod(mmc2);
     out.pod(mmc5);
+    out.pod(ntPage);
+    out.pod(chrOff);
     uint32_t count = (uint32_t)events.size();   // register writes so far this frame
     out.pod(count);
     if (count) out.bytes(events.data(), count * sizeof(Event));
@@ -961,6 +1010,8 @@ void PPU::loadState(StateReader& in)
     in.pod(frameCounter);
     in.pod(mmc2);
     in.pod(mmc5);
+    in.pod(ntPage);
+    in.pod(chrOff);
     uint32_t count = 0;
     in.pod(count);
     if (!in.ok || count > (uint32_t)((in.end - in.p) / sizeof(Event))) { in.ok = false; return; }

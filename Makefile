@@ -19,7 +19,8 @@
 #   make ROM=game.nes ASM=fixed.asm   translate your own disassembly instead
 #   game.ini next to game.nes is passed to retrodisasm as -annotations
 #
-# ROMs go through converter/banked.py (mappers 0, 1, 2, 3, 4, 5, 7, 9). It finds the code
+# ROMs go through converter/banked.py (mappers 0-5, 7, 9, 118, 119 and the boards in
+# runtime/Mappers.cpp: see EXT_MAPPERS there). It finds the code
 # statically, helped by a code record you make by playing the game once:
 #   make trace ROM=game.nes           play, Alt+X to quit; saved to game.trace
 #   make asm ROM=game.nes             ca65 source from game.trace: build/game/game.s

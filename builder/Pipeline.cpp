@@ -448,9 +448,8 @@ RomInfo readRomInfo(const std::string& rom)
     info.prgKB = prg * 16;
     info.chrKB = chr * 8;
     info.battery = (d[6] & 2) != 0;
-    static const char* names[] = {"NROM", "MMC1", "UxROM", "CNROM", "MMC3", "MMC5", nullptr, "AxROM", nullptr, "MMC2"};
-    info.supported = info.mapper <= 9 && names[info.mapper] != nullptr;
-    info.mapperName = info.supported ? names[info.mapper] : "not supported";
+    info.supported = converterSupports(info.mapper);
+    info.mapperName = mapperName(info.mapper);
     info.ok = true;
     return info;
 }

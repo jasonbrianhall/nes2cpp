@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-nes2cpp static converter for bank-switched ROMs (mappers 0, 1, 2, 3, 4, 5, 7, 9).
+nes2cpp static converter for bank-switched ROMs (mappers 0, 1, 2, 3, 4, 5, 7, 9,
+118, 119, and the boards in runtime/Mappers.cpp: see EXT_MAPPERS).
 
 Usage: python3 banked.py game.nes OUTPUT_DIR [--trace game.trace] [--ini game.ini]
 
@@ -40,6 +41,24 @@ TAB = "    "
 RTI_RESULT = -1
 BRK_RESULT = -2
 
+# Boards the runtime has in runtime/Mappers.cpp (from WarpNES). Their code is
+# cut into 8 KB chunks, like MMC3's, whatever size the board's banks are, and
+# a jump out of the 8 KB window it's in goes through the dispatcher.
+EXT_MAPPERS = frozenset((
+    11, 13, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 32, 33, 34, 40, 48, 64, 65,
+    66, 67, 68, 69, 70, 71, 72, 73, 75, 76, 78, 79, 80, 82, 85, 86, 87, 88, 89, 92,
+    93, 94, 95, 97, 113, 140, 152, 154, 158, 159, 180, 184, 185, 206, 207, 210, 228, 232))
+# The 8 KB bank at $E000 at power-on (where the RESET vector is read) when it
+# isn't the last one. Must match Mappers.cpp.
+EXT_POWER_ON = {11: 3, 34: 3, 66: 3, 79: 3, 86: 3, 113: 3, 140: 3, 228: 3,
+                40: 7, 232: 7, 92: 1, 97: 1, 180: 1}
+# Registers below $8000 that switch PRG (the rest switch it from $8000-$FFFF)
+EXT_LOW_PRG = {79: (0x4100, 0x5fff), 113: (0x4100, 0x5fff), 86: (0x6000, 0x6fff),
+               140: (0x6000, 0x7fff), 34: (0x7ffd, 0x7ffd), 16: (0x6000, 0x7fff),
+               159: (0x6000, 0x7fff), 80: (0x7ef0, 0x7eff), 82: (0x7ef0, 0x7eff),
+               207: (0x7ef0, 0x7eff)}
+SUPPORTED = frozenset((0, 1, 2, 3, 4, 5, 7, 9, 118, 119)) | EXT_MAPPERS
+
 
 class Rom:
     def __init__(self, path):
@@ -53,16 +72,18 @@ class Rom:
         self.mapper = (data[6] >> 4) | (data[7] & 0xf0)
         offset = 16 + (512 if data[6] & 0x04 else 0)
         self.prg = data[offset:offset + self.prg_size]
-        if self.mapper not in (0, 1, 2, 3, 4, 5, 7, 9):
+        if self.mapper not in SUPPORTED:
             sys.exit(f"mapper {self.mapper} is not supported "
-                     "(0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 5 MMC5, 7 AxROM, 9 MMC2)")
+                     f"(supported: {', '.join(str(m) for m in sorted(SUPPORTED))})")
+        self.mmc3 = self.mapper in (4, 118, 119)     # MMC3 and its TxSROM / TQROM boards
+        self.ext = self.mapper in EXT_MAPPERS
         # MMC1 games normally run in its power-on mode, which is laid out
         # like UxROM (16 KB switchable at $8000, last bank fixed at $C000)
         self.uxrom_like = self.mapper in (1, 2)
         # Must match Engine's chunkSize / chunkFor
         if self.uxrom_like:
             self.chunk_size = 0x4000
-        elif self.mapper in (4, 5, 9):
+        elif self.mmc3 or self.ext or self.mapper in (5, 9):
             self.chunk_size = 0x2000
         else:
             self.chunk_size = min(self.prg_size, 0x8000)
@@ -81,11 +102,11 @@ class Rom:
         # a chunk is one 8 KB bank, and code only runs on within its window
         # MMC3: 8 KB banks; the last is always at $E000, the second-to-last at
         # $C000 or $8000 (PRG mode), the rest switch
-        self.prg_switchable = self.mapper in (1, 2, 4, 5, 7, 9)
+        self.prg_switchable = self.mapper in (1, 2, 5, 7, 9) or self.mmc3 or self.ext
 
     def same_window(self, a, b):
         """Can code run on from address a to address b without changing bank?"""
-        return self.mapper not in (4, 5) or ((a ^ b) & 0xe000) == 0
+        return not (self.mmc3 or self.ext or self.mapper == 5) or ((a ^ b) & 0xe000) == 0
 
     def byte(self, chunk, addr):
         if self.mapper == 9:
@@ -109,12 +130,12 @@ class Rom:
         bank selected at run time (fixed bank calling into $8000-$BFFF)."""
         if target < 0x8000:
             return None
-        if self.mapper == 4:
+        if self.mmc3:
             # Only $E000 is fixed in both PRG modes ($C000 holds R6 in mode 1)
             if target >= 0xe000:
                 return self.chunks - 1
             return src_chunk if ((src_addr ^ target) & 0xe000) == 0 else None
-        if self.mapper == 5:
+        if self.mapper == 5 or self.ext:
             return src_chunk if self.same_window(src_addr, target) else None
         if self.uxrom_like or self.mapper == 9:
             split = 0xa000 if self.mapper == 9 else 0xc000
@@ -126,7 +147,9 @@ class Rom:
         return src_chunk
 
     def power_on_chunk(self):
-        if self.mapper in (4, 5):
+        if self.ext:
+            return EXT_POWER_ON.get(self.mapper, self.chunks - 1) % self.chunks
+        if self.mmc3 or self.mapper == 5:
             return self.chunks - 1           # the last bank is at $E000 at power-on
         return self.fixed if self.uxrom_like or self.mapper == 9 else 0
 
@@ -225,8 +248,8 @@ class Disassembler:
         rom = self.rom
         chunks = range(rom.chunks) if rom.mapper == 7 else [rom.power_on_chunk()]
         for c in chunks:
-            # IRQ too where the mapper makes them (MMC5)
-            for vec in (0xfffa, 0xfffc, 0xfffe) if rom.mapper == 5 else (0xfffa, 0xfffc):
+            # IRQ too where the mapper makes them (MMC5, the Mappers.cpp boards)
+            for vec in (0xfffa, 0xfffc, 0xfffe) if rom.mapper == 5 or rom.ext else (0xfffa, 0xfffc):
                 addr = rom.byte(c, vec) | (rom.byte(c, vec + 1) << 8)
                 if rom.addr_ok(c, addr):
                     self.add_entry(c, addr, 'vector')
@@ -488,7 +511,13 @@ class Disassembler:
             return False
         if ins.mode not in ('abs', 'abx', 'aby'):
             return False
-        if self.rom.mapper == 4:
+        if self.rom.ext:
+            reach = 0 if ins.mode == 'abs' else 0xff
+            low = EXT_LOW_PRG.get(self.rom.mapper)
+            if low and ins.operand <= low[1] and ins.operand + reach >= low[0]:
+                return True
+            return ins.operand + reach >= 0x8000
+        if self.rom.mmc3:
             # $8000/$8001 switch PRG; the last bank never moves
             if ins.chunk == self.rom.chunks - 1:
                 return False
@@ -515,8 +544,8 @@ class Emitter:
     def __init__(self, dis):
         self.dis = dis
         self.rom = dis.rom
-        if self.rom.mapper == 5:
-            self.IO_HI = 0x5fff        # MMC5 registers: IRQ and CHR banks need exact cycles
+        if self.rom.mapper == 5 or self.rom.ext:
+            self.IO_HI = 0x5fff        # MMC5 / board registers: IRQ and CHR banks need exact cycles
         self.resume_points = set()     # JUMP targets in the chunk being written
         self.native_entries = {}       # chunk -> addresses its function can be entered at
 
@@ -545,8 +574,8 @@ class Emitter:
     def touches_io(self, ins):
         if ins.mode in ('abs', 'abx', 'aby'):
             base = ins.operand
-            if self.rom.mapper == 4 and ins.name in ('sta', 'stx', 'sty') and base + 0xff >= 0x8000:
-                return True   # MMC3 registers: CHR banks and the IRQ need exact cycles
+            if (self.rom.mmc3 or self.rom.ext) and ins.name in ('sta', 'stx', 'sty') and base + 0xff >= 0x8000:
+                return True   # MMC3 / board registers: CHR banks and the IRQ need exact cycles
             return self.IO_LO <= base <= self.IO_HI or (base < self.IO_LO and base + 255 >= self.IO_LO)
         return ins.mode in ('izx', 'izy')
 

@@ -13,6 +13,7 @@
 #include "GameDataPointers.hpp"   // generated
 
 class CodeLog;
+class Mapper;
 
 // Runs translated game code (Game.cpp) against an emulated NES memory map.
 //
@@ -27,6 +28,10 @@ public:
     struct Reset {};  // throw from onFrame to press the console's Reset button
 
     explicit Engine(const std::vector<uint8_t>& rom);
+    ~Engine();
+    // Can the runtime play this mapper? (0-5, 7, 9, 118, 119 here, the rest
+    // in Mappers.cpp)
+    static bool mapperSupported(int mapper);
 
     void run();                                   // does not return until Quit
     void setButtons(int pad, uint8_t buttons);    // bit order: A B Select Start Up Down Left Right
@@ -196,7 +201,7 @@ public:
         if (address >= 0x8000)
         {
             writeData(address, old);
-            if (mapper == 1) return;
+            if (board == 1) return;
         }
         writeData(address, value);
     }
@@ -232,6 +237,19 @@ private:
     std::vector<uint8_t> prgRom, chrRom;
     uint32_t prgMap[4] = {0, 0, 0, 0};            // PRG offset of $8000/$A000/$C000/$E000
     int mapper = 0;
+    // Which of the Engine's own boards: the mapper number, 4 for the MMC3
+    // variants (118 TxSROM, 119 TQROM), -1 for one in Mappers.cpp (ext)
+    int board = 0;
+    std::unique_ptr<Mapper> ext;
+    size_t chrRamFrom = 0;                        // chrRom bytes from here on are CHR-RAM (saved in states)
+    bool extPagedChr = false;                     // ext: the PPU uses 1 KB CHR pages
+    int16_t extNextClock = 0;                     // ext: next scanline clock (as mmc3.nextClock)
+    void extSetup(const std::vector<uint8_t>& rom, size_t chrSize);
+    void extSync();                               // ext's bank tables -> prgMap and the PPU
+    void extWrite(uint16_t address, uint8_t value);
+    void extClock(int fromCycle, int cycles);
+    void extScanlines();
+    int lineClockAt(int nextClock) const;         // cycle of a line's A12 clock (0 = pre-render)
     int chunkSize = 0x8000;
     bool battery = false;
     // MMC1 (mapper 1): serial shift register and the four internal registers
@@ -271,10 +289,7 @@ private:
     // CPU IRQ (MMC5's scanline IRQ): taken from tick() while the line is
     // asserted and I is clear; the handler runs as code(3) like NMI's code(1)
     bool inIrq = false;
-    bool irqLine() const
-    {
-        return (mapper == 5 && mmc5.irqPending && mmc5.irqEnable) || (mapper == 4 && mmc3.irqPending);
-    }
+    bool irqLine() const;
     int irqRaisedAt = -1;                         // cycle the line went up in the current tick()
     void irq();
     void mapPrg(int window8k, uint32_t offset) { prgMap[window8k] = offset % prgRom.size(); }

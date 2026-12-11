@@ -1,8 +1,8 @@
 /*
  * NESticle-style GUI for the nes2cpp front end (main.cpp). See SDLGui.hpp.
  * Ported from WarpNES (source/SDLGui.cpp, same author, MIT): the game
- * browser, Game Genie, save states, Zapper and the scaled TrueType/xBRZ text
- * are left out; converted games have one built-in ROM and no save states.
+ * browser, Game Genie and the scaled TrueType/xBRZ text are left out;
+ * converted games have one built-in ROM.
  */
 #include "SDLGui.hpp"
 #include "SDLInput.hpp"
@@ -725,7 +725,7 @@ enum MenuId {
     M_RESET = 1, M_PAUSE, M_EXIT, M_BGPAUSE,
     M_SAVE1, M_SAVE2, M_SAVE3, M_SAVE4,
     M_LOAD1, M_LOAD2, M_LOAD3, M_LOAD4,
-    M_VIDEO,
+    M_VIDEO, M_SCALE, M_SMOOTH, M_FILTER,
     M_INPUT1, M_INPUT2, M_ZAPPER,
     M_VOLUP, M_VOLDOWN, M_MUTE,
     M_ABOUT
@@ -754,7 +754,14 @@ static const std::vector<Menu>& menus()
                     { "Load State 4", "Ctrl+F8", M_LOAD4 },
                     { nullptr, nullptr, 0 },
                     { "Exit", "Alt+X", M_EXIT } } },
-        { "Video", { { "Display Mode...", "", M_VIDEO } } },
+        { "Video", { { "Display Mode...", "", M_VIDEO },
+#ifndef __DJGPP__
+                     { nullptr, nullptr, 0 },
+                     { "Scaling", "", M_SCALE },
+                     { "Smoothing", "", M_SMOOTH },
+                     { "Filter", "", M_FILTER },
+#endif
+                   } },
         { "Sound", { { "Volume Up", "Ctrl+=", M_VOLUP },
                      { "Volume Down", "Ctrl+-", M_VOLDOWN },
                      { nullptr, nullptr, 0 },
@@ -773,6 +780,10 @@ static bool needsGame(int) { return false; }
 static const char* itemKeys(const MenuItem& it, GuiHost& host)
 {
     if (it.id == M_PAUSE) return host.paused() ? "On" : "Ctrl+P";
+    if (it.id >= M_SCALE && it.id <= M_FILTER) {
+        const char* v = host.videoOption(it.id - M_SCALE);
+        return v ? v : "";
+    }
     if (it.id == M_BGPAUSE) return host.pauseInBackground() ? "On" : "Off";
     if (it.id == M_VOLUP || it.id == M_VOLDOWN) {
         static char pct[8];
@@ -893,7 +904,8 @@ void Gui::menuBox(int menu, int& x, int& y, int& w, int& h) const
         if (!it.label) continue;
         labelW = std::max(labelW, textWidth(it.label));
         // settings shown on the right: room for the longest value
-        const char* widest = it.id == M_ZAPPER ? "Auto: off" : it.id == M_VOLUP ? "100%" : it.keys;
+        const char* widest = it.id == M_ZAPPER ? "Auto: off" : it.id == M_VOLUP ? "100%"
+                           : (it.id >= M_SCALE && it.id <= M_FILTER) ? "Sharp bilinear" : it.keys;
         keysW = std::max(keysW, textWidth(widest));
     }
     w = labelW + (keysW ? keysW + 18 : 0) + 16;
@@ -950,6 +962,12 @@ void Gui::runMenuItem(int menu, int item)
             host.loadState(it.id - M_LOAD1 + 1);
             break;
         case M_VIDEO: dialog.reset(new VideoDialog(*this)); break;
+        case M_SCALE: case M_SMOOTH: case M_FILTER:
+            // next choice; the menu stays open to show it
+            host.cycleVideoOption(it.id - M_SCALE);
+            openMenu = menu;
+            hotItem = item;
+            break;
         case M_INPUT1: dialog.reset(new InputDialog(*this, 0)); break;
         case M_INPUT2: dialog.reset(new InputDialog(*this, 1)); break;
         case M_ABOUT: dialog.reset(new AboutDialog(*this)); break;

@@ -230,7 +230,13 @@ void APU::pcmWrite(uint8_t value, int cycle)
 
 void APU::endFrame(std::vector<int16_t>& out)
 {
+    endFrame(out, nullptr, nullptr);
+}
+
+void APU::endFrame(std::vector<int16_t>& out, Expansion expansion, void* ctx)
+{
     int total = sampleRate / 60;
+    uint32_t extDone = 0;                         // CPU cycles of expansion audio run this frame
     const int cyclesPerFrame = 29781;
     int produced = 0;
     uint16_t pcmNext = 0;
@@ -260,6 +266,18 @@ void APU::endFrame(std::vector<int16_t>& out)
             }
             else
                 mix += tndMix[t][no];
+            if (expansion)
+            {
+                // the cycles up to this sample's end, averaged
+                uint32_t upTo = (uint32_t)((long)produced * cyclesPerFrame / total);
+                uint32_t n = upTo > extDone ? upTo - extDone : 0;
+                if (n)
+                {
+                    float level = expansion(ctx, n) / (float)n;
+                    mix += (int32_t)(level * 30000.0f * 65536.0f);
+                    extDone = upTo;
+                }
+            }
             int32_t in = mix >> 16;
             if (!hpStarted) { hpPrevIn = in; hpStarted = true; }
             hpOut = ((int64_t)(in - hpPrevIn) << 16) + ((hpOut * hpR) >> 16);

@@ -1,4 +1,5 @@
-// The static converter for NES ROMs (mappers 0, 1, 2, 3, 4, 5, 7, 9): a C++
+// The static converter for NES ROMs (mappers 0-5, 7, 9, 118, 119 and the
+// boards in runtime/Mappers.cpp): a C++
 // port of converter/banked.py that writes the same files, so the builder
 // needs no Python. See banked.py for how it finds the code.
 #pragma once
@@ -36,5 +37,9 @@ struct ConvertError : std::runtime_error
 // Writes the files into outDir and the same report banked.py prints to log.
 // Throws ConvertError (not an iNES ROM, unsupported mapper, ...).
 ConvertResult convertRom(const ConvertOptions& options, std::ostream& log);
+
+// Mappers convertRom (and the runtime) can do, and a short name for one
+bool converterSupports(int mapper);
+const char* mapperName(int mapper);
 
 }  // namespace nes2cpp

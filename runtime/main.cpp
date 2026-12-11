@@ -50,6 +50,9 @@ unsigned _stklen = 1024 * 1024;
 #include "SDLGui.hpp"
 #include "SDLInput.hpp"
 #include "SimpleINI.hpp"
+#ifndef __DJGPP__
+#include "XBRZScaler.hpp"
+#endif
 
 // rom_data.cpp (generated from the ROM at build time)
 extern const unsigned char kEmbeddedRom[];
@@ -436,15 +439,30 @@ public:
     uint16_t guiBuffer[256 * 240];
 #else
     SDL_Renderer* renderer = nullptr;
-    SDL_Texture* texture = nullptr;      // the game picture (ARGB8888)
-    SDL_Texture* texture565 = nullptr;   // the picture with the menus over it
+    SDL_Texture* texture = nullptr;      // the game picture (ARGB8888), xBRZ-enlarged if chosen
+    int textureW = 0, textureH = 0;
     uint16_t guiBuffer[256 * 240];
-    // The menus are drawn at guiScale x the picture (up to 4), so their text
-    // is as sharp as the window: the picture is enlarged into guiBig first
+    // The menus and the Zapper's crosshair go on a layer of their own over
+    // the picture, so smoothing and filters leave them sharp. They are drawn
+    // at sc x the picture (up to 4, see present()), so their text is as sharp as the
+    // window: crosshair first at 1x, enlarged into guiBig, then the menus.
     std::vector<uint16_t> guiBig;
-    int guiScale = 0;                    // texture565's size: 256 * guiScale
+    std::vector<uint32_t> overlayPixels;
+    SDL_Texture* overlayTex = nullptr;
+    int overlayW = 0, overlayH = 0;
+    static constexpr uint16_t OVERLAY_KEY = 0xF81F;   // magenta: not a GUI colour; transparent
     int windowScale = 3;
     bool fullscreen = false;
+
+    // Picture options (Video menu), as in WarpNES: how the 256x240 picture
+    // fills the (resizable) window
+    enum { SCALE_FIT, SCALE_INTEGER, SCALE_STRETCH, SCALE_COUNT };
+    enum { SMOOTH_NEAREST, SMOOTH_SHARP, SMOOTH_LINEAR, SMOOTH_COUNT };
+    enum { FILTER_NONE, FILTER_XBRZ2, FILTER_XBRZ3, FILTER_XBRZ4, FILTER_COUNT };
+    int scaleMode = SCALE_FIT, smoothing = SMOOTH_SHARP, filterMode = FILTER_NONE;
+    SDL_Texture* prescaleTex = nullptr;  // sharp bilinear: whole-number nearest prescale
+    int prescaleW = 0, prescaleH = 0;
+    std::vector<uint32_t> filterBuffer;
 #endif
 
     FrontEnd(Engine& e, const std::string& cfg, const std::string& oldCfg,
@@ -630,6 +648,68 @@ public:
         save();
         return true;
     }
+
+    const char* videoOption(int which) override
+    {
+        static const char* const scaleNames[] = {"Fit", "Integer", "Stretch"};
+        static const char* const smoothNames[] = {"Nearest", "Sharp bilinear", "Bilinear"};
+        static const char* const filterNames[] = {"None", "xBRZ 2x", "xBRZ 3x", "xBRZ 4x"};
+        switch (which)
+        {
+        case 0: return scaleNames[scaleMode];
+        case 1: return smoothNames[smoothing];
+        case 2: return filterNames[filterMode];
+        }
+        return nullptr;
+    }
+    void cycleVideoOption(int which) override
+    {
+        switch (which)
+        {
+        case 0: scaleMode = (scaleMode + 1) % SCALE_COUNT; settings.setInt("video", "scale_mode", scaleMode); break;
+        case 1: smoothing = (smoothing + 1) % SMOOTH_COUNT; settings.setInt("video", "smoothing", smoothing); break;
+        case 2: filterMode = (filterMode + 1) % FILTER_COUNT; settings.setInt("video", "filter", filterMode); break;
+        }
+        save();
+    }
+    void loadVideoOptions()
+    {
+        scaleMode = settings.getInt("video", "scale_mode", SCALE_FIT);
+        smoothing = settings.getInt("video", "smoothing", SMOOTH_SHARP);
+        filterMode = settings.getInt("video", "filter", FILTER_NONE);
+        if (scaleMode < 0 || scaleMode >= SCALE_COUNT) scaleMode = SCALE_FIT;
+        if (smoothing < 0 || smoothing >= SMOOTH_COUNT) smoothing = SMOOTH_SHARP;
+        if (filterMode < 0 || filterMode >= FILTER_COUNT) filterMode = FILTER_NONE;
+    }
+
+    // Where the picture goes in the renderer's output (pixels)
+    SDL_Rect pictureRect(int outW, int outH) const
+    {
+        SDL_Rect r;
+        if (scaleMode == SCALE_STRETCH) { r.x = 0; r.y = 0; r.w = outW; r.h = outH; return r; }
+        if (scaleMode == SCALE_INTEGER)
+        {
+            int k = std::max(1, std::min(outW / 256, outH / 240));
+            r.w = 256 * k; r.h = 240 * k;
+        }
+        else
+        {
+            double k = std::min((double)outW / 256, (double)outH / 240);
+            r.w = (int)(256 * k + 0.5); r.h = (int)(240 * k + 0.5);
+        }
+        r.x = (outW - r.w) / 2; r.y = (outH - r.h) / 2;
+        return r;
+    }
+
+    // (Re)make a texture when the size it needs changes
+    bool sizeTexture(SDL_Texture*& t, int& curW, int& curH, int w, int h, int access)
+    {
+        if (t && curW == w && curH == h) return true;
+        if (t) SDL_DestroyTexture(t);
+        t = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, access, w, h);
+        curW = t ? w : 0; curH = t ? h : 0;
+        return t != nullptr;
+    }
     std::string videoError() override { const char* e = SDL_GetError(); return e ? e : ""; }
 #endif
 
@@ -767,10 +847,14 @@ public:
 #ifdef __DJGPP__
         dos_screen_to_picture(x, y, px, py);
 #else
-        // SDL_RenderSetLogicalSize already turned window positions into
-        // picture positions
-        *px = (int)x;
-        *py = (int)y;
+        // Window coordinates -> renderer output pixels -> picture
+        int winW, winH, outW, outH;
+        SDL_GetWindowSize(window, &winW, &winH);
+        SDL_GetRendererOutputSize(renderer, &outW, &outH);
+        float ox = winW > 0 ? x * outW / winW : x, oy = winH > 0 ? y * outH / winH : y;
+        SDL_Rect r = pictureRect(outW, outH);
+        *px = r.w > 0 ? (int)SDL_floor((ox - r.x) * 256 / r.w) : -1;
+        *py = r.h > 0 ? (int)SDL_floor((oy - r.y) * 240 / r.h) : -1;
 #endif
     }
 
@@ -926,47 +1010,89 @@ public:
         }
         dos_present(window, fb, 256, 240);
 #else
-        const uint32_t* fb = engine.frameBuffer();
+        int outW = 256, outH = 240;
+        SDL_GetRendererOutputSize(renderer, &outW, &outH);
+        SDL_Rect dst = pictureRect(outW, outH);
+
+        // The game picture, through the filter (xBRZ 2x-4x) if one is chosen
+        const uint32_t* pixels = engine.frameBuffer();
+        int f = filterMode == FILTER_NONE ? 1 : filterMode + 1;
+        int tw = 256 * f, th = 240 * f;
+        if (f > 1)
+        {
+            filterBuffer.resize((size_t)tw * th);
+            xbrzStyleScale(f, pixels, filterBuffer.data(), 256, 240);
+            pixels = filterBuffer.data();
+        }
+        if (!sizeTexture(texture, textureW, textureH, tw, th, SDL_TEXTUREACCESS_STREAMING)) return;
+        SDL_UpdateTexture(texture, nullptr, pixels, tw * (int)sizeof(uint32_t));
+
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        SDL_Texture* src = texture;
+        SDL_ScaleMode how = smoothing == SMOOTH_NEAREST ? SDL_ScaleModeNearest : SDL_ScaleModeLinear;
+        if (smoothing == SMOOTH_SHARP)
+        {
+            // Sharp bilinear: the largest whole-number scale with nearest
+            // neighbour, then bilinear for the rest. Crisp pixels, all the
+            // same size, at any window size.
+            int k = std::min(dst.w / tw, dst.h / th);
+            if (dst.w % tw == 0 && dst.h % th == 0 && dst.w / tw == dst.h / th)
+                how = SDL_ScaleModeNearest;          // exact multiple: nearest is perfect
+            else if (k >= 2 && SDL_RenderTargetSupported(renderer) &&
+                     sizeTexture(prescaleTex, prescaleW, prescaleH, tw * k, th * k, SDL_TEXTUREACCESS_TARGET))
+            {
+                SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest);
+                SDL_SetRenderTarget(renderer, prescaleTex);
+                SDL_RenderCopy(renderer, texture, nullptr, nullptr);
+                SDL_SetRenderTarget(renderer, nullptr);
+                src = prescaleTex;
+            }
+        }
+        SDL_SetTextureScaleMode(src, how);
+        SDL_RenderCopy(renderer, src, nullptr, &dst);
+
+        // Menus and crosshair over it, sharp
         if (overlay)
         {
-            for (int p = 0; p < 256 * 240; p++)
-            {
-                uint32_t c = fb[p];
-                guiBuffer[p] = (uint16_t)(((c >> 8) & 0xf800) | ((c >> 5) & 0x07e0) | ((c >> 3) & 0x001f));
-            }
+            std::fill(guiBuffer, guiBuffer + 256 * 240, OVERLAY_KEY);
             drawCrosshair(guiBuffer);
-            int ow = 256, oh = 240;
-            SDL_GetRendererOutputSize(renderer, &ow, &oh);
-            int sc = std::max(1, std::min(4, std::min(ow / 256, oh / 240)));
-            if (sc != guiScale || !texture565)
-            {
-                if (texture565) SDL_DestroyTexture(texture565);
-                texture565 = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING,
-                                               256 * sc, 240 * sc);
-                guiBig.assign((size_t)256 * sc * 240 * sc, 0);
-                guiScale = sc;
-            }
+            int sc = std::max(1, std::min(4, std::min(dst.w / 256, dst.h / 240)));
             uint16_t* big = guiBuffer;
             if (sc > 1)
             {
+                guiBig.resize((size_t)256 * sc * 240 * sc);
                 big = guiBig.data();
                 const int bw = 256 * sc;
                 for (int y = 0; y < 240; y++)
                 {
                     uint16_t* row = big + (size_t)y * sc * bw;
-                    const uint16_t* src = guiBuffer + y * 256;
+                    const uint16_t* s = guiBuffer + y * 256;
                     for (int x = 0; x < 256; x++)
-                        for (int k = 0; k < sc; k++) row[x * sc + k] = src[x];
+                        for (int k = 0; k < sc; k++) row[x * sc + k] = s[x];
                     for (int k = 1; k < sc; k++) std::memcpy(row + k * bw, row, bw * sizeof(uint16_t));
                 }
             }
             gui.draw(big, 256, 240, 0, 240, now, sc);
-            SDL_UpdateTexture(texture565, nullptr, big, 256 * sc * sizeof(uint16_t));
+            int ow = 256 * sc, oh = 240 * sc;
+            overlayPixels.resize((size_t)ow * oh);
+            for (size_t i = 0; i < overlayPixels.size(); i++)
+            {
+                uint16_t p = big[i];
+                if (p == OVERLAY_KEY) { overlayPixels[i] = 0; continue; }
+                uint32_t r = (p >> 11) & 0x1f, g = (p >> 5) & 0x3f, b = p & 0x1f;
+                overlayPixels[i] = 0xff000000u | (((r << 3) | (r >> 2)) << 16) | (((g << 2) | (g >> 4)) << 8) |
+                                   ((b << 3) | (b >> 2));
+            }
+            if (sizeTexture(overlayTex, overlayW, overlayH, ow, oh, SDL_TEXTUREACCESS_STREAMING))
+            {
+                SDL_SetTextureBlendMode(overlayTex, SDL_BLENDMODE_BLEND);
+                SDL_SetTextureScaleMode(overlayTex, (dst.w == ow && dst.h == oh) ? SDL_ScaleModeNearest
+                                                                                 : SDL_ScaleModeLinear);
+                SDL_UpdateTexture(overlayTex, nullptr, overlayPixels.data(), ow * (int)sizeof(uint32_t));
+                SDL_RenderCopy(renderer, overlayTex, nullptr, &dst);
+            }
         }
-        else
-            SDL_UpdateTexture(texture, nullptr, fb, 256 * sizeof(uint32_t));
-        SDL_RenderClear(renderer);
-        SDL_RenderCopy(renderer, overlay ? texture565 : texture, nullptr, nullptr);
         SDL_RenderPresent(renderer);
 #endif
     }
@@ -1116,8 +1242,7 @@ int main(int argc, char** argv)
     fe.window = SDL_CreateWindow(kGameTitle, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                  256 * fe.windowScale, 240 * fe.windowScale, SDL_WINDOW_RESIZABLE);
     fe.renderer = SDL_CreateRenderer(fe.window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    SDL_RenderSetLogicalSize(fe.renderer, 256, 240);
-    fe.texture = SDL_CreateTexture(fe.renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 256, 240);
+    fe.loadVideoOptions();
     if (fe.settings.getInt("video", "fullscreen", 0)) fe.setVideoMode(4);
     fe.pauseWhenInBackground = fe.settings.getInt("game", "pause_in_background", 1) != 0;
 #endif
@@ -1210,8 +1335,9 @@ int main(int argc, char** argv)
     fe.inputConfig.closeJoysticks();
     if (audioOn) SDL_CloseAudio();
 #ifndef __DJGPP__
-    if (fe.texture565) SDL_DestroyTexture(fe.texture565);
-    SDL_DestroyTexture(fe.texture);
+    if (fe.overlayTex) SDL_DestroyTexture(fe.overlayTex);
+    if (fe.prescaleTex) SDL_DestroyTexture(fe.prescaleTex);
+    if (fe.texture) SDL_DestroyTexture(fe.texture);
     SDL_DestroyRenderer(fe.renderer);
 #endif
     SDL_DestroyWindow(fe.window);

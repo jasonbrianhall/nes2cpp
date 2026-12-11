@@ -1,7 +1,13 @@
 # nes2cpp
 
-Converts an NES ROM (mapper 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 5 MMC5, 7 AxROM, 9 MMC2) into a
-standalone native program, for desktop (SDL2) or MS-DOS (DJGPP + SDL3's DOS port):
+Converts an NES ROM into a standalone native program, for desktop (SDL2) or
+MS-DOS (DJGPP + SDL3's DOS port). Mappers: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM,
+4 MMC3, 5 MMC5, 7 AxROM, 9 MMC2, 118 TxSROM, 119 TQROM, and from WarpNES's
+`runtime/Mappers.cpp`: 11, 13, 16, 18, 19, 21-26, 28, 30, 32-34, 40, 48, 64-73,
+75, 76, 78-80, 82, 85-89, 92-95, 97, 113, 140, 152, 154, 158, 159, 180, 184, 185,
+206, 207, 210, 228 and 232 (Konami VRC1-7, Sunsoft FME-7/5B, Namco 163, RAMBO-1,
+Bandai, Jaleco, Irem, Taito and the discrete boards), with VRC6, Sunsoft 5B and
+Namco 163 expansion sound (VRC7's FM sound isn't emulated):
 
 ```
 game.nes ──converter──► Game.cpp ──+ runtime + embedded ROM──► game / game.exe
@@ -93,7 +99,9 @@ N = Turbo B). Turbo A/B press and release A or B by themselves while held (30, 1
 10 or 7.5 times a second, set per player under Input); on a joystick they default
 to buttons 3 and 2 (X and Y on a SNES-style pad). Esc opens
 the menus (WarpNES style): change keys and joystick buttons for both players
-under Input, the window size or DOS video mode under Video, the volume (apart
+under Input, the window size or DOS video mode under Video (on the desktop
+also how the picture fills the window, Fit, Integer or Stretch, its smoothing,
+Nearest, Sharp bilinear or Bilinear, and an xBRZ 2x-4x filter), the volume (apart
 from the system's) under Sound, Reset/Pause/Exit under Game. Ctrl+= and
 Ctrl+- change the volume, Ctrl+M mutes. The mouse pointer hides while you
 play and shows again when you move the mouse. The game pauses (and goes quiet) while its window is in the
@@ -122,7 +130,7 @@ of the embedded ROM), and for testing
 (add `--save-state 150:s.sav` or `--load-state s.sav` to test save states, and
 `--wav sound.wav` to keep the audio).
 
-## Bank-switched games (mappers 1, 2, 3, 4, 5, 7, 9)
+## Bank-switched games (every mapper but 0)
 
 These skip retrodisasm and go through `converter/banked.py`, which
 disassembles the ROM itself and emits one C++ function per PRG bank

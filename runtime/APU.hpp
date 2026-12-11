@@ -14,6 +14,11 @@ public:
     void write(uint16_t address, uint8_t value);
     uint8_t readStatus();
     void endFrame(std::vector<int16_t>& out);
+    // ... with a cartridge's expansion audio (VRC6, Sunsoft 5B, Namco 163):
+    // expansion(ctx, n) runs it n CPU cycles and returns its output summed
+    // over them, where the 2A03's full mix is about 1.0
+    typedef float (*Expansion)(void* ctx, uint32_t cycles);
+    void endFrame(std::vector<int16_t>& out, Expansion expansion, void* ctx);
     // 8-bit DAC (MMC5's PCM channel, $5011): games stream samples into it, so
     // writes keep their CPU cycle within the frame
     void pcmWrite(uint8_t value, int cycle);

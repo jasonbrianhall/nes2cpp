@@ -79,6 +79,19 @@ public:
     void mmc5Fill(uint8_t tile, uint8_t attribute);
     void mmc5ExramShown(bool shown) { if (exramShown != shown) { exramShown = shown; sprite0Dirty(); } }
     void mmc5ExramWritten() { sprite0Dirty(); }
+    // Other mappers (Mappers.cpp, MMC3 boards): each of the four nametables
+    // shows a 1 KB page, 0-3 of the PPU's 4 KB of nametable RAM or
+    // NT_ROM + n for 1 KB page n of the CHR ROM (Namco 163, Sunsoft-4).
+    // Logged with the cycle like CHR pages.
+    static constexpr uint16_t NT_ROM = 0x100;
+    void setNametablePages();
+    void ntPageWrite(int table, uint16_t page, int cycle);
+    // Paged CHR (setPagedChr) that is partly or wholly RAM: the bytes from
+    // writableFrom on can be written through $2007 (banked CHR-RAM boards,
+    // TQROM's 8 KB of RAM after its ROM). data stays the Engine's.
+    void setPagedChrRam(uint8_t* data, size_t size, size_t writableFrom);
+    // Mapper 185's copy protection: CHR reads give $FF while disabled
+    void setChrDisabled(bool off) { chrOff = off; }
     bool renderingOn() const { return (mask & 0x18) != 0; }
     uint8_t control() const { return ctrl; }
     uint16_t vramAddress() const { return v; }       // the recorder's data log
@@ -108,8 +121,9 @@ private:
     struct Mmc2 { uint8_t bank[4]; uint8_t latch[2]; };
     // MMC5 CHR pages (1 KB units into the CHR ROM)
     struct Mmc5 { uint16_t a[8], b[8]; bool lastB; uint8_t nt; };   // nt: $5105
-    struct ScrollState { uint16_t v, t; uint8_t x; bool w; uint8_t ctrl, mask; Mmc2 mmc2; Mmc5 mmc5; Mirroring mirroring; };
+    struct ScrollState { uint16_t v, t; uint8_t x; bool w; uint8_t ctrl, mask; Mmc2 mmc2; Mmc5 mmc5; Mirroring mirroring; uint16_t ntPage[4]; };
     static constexpr uint16_t MIRRORING_EVENT = 0x4020;   // Event.reg for a mirroring change
+    static constexpr uint16_t NT_PAGE_EVENT = 0x4021;     // ... nametable page (+ table 0-3)
 
     uint8_t chr[0x2000];
     bool chrIsRam;
@@ -123,6 +137,16 @@ private:
     bool exramShown = true;              // $5104 mode 0/1: ExRAM can be a nametable
     uint8_t fillNt[0x400] = {0};         // MMC5 fill-mode table
     uint8_t zeroNt[0x400] = {0};         // ExRAM in modes 2/3 reads as 0 here
+    bool ntPaged = false;                // ntPage slots instead of `mirroring` (setNametablePages)
+    uint16_t ntPage[4] = {0, 0, 1, 1};   // pages now (CPU side)
+    const uint8_t* chrWritable = nullptr; // paged CHR: writable from here (setPagedChrRam)
+    uint32_t chrRamVersion = 0;          // ... counts writes there, for the frame cache
+    bool chrOff = false;
+    const uint8_t* pageTable(uint16_t page) const
+    {
+        if (page < NT_ROM) return vram + (page & 3) * 0x400;
+        return chrRom + ((size_t)(page - NT_ROM) * 0x400) % chrRomSize;
+    }
     // The 1 KB a nametable (0-3) shows for an MMC5 map
     uint8_t* mmc5Table(uint8_t map, int table)
     {
@@ -139,12 +163,14 @@ private:
     const uint8_t* ntPtr(uint16_t address, uint8_t map) const
     {
         if (ntMmc5) return mmc5Table(map, (address >> 10) & 3) + (address & 0x3ff);
+        if (ntPaged) return pageTable(ntPage[(address >> 10) & 3]) + (address & 0x3ff);
         return &vram[nametableIndex(address, mirroring)];
     }
     // ... as the picture shows it at some point of the frame
     const uint8_t* ntPtr(uint16_t address, const ScrollState& s) const
     {
         if (ntMmc5) return mmc5Table(s.mmc5.nt, (address >> 10) & 3) + (address & 0x3ff);
+        if (ntPaged) return pageTable(s.ntPage[(address >> 10) & 3]) + (address & 0x3ff);
         return &vram[nametableIndex(address, s.mirroring)];
     }
     // Pattern byte address for a fetch with MMC5 pages
@@ -217,6 +243,7 @@ private:
         const uint8_t* chrRom = nullptr;
         size_t chrRomSize = 0;
         bool chrLatched = false, chrPaged = false;
+        uint32_t chrRamVersion = 0;
         uint8_t latchAfter[2] = {0, 0};   // MMC2 latches where drawing left them
     };
     Drawn drawn;

@@ -511,7 +511,7 @@ void BuilderFrame::openRom(const std::string& path)
     romText->SetValue(W(path));
     std::string desc = format("%s (mapper %d), %d KB PRG, %d KB CHR%s", ri.mapperName.c_str(), ri.mapper, ri.prgKB,
                               ri.chrKB, ri.battery ? ", battery save" : "");
-    if (!ri.supported) desc = format("Mapper %d: not supported yet (0, 1, 2, 3, 4, 5, 7 and 9 are)", ri.mapper);
+    if (!ri.supported) desc = format("Mapper %d: not supported yet", ri.mapper);
     romInfo->SetLabel(W(desc));
     romInfo->SetForegroundColour(ri.supported ? wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT) : *wxRED);
     history.AddFileToHistory(W(path));
