@@ -27,10 +27,12 @@ on:
     branches: [master, Windows]
     paths-ignore:
       - 'traces/**'
+      - 'examples/**'
   pull_request:
     branches: [master]
     paths-ignore:
       - 'traces/**'
+      - 'examples/**'
   workflow_dispatch:
 
 # One run at a time per branch, so two pushes to master can't pick the same tag

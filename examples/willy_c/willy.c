@@ -570,17 +570,24 @@ static void show_title(void)
 
 /* The level-select line (row 27) while rendering is on: queue the six
    changing characters for the NMI. */
+static void title_queue(u8 n, u8 col, u8 ch)
+{
+    vq_hi[n] = 0x23;                    /* row 27 = $2360 */
+    vq_lo[n] = 0x60 + col;
+    vq_t[n] = ch;
+}
+
 static void title_choice(void)
 {
-    static const char names[2][4] = { { 'N','E','W',' ' }, { '1','9','8','5' } };
-    u8 n;
+    static const char names[2][5] = { "NEW ", "1985" };
+    const char *name = names[pack];
     vq_len = 0;
-    for (n = 0; n < 6; ++n) {
-        vq_hi[n] = (0x2000 + 27 * 32) >> 8;
-        vq_lo[n] = (u8)(0x2000 + 27 * 32) + (n < 4 ? 13 + n : 22 + n);
-        vq_t[n] = n < 4 ? names[pack][n]
-                : n == 4 ? '0' + start_level / 10 : '0' + start_level % 10;
-    }
+    title_queue(0, 13, name[0]);
+    title_queue(1, 14, name[1]);
+    title_queue(2, 15, name[2]);
+    title_queue(3, 16, name[3]);
+    title_queue(4, 27, '0' + start_level / 10);
+    title_queue(5, 28, '0' + start_level % 10);
     vq_len = 6;
 }
 
