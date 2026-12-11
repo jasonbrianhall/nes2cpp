@@ -124,6 +124,11 @@ private:
     struct ScrollState { uint16_t v, t; uint8_t x; bool w; uint8_t ctrl, mask; Mmc2 mmc2; Mmc5 mmc5; Mirroring mirroring; uint16_t ntPage[4]; };
     static constexpr uint16_t MIRRORING_EVENT = 0x4020;   // Event.reg for a mirroring change
     static constexpr uint16_t NT_PAGE_EVENT = 0x4021;     // ... nametable page (+ table 0-3)
+    // Palette write: Event.reg = PALETTE_EVENT + entry (0-31, after mirroring),
+    // Event.value = old value << 8 | new value. The old value lets the
+    // renderer work back from the palette now to the one the frame started
+    // with, so save states need nothing new.
+    static constexpr uint16_t PALETTE_EVENT = 0x4040;
 
     uint8_t chr[0x2000];
     bool chrIsRam;
@@ -194,15 +199,14 @@ private:
         return chrHalf(mmc2, address >> 12)[address & 0x0fff];
     }
     static void mmc2Fetched(Mmc2& m, uint16_t address);
-    void markTile(const uint8_t* pattern, int kind, int palBase)
+    void markTile(const uint8_t* pattern, int kind, int palBase, const uint8_t* pal)
     {
         size_t off;
         if (chrRom && pattern >= chrRom && pattern < chrRom + chrRomSize) off = (size_t)(pattern - chrRom);
         else if (!chrRom && pattern >= chr && pattern < chr + sizeof(chr)) off = (size_t)(pattern - chr);
         else return;
         TileUse& u = tileUse[off / 16];
-        uint8_t c[4] = {paletteRef(0), paletteRef((uint16_t)(palBase + 1)), paletteRef((uint16_t)(palBase + 2)),
-                        paletteRef((uint16_t)(palBase + 3))};
+        uint8_t c[4] = {pal[0], pal[palBase + 1], pal[palBase + 2], pal[palBase + 3]};
         if ((u.kind & kind) && std::memcmp(u.colors, c, 4) == 0) return;
         tilesChanged.push_back((uint32_t)(off / 16));
         u.kind |= kind;
@@ -225,7 +229,14 @@ private:
     ScrollState frameStart{};
     std::vector<Event> events;
 
-    struct RenderCursor { ScrollState s; size_t ei = 0; int line = 0; };
+    // pal: the palette as far as the cursor has got (palette writes are
+    // logged too: StarTropics rewrites it between its scene and status bar)
+    struct RenderCursor { ScrollState s; size_t ei = 0; int line = 0; uint8_t pal[32]; };
+    void applyCursor(RenderCursor& cur, const Event& e) const
+    {
+        if (e.reg >= PALETTE_EVENT && e.reg < PALETTE_EVENT + 32) cur.pal[e.reg - PALETTE_EVENT] = (uint8_t)e.value;
+        else applyEvent(cur.s, e);
+    }
     // The last frame drawn: everything that went into it, and where it went.
     // When a frame has the same inputs, the picture is already in the buffer
     // (title screens, menus, pauses, text boxes) and isn't drawn again.

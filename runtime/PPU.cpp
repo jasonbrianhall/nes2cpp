@@ -441,7 +441,15 @@ void PPU::writeRegister(uint16_t address, uint8_t value, int cycle)
         sprite0Dirty();
         break;
     case 0x2007:
-        writeVram(v, value);
+        if ((v & 0x3fff) >= 0x3f00)
+        {
+            uint8_t& entry = paletteRef(v);
+            uint8_t old = entry;
+            writeVram(v, value);
+            if (entry != old)
+                events.push_back({cycle, (uint16_t)(PALETTE_EVENT + (&entry - palette)), (uint16_t)(old << 8 | entry)});
+        }
+        else writeVram(v, value);
         v += (ctrl & 0x04) ? 32 : 1;
         break;
     }
@@ -690,8 +698,13 @@ void PPU::beginRender(RenderCursor& cur) const
     cur.s = frameStart;
     cur.ei = 0;
     cur.line = 0;
+    // the palette the frame started with: undo this frame's palette writes
+    std::memcpy(cur.pal, palette, sizeof(palette));
+    for (size_t k = events.size(); k-- > 0;)
+        if (events[k].reg >= PALETTE_EVENT && events[k].reg < PALETTE_EVENT + 32)
+            cur.pal[events[k].reg - PALETTE_EVENT] = (uint8_t)(events[k].value >> 8);
     while (cur.ei < events.size() && events[cur.ei].cycle < Timing::FIRST_VISIBLE - 20)
-        applyEvent(cur.s, events[cur.ei++]);
+        applyCursor(cur, events[cur.ei++]);
     if (cur.s.mask & 0x18) cur.s.v = cur.s.t;
 }
 
@@ -703,7 +716,7 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
     size_t& ei = cur.ei;
     auto applyUntil = [&](int cycle) {
         while (ei < events.size() && events[ei].cycle < cycle)
-            applyEvent(s, events[ei++]);
+            applyCursor(cur, events[ei++]);
     };
 
     if (!spreadReady) initSpread();
@@ -734,16 +747,18 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
         }
     };
 
-    // Palette (index 0 = backdrop). Palette writes aren't logged, so it's the
-    // same for every line; only the greyscale bit ($2001 bit 0) can change
-    // from line to line: [0] colour, [1] greyscale, made when first needed.
+    // Palette (index 0 = backdrop): cur.pal, which palette writes between
+    // lines change, and the greyscale bit ($2001 bit 0): [0] colour,
+    // [1] greyscale, made when first needed and again after the palette changes.
     uint32_t lutRgb[2][32];
     uint16_t lutRgb565[2][32];
     bool lutMade[2] = {false, false};
+    uint8_t lutPal[32];
+    std::memcpy(lutPal, cur.pal, sizeof(lutPal));
     auto makeLut = [&](int grey) {
         for (int k = 0; k < 32; k++)
         {
-            uint8_t idx = (k & 3) ? paletteRef((uint16_t)k) : paletteRef(0);
+            uint8_t idx = (k & 3) ? cur.pal[k] : cur.pal[0];
             if (grey) idx &= 0x30;
             uint32_t c = paletteRGB[idx & 0x3f];
             lutRgb[grey][k] = 0xff000000 | c;
@@ -786,6 +801,11 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
             s.v = (s.v & ~0x041f) | (s.t & 0x041f);
 
         int grey = s.mask & 0x01;
+        if (std::memcmp(lutPal, cur.pal, sizeof(lutPal)) != 0)
+        {
+            std::memcpy(lutPal, cur.pal, sizeof(lutPal));
+            lutMade[0] = lutMade[1] = false;
+        }
         if (!lutMade[grey]) makeLut(grey);
         const uint32_t* lut = lutRgb[grey];
         const uint16_t* lut565 = lutRgb565[grey];
@@ -832,7 +852,7 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
                 if (!tileUse.empty())
                     markTile(chrPaged ? pagePtr(s.mmc5, s.ctrl, true, base)
                              : chrRom ? chrHalf(s.mmc2, base >> 12) + (base & 0x0fff) : &chr[base],
-                             2, 0x10 + (attr & 3) * 4);
+                             2, 0x10 + (attr & 3) * 4, cur.pal);
                 if (!(p0 | p1)) continue;
                 if (sx < sprLo) sprLo = sx;
                 if (sx + 7 > sprHi) sprHi = sx + 7 > 255 ? 255 : sx + 7;
@@ -880,7 +900,7 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
                     const uint8_t* pattern = page[tile >> 6] + (tile & 63) * 16 + fineY;
                     uint8_t p0 = pattern[0], p1 = pattern[8];
                     if (!tileUse.empty())
-                        markTile(pattern, 1, ((attrOf[which][coarseX >> 2] >> (shiftY | (coarseX & 2))) & 3) << 2);
+                        markTile(pattern, 1, ((attrOf[which][coarseX >> 2] >> (shiftY | (coarseX & 2))) & 3) << 2, cur.pal);
                     if (p0 | p1)
                     {
                         uint8_t attr = attrOf[which][coarseX >> 2];
@@ -917,7 +937,7 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
                             : &chrBg[tile * 16 + fineY];
                         uint8_t p0 = pattern[0], p1 = pattern[8];
                         if (!tileUse.empty())
-                            markTile(pattern, 1, ((attrOf[which][coarseX >> 2] >> (shiftY | (coarseX & 2))) & 3) << 2);
+                            markTile(pattern, 1, ((attrOf[which][coarseX >> 2] >> (shiftY | (coarseX & 2))) & 3) << 2, cur.pal);
                         if (p0 | p1)
                         {
                             uint8_t attr = attrOf[which][coarseX >> 2];
