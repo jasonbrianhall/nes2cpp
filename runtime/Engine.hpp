@@ -292,6 +292,7 @@ private:
     bool irqLine() const;
     int irqRaisedAt = -1;                         // cycle the line went up in the current tick()
     void irq();
+    static constexpr int IRQ_LATENCY = 2 + 7;     // cycles from the IRQ line going up to the handler's first instruction
     void mapPrg(int window8k, uint32_t offset) { prgMap[window8k] = offset % prgRom.size(); }
     void mapperWrite(uint16_t address, uint8_t value);
     uint8_t prgByte(uint16_t address) const { return prgRom[prgMap[(address >> 13) & 3] + (address & 0x1fff)]; }

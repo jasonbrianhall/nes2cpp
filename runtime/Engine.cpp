@@ -760,6 +760,14 @@ void Engine::irq()
     if (interruptUsesStack) { push(0); push(0); push(getP() & ~0x10); }
     i = true;
     inIrq = true;
+    // The 6502 finishes the instruction it's in (about 2 cycles on average)
+    // and spends 7 cycles pushing PC and P and reading the vector before the
+    // handler's first instruction. StarTropics turns rendering back on for
+    // its status bar a fixed time after its IRQ: without these cycles that
+    // write lands just before dot 256 of the line above the bar, the PPU
+    // moves down a pixel row and the bar loses its top row (the tops of the
+    // hearts and item boxes).
+    tick(IRQ_LATENCY);
     code(3);
     inIrq = false;
     c = sc; z = sz; n = sn; v = sv; d = sd; i = si;
