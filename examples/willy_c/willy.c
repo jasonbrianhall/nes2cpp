@@ -14,7 +14,8 @@
  *   cl65 -t nes -Oirs -C nrom256.cfg -o willy.nes crt0.s willy.c
  *
  * Controls: D-pad run/climb, A jump, B stop, Start pause.
- * Title: Start = new levels (32), Select = original 1985 levels (8).
+ * Title: Up/Down = starting level, Select = new levels (32) or the
+ * original 1985 levels (8), Start = play.
  */
 
 #include <string.h>
@@ -149,7 +150,7 @@ static u8 b_row[MAXBALLS], b_col[MAXBALLS];
 static s8 b_dir[MAXBALLS];      /* 0 none, 1 right, -1 left */
 
 #pragma bss-name(push, "ZEROPAGE")
-static u8 state, timer, paused, pack, level, nlevels;
+static u8 state, timer, paused, pack, level, nlevels, start_level;
 static u8 pad, pad_prev, pad_new;
 static u16 seed;
 static const u8 *sfx_ptr;
@@ -530,6 +531,8 @@ static void digits6(u8 row, u8 col, const u8 *d)
     for (i = 0; i < 6; ++i) PPU_DATA = '0' + d[i];
 }
 
+static void title_choice(void);
+
 static void show_title(void)
 {
     ppu_off();
@@ -550,14 +553,35 @@ static void show_title(void)
     text_at(18, 1, "A: jump  B: stop  START: pause");
     text_at(20, 1, "Don't let Willy step on a tack");
     text_at(21, 1, "or get run over by a ball!");
-    text_at(23, 1, "START  - new levels");
-    text_at(24, 1, "SELECT - original 1985 levels");
-    text_at(26, 4, "HIGH SCORE");
-    digits6(26, 15, hiscore);
+    text_at(23, 1, "UP/DOWN - starting level");
+    text_at(24, 1, "SELECT  - new / 1985 levels");
+    text_at(25, 1, "START   - play");
+    text_at(27, 2, "LEVEL SET:        LEVEL:");
+    text_at(28, 4, "HIGH SCORE");
+    digits6(28, 15, hiscore);
+    if (!start_level) start_level = 1;
+    nlevels = pack ? LVOLD_COUNT : LVNEW_COUNT;
     scroll_x = 0;
     state = ST_TITLE;
+    title_choice();
     APU(0) = 0x30;
     ppu_enable();
+}
+
+/* The level-select line (row 27) while rendering is on: queue the six
+   changing characters for the NMI. */
+static void title_choice(void)
+{
+    static const char names[2][4] = { { 'N','E','W',' ' }, { '1','9','8','5' } };
+    u8 n;
+    vq_len = 0;
+    for (n = 0; n < 6; ++n) {
+        vq_hi[n] = (0x2000 + 27 * 32) >> 8;
+        vq_lo[n] = (u8)(0x2000 + 27 * 32) + (n < 4 ? 13 + n : 22 + n);
+        vq_t[n] = n < 4 ? names[pack][n]
+                : n == 4 ? '0' + start_level / 10 : '0' + start_level % 10;
+    }
+    vq_len = 6;
 }
 
 static void show_game_over(void)
@@ -634,15 +658,14 @@ static void load_level(void)
     draw_level();
 }
 
-static void start_game(u8 which)
+static void start_game(void)
 {
-    pack = which;
-    nlevels = which ? LVOLD_COUNT : LVNEW_COUNT;
+    nlevels = pack ? LVOLD_COUNT : LVNEW_COUNT;
     memset(score, 0, 6);
     life_add = 0;
     lives = 5;
     maxb = 6;
-    level = 1;
+    level = start_level;
     load_level();
 }
 
@@ -709,8 +732,17 @@ static void run_state(void)
     switch (state) {
     case ST_TITLE:
         rand8();                        /* stir the generator */
-        if (pad_new & BTN_START) start_game(0);
-        else if (pad_new & BTN_SEL) start_game(1);
+        if (pad_new & BTN_START) { start_game(); break; }
+        if (pad_new & BTN_SEL) {        /* switch level set */
+            pack ^= 1;
+            nlevels = pack ? LVOLD_COUNT : LVNEW_COUNT;
+            if (start_level > nlevels) start_level = nlevels;
+        } else if (pad_new & (BTN_UP | BTN_RIGHT)) {
+            start_level = start_level >= nlevels ? 1 : start_level + 1;
+        } else if (pad_new & (BTN_DOWN | BTN_LEFT)) {
+            start_level = start_level <= 1 ? nlevels : start_level - 1;
+        } else break;
+        title_choice();
         break;
     case ST_PLAY:
         state_play();
