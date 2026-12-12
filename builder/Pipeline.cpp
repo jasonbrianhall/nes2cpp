@@ -652,6 +652,9 @@ struct Builder
         std::vector<std::string> f(std::begin(kCxxFlags), std::end(kCxxFlags));
         if (o.lto) f.push_back("-flto");
         if (o.standalone) f.push_back("-DNES2CPP_STANDALONE");
+        // only the game's own mapper is compiled (runtime/Mappers.hpp)
+        RomInfo info = readRomInfo(o.rom);
+        if (info.error.empty()) f.push_back("-DNES2CPP_MAPPER=" + std::to_string(info.mapper));
         return f;
     }
 

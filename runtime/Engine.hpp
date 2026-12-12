@@ -205,7 +205,7 @@ public:
         if (address >= 0x8000)
         {
             writeData(address, old);
-            if (board == 1) return;
+            if (boardIs(1)) return;
         }
         writeData(address, value);
     }
@@ -244,6 +244,16 @@ private:
     // Which of the Engine's own boards: the mapper number, 4 for the MMC3
     // variants (118 TxSROM, 119 TQROM), -1 for one in Mappers.cpp (ext)
     int board = 0;
+    // board as a constant when the build has only the game's mapper
+    // (NES2CPP_MAPPER, see Mappers.hpp): the other boards' code drops out
+#ifdef NES2CPP_MAPPER
+    static constexpr int kBoard = NES2CPP_MAPPER <= 5 || NES2CPP_MAPPER == 7 || NES2CPP_MAPPER == 9 ? NES2CPP_MAPPER
+                                  : NES2CPP_MAPPER == 118 || NES2CPP_MAPPER == 119 ? 4 : -1;
+    int boardNow() const { return kBoard; }
+#else
+    int boardNow() const { return board; }
+#endif
+    bool boardIs(int b) const { return boardNow() == b; }
     std::unique_ptr<Mapper> ext;
     size_t chrRamFrom = 0;                        // chrRom bytes from here on are CHR-RAM (saved in states)
     bool extPagedChr = false;                     // ext: the PPU uses 1 KB CHR pages

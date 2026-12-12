@@ -1483,7 +1483,14 @@ uint32_t mapperChrRamSize(int mapper)
 
 Mapper* createMapper(const MapperInfo& in)
 {
+  // (a constant when the build has only the game's mapper: the compiler
+  // leaves out every other board's class)
+#ifdef NES2CPP_MAPPER
+  if (in.number != NES2CPP_MAPPER) return nullptr;
+  switch (NES2CPP_MAPPER) {
+#else
   switch (in.number) {
+#endif
   case 11: case 13: case 34: case 66: case 70: case 71: case 72: case 78: case 79:
   case 86: case 87: case 89: case 92: case 93: case 94: case 97: case 113:
   case 140: case 152: case 180: case 184: case 185: case 228: case 232: {

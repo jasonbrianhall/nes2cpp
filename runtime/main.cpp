@@ -17,7 +17,6 @@
 //   GAME --headless FRAMES out.ppm [--press F1-F2:BUTTONS ...]
 //        [--save-state FRAME:file] [--load-state file] [--wav sound.wav]
 //   GAME --movie run.fm2       (also with --headless: FRAMES 0 = the movie's length)
-//   GAME --rom other.nes ...      (use a ROM file instead of the embedded one)
 //
 // Standalone builds (NES2CPP_STANDALONE: make STANDALONE=1, nes2cpp build
 // --standalone) have no ROM embedded and no 6502 interpreter: the cartridge
@@ -74,14 +73,6 @@ enum Button : uint8_t { BTN_A = 0x80, BTN_B = 0x40, BTN_SELECT = 0x20, BTN_START
 
 static const int SAMPLE_RATE = 44100;
 
-#ifndef NES2CPP_STANDALONE   // (--rom; a standalone build has its data built in)
-static std::vector<uint8_t> readFile(const char* path)
-{
-    std::ifstream f(path, std::ios::binary);
-    if (!f) { std::fprintf(stderr, "cannot open %s\n", path); std::exit(1); }
-    return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
-}
-#endif
 
 static bool tryReadFile(const std::string& path, std::vector<uint8_t>& out)
 {
@@ -1173,7 +1164,6 @@ int main(int argc, char** argv)
     bool mute = false;
     unsigned long long headlessFrames = 0;
     const char* headlessOut = nullptr;
-    const char* romPath = nullptr;
     std::vector<Press> presses;
     unsigned long long saveAt = 0;
     std::string saveFile;
@@ -1185,7 +1175,6 @@ int main(int argc, char** argv)
         std::string arg = argv[k];
         if (arg == "--scale" && k + 1 < argc) { scale = std::atoi(argv[++k]); scaleGiven = true; }
         else if (arg == "--mute") mute = true;
-        else if (arg == "--rom" && k + 1 < argc) romPath = argv[++k];
         else if (arg == "--headless" && k + 2 < argc) { headlessFrames = std::strtoull(argv[++k], nullptr, 10); headlessOut = argv[++k]; }
         else if (arg == "--save-state" && k + 1 < argc)
         {
@@ -1206,7 +1195,7 @@ int main(int argc, char** argv)
         }
         else if (arg == "--help" || arg == "-h")
         {
-            std::printf("%s [--scale N] [--mute] [--rom file.nes]\n"
+            std::printf("%s [--scale N] [--mute]\n"
                         "%s --headless FRAMES out.ppm [--press F1-F2:START+A ...]\n"
                         "    [--save-state FRAME:file] [--load-state file] [--wav sound.wav]\n"
                         "--movie run.fm2: play an FCEUX movie (with --headless, FRAMES 0 = its length)\n"
@@ -1216,15 +1205,9 @@ int main(int argc, char** argv)
     }
 
 #ifdef NES2CPP_STANDALONE
-    if (romPath)
-    {
-        std::fprintf(stderr, "this is a standalone build: the game's data is built in, and --rom can't replace it\n");
-        return 1;
-    }
     std::vector<uint8_t> rom = cartridgeImage();
 #else
-    std::vector<uint8_t> rom = romPath ? readFile(romPath)
-                                       : std::vector<uint8_t>(kEmbeddedRom, kEmbeddedRom + kEmbeddedRomSize);
+    std::vector<uint8_t> rom(kEmbeddedRom, kEmbeddedRom + kEmbeddedRomSize);
 #endif
     // On the heap: the engine's frame buffers are far bigger than DJGPP's
     // default 256 KB stack

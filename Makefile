@@ -132,7 +132,9 @@ RECORDER := $(OUT)/recorder
 # STANDALONE=1: no ROM and no interpreter in the program (see runtime/Cartridge.hpp)
 STANDALONE ?= 0
 SA         := $(filter 1 yes true,$(STANDALONE))
-SA_DEFS    := $(if $(SA),-DNES2CPP_STANDALONE)
+# Defines for the game's program (not the recorder): only the game's own
+# mapper is compiled (see runtime/Mappers.hpp)
+GAME_DEFS  := $(if $(SA),-DNES2CPP_STANDALONE) $(if $(filter-out -1,$(MAPPER)),-DNES2CPP_MAPPER=$(MAPPER))
 # Switching STANDALONE on or off converts, embeds and links again
 STANDALONE_STAMP := $(OUT)/.standalone
 
@@ -220,14 +222,14 @@ $(ROMDATA): $(ROM) tools/bin2cpp.py $(TITLE_STAMP) $(STANDALONE_STAMP)
 $(BIN): $(GEN)/Game.cpp $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) $(LTO_STAMP) $(STANDALONE_STAMP)
 	@test -n "$(SDL_LIBS)" || (echo "SDL2 not found (sdl2-config). Install libsdl2-dev / brew install sdl2." && exit 1)
 ifeq ($(LTO),0)
-	$(PYTHON) tools/build.py --cxx=$(call sq,$(CXX)) --cxxflags=$(call sq,$(filter-out -flto,$(CXXFLAGS)) $(SA_DEFS)) \
+	$(PYTHON) tools/build.py --cxx=$(call sq,$(CXX)) --cxxflags=$(call sq,$(filter-out -flto,$(CXXFLAGS)) $(GAME_DEFS)) \
 	    --cflags=$(call sq,$(SDL_CFLAGS)) -I runtime -I $(GEN) --libs=$(call sq,$(SDL_LIBS)) \
 	    --cache $(OBJCACHE) -o $@ $(RUNTIME_SRC) $(GEN)/*.cpp $(ROMDATA)
 else
-	$(CXX) $(CXXFLAGS) $(SA_DEFS) $(SDL_CFLAGS) -Iruntime -I$(GEN) $(RUNTIME_SRC) \
+	$(CXX) $(CXXFLAGS) $(GAME_DEFS) $(SDL_CFLAGS) -Iruntime -I$(GEN) $(RUNTIME_SRC) \
 	    $(GEN)/*.cpp $(ROMDATA) $(SDL_LIBS) -o $@
 endif
-	@echo "built $@ ($(if $(SA),standalone: no ROM and no interpreter; it stops with a warning at code that wasn't translated,ROM embedded; run it directly))"
+	@echo "built $@ ($(if $(SA),standalone: no ROM and no interpreter; it stops with a warning at code that wasn't translated,ROM embedded; run it directly); mapper $(MAPPER) only)"
 
 run: all
 	$(BIN)
@@ -326,12 +328,12 @@ $(WIN_EXE): $(GEN)/Game.cpp $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) $(WIN_RES) 
 	    echo "on Windows: MSYS2 with pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2."; exit 1; }
 	@mkdir -p $(WIN_OUT)
 ifeq ($(LTO),0)
-	$(PYTHON) tools/build.py --cxx=$(call sq,$(WIN_CXX)) --cxxflags=$(call sq,$(filter-out -flto,$(WIN_CXXFLAGS)) $(SA_DEFS)) \
+	$(PYTHON) tools/build.py --cxx=$(call sq,$(WIN_CXX)) --cxxflags=$(call sq,$(filter-out -flto,$(WIN_CXXFLAGS)) $(GAME_DEFS)) \
 	    --cflags=$(call sq,$(WIN_SDL_CFLAGS)) -I runtime -I $(GEN) --obj $(WIN_RES) \
 	    --ldflags=$(call sq,$(WIN_LDFLAGS)) --libs=$(call sq,$(WIN_SDL_LIBS)) \
 	    --cache $(OBJCACHE) -o $@ $(RUNTIME_SRC) $(GEN)/*.cpp $(ROMDATA)
 else
-	$(WIN_CXX) $(WIN_CXXFLAGS) $(SA_DEFS) $(WIN_SDL_CFLAGS) -Iruntime -I$(GEN) $(RUNTIME_SRC) \
+	$(WIN_CXX) $(WIN_CXXFLAGS) $(GAME_DEFS) $(WIN_SDL_CFLAGS) -Iruntime -I$(GEN) $(RUNTIME_SRC) \
 	    $(GEN)/*.cpp $(ROMDATA) $(WIN_RES) $(WIN_LDFLAGS) $(WIN_SDL_LIBS) -o $@
 endif
 	@echo "built $@ (one file: ROM embedded, no DLLs needed)"
@@ -387,7 +389,7 @@ $(BUILDER_WIN)/nes2cpp-builder.exe: $(BUILDER_LIB) $(BUILDER_HDR) builder/Builde
 # ---------------------------------------------------------------- MS-DOS (DJGPP + SDL3)
 dos: check-rom $(GEN)/Game.cpp $(ROMDATA)
 	$(MAKE) -C msdos GEN=$(abspath $(GEN)) ROMDATA=$(abspath $(ROMDATA)) \
-	    OUT=$(abspath $(OUT)/dos) EXE=$(BIN_NAME).exe DEFS=$(call sq,$(SA_DEFS))
+	    OUT=$(abspath $(OUT)/dos) EXE=$(BIN_NAME).exe DEFS=$(call sq,$(GAME_DEFS))
 	@exe=$(call sq,$(DOS_EXE)); \
 	if [ $(call sq,$(UPX)) = 0 ]; then :; \
 	elif ! command -v $(call sq,$(UPX)) >/dev/null 2>&1; then \

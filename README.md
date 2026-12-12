@@ -125,8 +125,8 @@ in VMJOY) makes a USB pad one. Its buttons are 0 yellow (bottom), 1 green
 (right), 2 red (left), 3 blue (top), 4-7 L1 R1 L2 R2, 8 Select, 9 Start, so
 the defaults put NES A on green, B on yellow.
 
-Program options: `--scale N`, `--mute`, `--rom other.nes` (use a file instead
-of the embedded ROM), and for testing
+A game's program has only its own mapper compiled in; the recorder (`make
+trace`) has them all. Program options: `--scale N`, `--mute`, and for testing
 `--headless 300 shot.ppm --press 60-65:START --press 100-200:RIGHT+A`
 (add `--save-state 150:s.sav` or `--load-state s.sav` to test save states, and
 `--wav sound.wav` to keep the audio).
@@ -182,7 +182,7 @@ code is logged in the game's code record (`~/.config/nes2cpp/<program>.trace`),
 so building again translates it; code in RAM can only run in a normal build.
 While you're still playing through a game to record its code, use a normal
 build, which interprets what isn't translated and keeps going. Also left out:
-`--rom` and the movie's ROM checksum check, and `make trace` (the recorder is
+the movie's ROM checksum check, and `make trace` (the recorder is
 the interpreter). Games that checksum their own code see zeros there.
 
 ## The builder (no Python, Go or make)

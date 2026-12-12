@@ -11,6 +11,14 @@
 #include <cstddef>
 #include <iostream>
 
+// A game's program is built with NES2CPP_MAPPER, its own mapper number, and
+// compiles only that mapper; without it (the recorder), it has all of them.
+#ifdef NES2CPP_MAPPER
+constexpr bool mapperBuilt(int mapper) { return mapper == NES2CPP_MAPPER; }
+#else
+constexpr bool mapperBuilt(int) { return true; }
+#endif
+
 struct MapperInfo {
   int number = 0;
   int submapper = 0;

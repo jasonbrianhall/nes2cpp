@@ -26,6 +26,11 @@ Engine::Engine(const std::vector<uint8_t>& rom)
     size_t offset = 16 + ((rom[6] & 0x04) ? 512 : 0);
     if (!mapperSupported(mapper))
         throw std::runtime_error("unsupported mapper " + std::to_string(mapper));
+#ifdef NES2CPP_MAPPER
+    if (mapper != NES2CPP_MAPPER)
+        throw std::runtime_error("this program is built for mapper " + std::to_string(NES2CPP_MAPPER) +
+                                 ", not " + std::to_string(mapper));
+#endif
     bool own = mapper <= 5 || mapper == 7 || mapper == 9;
     board = own ? mapper : (mapper == 118 || mapper == 119) ? 4 : -1;
     if (mapper == 5)
@@ -48,7 +53,7 @@ Engine::Engine(const std::vector<uint8_t>& rom)
     chrRom.assign(rom.begin() + offset + prgSize, rom.begin() + offset + prgSize + chrSize);
     chrRamFrom = chrRom.size();
     if (mapper == 119) chrRom.resize(chrRom.size() + 0x2000, 0);   // TQROM: 8 KB of CHR-RAM after the ROM
-    if (board < 0) extSetup(rom, chrSize);
+    if (boardIs(-1)) extSetup(rom, chrSize);
 
     powerOnMapping();
 
@@ -66,14 +71,14 @@ Engine::Engine(const std::vector<uint8_t>& rom)
         ppu->setMmc5Nametables(mmc5.exram);
         mmc5ApplyChr();
     }
-    if (board == 4)
+    if (boardIs(4))
     {
         if (mapper == 119) ppu->setPagedChrRam(chrRom.data(), chrRom.size(), chrRamFrom);
         else if (chrSize) ppu->setPagedChr(chrRom.data(), chrRom.size());
         if (mapper == 118) ppu->setNametablePages();
         mmc3Apply();
     }
-    if (board < 0)
+    if (boardIs(-1))
     {
         // CHR-ROM, or more CHR-RAM than the PPU's own 8 KB: 1 KB pages
         extPagedChr = chrSize || chrRom.size() > 0x2000;
@@ -99,12 +104,12 @@ Engine::~Engine() = default;
 
 bool Engine::mapperSupported(int m)
 {
-    return m <= 5 || m == 7 || m == 9 || m == 118 || m == 119 || mapperImplemented(m);
+    return mapperBuilt(m) && (m <= 5 || m == 7 || m == 9 || m == 118 || m == 119 || mapperImplemented(m));
 }
 
 bool Engine::irqLine() const
 {
-    return (board == 5 && mmc5.irqPending && mmc5.irqEnable) || (board == 4 && mmc3.irqPending) ||
+    return (boardIs(5) && mmc5.irqPending && mmc5.irqEnable) || (boardIs(4) && mmc3.irqPending) ||
            (ext && ext->irq);
 }
 
@@ -136,6 +141,7 @@ void Engine::extSetup(const std::vector<uint8_t>& rom, size_t chrSize)
 
 void Engine::extSync()
 {
+    if (!boardIs(-1)) return;   // (not built: see boardNow)
     for (int w = 0; w < 4; w++) mapPrg(w, ext->prgOffset(w));
     if (!ppu) return;
     if (extPagedChr)
@@ -157,6 +163,7 @@ void Engine::extSync()
 
 void Engine::extWrite(uint16_t address, uint8_t value)
 {
+    if (!boardIs(-1)) return;
     bool wasIrq = ext->irq;
     bool handled = ext->cpuWrite(address, value);
     if (address >= 0x6000 && address < 0x8000 && !handled) wramByte(address) = value;
@@ -168,6 +175,7 @@ void Engine::extWrite(uint16_t address, uint8_t value)
 // few cycles, so tick() knows about when the IRQ came
 void Engine::extClock(int fromCycle, int cycles)
 {
+    if (!boardIs(-1)) return;
     const int STEP = 4;
     for (int done = 0; done < cycles;)
     {
@@ -182,6 +190,7 @@ void Engine::extClock(int fromCycle, int cycles)
 // Scanline counters (RAMBO-1, Taito TC0690): clocked like MMC3's
 void Engine::extScanlines()
 {
+    if (!boardIs(-1)) return;
     while (extNextClock <= 240)
     {
         int at = lineClockAt(extNextClock);
@@ -198,7 +207,7 @@ void Engine::powerOnMapping()
 {
     size_t prgSize = prgRom.size();
     // NROM-128 images are mirrored at $C000.
-    switch (board)
+    switch (boardNow())
     {
     case 1:   // MMC1: 16 KB chunks; power-on mode fixes the last bank at $C000
         chunkSize = 0x4000;
@@ -324,6 +333,7 @@ int Engine::unknownCode(int chunkIndex, int pc)
 // MMC1: the registers as they are now -> PRG/CHR mapping and mirroring
 void Engine::mmc1Apply()
 {
+    if (!boardIs(1)) return;
     uint32_t prgSize = (uint32_t)prgRom.size();
     // 512 KB boards (SUROM): CHR bank bit 4 picks the 256 KB half
     uint32_t outer = (prgSize > 0x40000 && (mmc1Chr0 & 0x10)) ? 0x40000 : 0;
@@ -358,6 +368,7 @@ void Engine::mmc1Apply()
 // CHR: R0/R1 2 KB and R2-R5 1 KB, the halves swapped in CHR mode 1.
 void Engine::mmc3Apply()
 {
+    if (!boardIs(4)) return;
     uint32_t prgSize = (uint32_t)prgRom.size();
     uint32_t r6 = (mmc3.reg[6] & 0x3f) * 0x2000u, r7 = (mmc3.reg[7] & 0x3f) * 0x2000u;
     uint32_t secondLast = prgSize - 0x4000;
@@ -403,6 +414,7 @@ int Engine::lineClockAt(int nextClock) const
 
 void Engine::mmc3Scanlines()
 {
+    if (!boardIs(4)) return;
     while (mmc3.nextClock <= 240)
     {
         int at = mmc3ClockAt();
@@ -426,7 +438,7 @@ void Engine::mmc3Scanlines()
 
 void Engine::mapperWrite(uint16_t address, uint8_t value)
 {
-    switch (board)
+    switch (boardNow())
     {
     case 4:
         switch (address & 0xe001)
@@ -500,6 +512,7 @@ void Engine::mapperWrite(uint16_t address, uint8_t value)
 // ROM is mapped at $8000-$FFFF (bit 7 set); RAM there isn't supported.
 void Engine::mmc5ApplyPrg()
 {
+    if (!boardIs(5)) return;
     const uint8_t* r = mmc5.prgReg;   // r[1..4] = $5114-$5117
     auto bank = [&](uint8_t v) { return (uint32_t)(v & 0x7f) * 0x2000u; };
     static bool warned = false;
@@ -534,6 +547,7 @@ void Engine::mmc5ApplyPrg()
 // mode in $5101, handed to the PPU with the current cycle
 void Engine::mmc5ApplyChr()
 {
+    if (!boardIs(5)) return;
     if (chrRom.empty()) return;
     const uint16_t* r = mmc5.chrReg;
     for (int k = 0; k < 8; k++)
@@ -555,6 +569,7 @@ void Engine::mmc5ApplyChr()
 
 void Engine::mmc5Write(uint16_t address, uint8_t value)
 {
+    if (!boardIs(5)) return;
     if (address >= 0x5c00)
     {
         if (mmc5.exramMode != 3) { mmc5.exram[address - 0x5c00] = value; ppu->mmc5ExramWritten(); }
@@ -619,6 +634,7 @@ void Engine::mmc5Write(uint16_t address, uint8_t value)
 
 uint8_t Engine::mmc5Read(uint16_t address)
 {
+    if (!boardIs(5)) return 0;
     if (address >= 0x5c00) return mmc5.exramMode >= 2 ? mmc5.exram[address - 0x5c00] : 0;
     switch (address)
     {
@@ -640,6 +656,7 @@ uint8_t Engine::mmc5Read(uint16_t address)
 // line N (counting the first drawn line as 0), while rendering is on
 void Engine::mmc5Scanline()
 {
+    if (!boardIs(5)) return;
     int line = mmc5.irqCompare;
     if (mmc5.irqDone || line == 0 || line >= 240) return;
     int at = Timing::lineStart(line) + 1;
@@ -696,8 +713,8 @@ void Engine::run()
 void Engine::tick(int cycles)
 {
     cycle += cycles;
-    if (board == 5) mmc5Scanline();
-    else if (board == 4) mmc3Scanlines();
+    if (boardIs(5)) mmc5Scanline();
+    else if (boardIs(4)) mmc3Scanlines();
     else if (ext)
     {
         if (ext->wantsCpuClock) extClock(cycle - cycles, cycles);
@@ -729,13 +746,13 @@ int Engine::nextEventCycle() const
 {
     if (irqLine() && !i && !inIrq) return cycle;     // tick() takes the IRQ right away
     int at = Timing::CYCLES_PER_FRAME;               // frame end: VBlank and NMI
-    if (board == 4 && mmc3.nextClock <= 240)
+    if (boardIs(4) && mmc3.nextClock <= 240)
         at = std::min(at, mmc3ClockAt());
     if (ext && ext->wantsScanline && extNextClock <= 240)
         at = std::min(at, lineClockAt(extNextClock));
     if (ext && ext->wantsCpuClock)
         at = std::min(at, cycle + 4);                // a cycle counter can fire any time
-    if (board == 5 && !mmc5.irqDone && mmc5.irqCompare > 0 && mmc5.irqCompare < 240)
+    if (boardIs(5) && !mmc5.irqDone && mmc5.irqCompare > 0 && mmc5.irqCompare < 240)
         at = std::min(at, Timing::lineStart(mmc5.irqCompare) + 1);
     return at;
 }
@@ -789,9 +806,9 @@ void Engine::endFrame()
     else
         apu.endFrame(audioSamples);
     frames++;
-    if (board == 4) mmc3.nextClock = 0;
+    if (boardIs(4)) mmc3.nextClock = 0;
     extNextClock = 0;
-    if (board == 5)
+    if (boardIs(5))
     {
         // A new frame: the 241st line (and the NMI's vector read) acknowledge
         // MMC5's IRQ, so one left over can't come in VBlank
@@ -894,7 +911,7 @@ uint8_t Engine::readData(uint16_t address)
         if (ext->cpuReadLow(address, value)) return value;
     }
     if (address >= 0x6000) return wramByte(address);
-    if (board == 5 && address >= 0x5000) return mmc5Read(address);
+    if (boardIs(5) && address >= 0x5000) return mmc5Read(address);
     return 0;
 }
 
@@ -918,7 +935,7 @@ void Engine::writeData(uint16_t address, uint8_t value)
     else if (ext) { if (address >= 0x4020) extWrite(address, value); }
     else if (address >= 0x8000) mapperWrite(address, value);
     else if (address >= 0x6000) wramByte(address) = value;
-    else if (board == 5 && address >= 0x5000) mmc5Write(address, value);
+    else if (boardIs(5) && address >= 0x5000) mmc5Write(address, value);
 }
 
 void Engine::writeData(uint16_t address, const uint8_t* data, std::size_t length)
