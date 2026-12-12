@@ -246,12 +246,14 @@ int Engine::interpret(int startPc)
 {
     uint16_t pc = (uint16_t)startPc;
     int chunkIndex = pc >= 0x8000 ? chunkFor(pc) : -1;
-    char text[512];
+    char text[1024];
+    // (in lines that fit an 80-column DOS screen; Windows shows them in a message box)
     if (chunkIndex < 0)
         std::snprintf(text, sizeof(text),
-                      "The game ran code at $%04X, in RAM. Code a game copies into RAM can't be "
-                      "translated, and this standalone build has no 6502 interpreter to run it, so the "
-                      "game stops here. Build it without the standalone option to play it.", pc);
+                      "The game ran code at $%04X, in RAM.\n"
+                      "Code a game copies into RAM can't be translated, and this standalone\n"
+                      "build has no 6502 interpreter to run it, so the game stops here.\n"
+                      "Build it without the standalone option to play it.", pc);
     else
     {
         if (codeLog)
@@ -261,12 +263,13 @@ int Engine::interpret(int startPc)
             codeLog->save();
         }
         std::snprintf(text, sizeof(text),
-                      "The game reached code at $%04X (PRG chunk %d) that wasn't translated, and this "
-                      "standalone build has no 6502 interpreter to run it, so the game stops here.%s%s%s",
-                      pc, chunkIndex, codeLog ? " The address is logged in " : "",
+                      "The game reached code at $%04X (PRG chunk %d) that wasn't translated.\n"
+                      "This standalone build has no 6502 interpreter to run it,\n"
+                      "so the game stops here.%s%s%s",
+                      pc, chunkIndex, codeLog ? "\nThe address is logged in:\n    " : "",
                       codeLog ? codeLog->file().c_str() : "",
-                      codeLog ? ": build again and it is translated too (a normal build also logs "
-                                "the rest of that code while you play)." : "");
+                      codeLog ? "\nBuild again and it is translated too.\n"
+                                "(A normal build also logs the rest of that code while you play.)" : "");
     }
     stopReason = text;
     throw Quit{};

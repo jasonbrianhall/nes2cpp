@@ -176,7 +176,8 @@ have landed in data.
 
 **If a standalone game reaches an instruction it doesn't know, it exits with a
 warning.** That's code that wasn't translated, or code the game copies into
-RAM. The warning goes to the terminal, and to a message box on Windows. ROM
+RAM. On Linux, macOS and DOS the warning is printed in the terminal once the
+game has closed; on Windows it's a message box. ROM
 code is logged in the game's code record (`~/.config/nes2cpp/<program>.trace`),
 so building again translates it; code in RAM can only run in a normal build.
 While you're still playing through a game to record its code, use a normal

@@ -276,7 +276,7 @@ static std::vector<uint8_t> cartridgeImage()
 // Standalone builds: the game reached code with no translation
 static void reportStop(const Engine& engine)
 {
-    if (!engine.stopReason.empty()) std::fprintf(stderr, "warning: %s\n", engine.stopReason.c_str());
+    if (!engine.stopReason.empty()) std::fprintf(stderr, "\nwarning: %s\n", engine.stopReason.c_str());
 }
 
 static int runHeadless(Engine& engine, unsigned long long frames, const char* out, const std::vector<Press>& presses,
@@ -1381,18 +1381,17 @@ int main(int argc, char** argv)
 
     try { engine.run(); } catch (const Engine::Quit&) {}
     fe.saveBattery(true);
+#ifdef _WIN32
+    // (Windows builds have no console: say it in a message box)
     if (!engine.stopReason.empty())
-    {
-        reportStop(engine);
-#ifndef __DJGPP__
-        // (Windows builds have no console: say it in a window too)
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, kGameTitle, engine.stopReason.c_str(), fe.window);
 #endif
-    }
     fe.saveTrace(true);
+#ifndef NES2CPP_STANDALONE   // (no interpreter: the warning below says what was logged)
     if (engine.codeLog && !std::getenv("NES2CPP_TRACE") && engine.codeLog->added())
         std::printf("%zu instructions ran interpreted (not translated yet); logged in %s for the next build\n",
                     engine.codeLog->added(), engine.codeLog->file().c_str());
+#endif
 
     fe.inputConfig.closeJoysticks();
     if (audioOn) SDL_CloseAudio();
@@ -1404,8 +1403,8 @@ int main(int argc, char** argv)
 #endif
     SDL_DestroyWindow(fe.window);
     SDL_Quit();
-#ifdef __DJGPP__
-    reportStop(engine);   // again, now that the screen is back in text mode
-#endif
+    // Linux, macOS, DOS: in the terminal, now that the window is closed (and
+    // DOS is back in text mode)
+    reportStop(engine);
     return engine.stopReason.empty() ? 0 : 1;
 }
