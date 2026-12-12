@@ -160,12 +160,15 @@ make builder                         # build/builder/nes2cpp-builder and nes2cpp
 make builder-cli                     # just nes2cpp
 build/builder/nes2cpp build game.nes --title "My Game" --icon game.ico --target windows -o MyGame.exe
 build/builder/nes2cpp convert game.nes gen/ --trace game.trace     # what banked.py does
+build/builder/nes2cpp-builder game.nes friend.trace  # open the window with a ROM and extra records
 ```
 
 In the window: open a ROM (or drop it on the window), set the program name,
 window title and icon, and press Build. The code records are found by
 themselves (`game.trace` next to the ROM, and the one the built game writes
-while you play); more can be added. After you play, the builder sees the new
+while you play); more can be added with Add, by dropping them on the window,
+or on the command line (`nes2cpp-builder game.nes a.trace --trace b.trace`),
+e.g. a record a friend made by playing. After you play, the builder sees the new
 code in the record and offers to build again. Settings are kept per ROM, by
 its SHA-1, in `builder.ini` in the settings folder.
 

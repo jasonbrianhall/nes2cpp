@@ -183,7 +183,7 @@ private:
     wxStaticBitmap* iconPreview;
     wxListView* recordList;
     wxRadioBox *buildType, *targetBox = nullptr;
-    wxButton *buildButton, *playButton, *openOutputButton, *removeRecordButton;
+    wxButton *buildButton, *playButton, *openOutputButton, *addRecordButton, *removeRecordButton;
     wxGauge* gauge;
     wxCollapsiblePane* details;
     wxTimer timer;
@@ -224,11 +224,13 @@ private:
 
 bool DropTarget::OnDropFiles(wxCoord, wxCoord, const wxArrayString& files)
 {
+    // the ROM first, so records and an icon dropped with it go to that ROM
+    for (const wxString& f : files)
+        if (wxFileName(f).GetExt().Lower() == "nes") frame->openRom(U(f));
     for (const wxString& f : files)
     {
         wxString ext = wxFileName(f).GetExt().Lower();
-        if (ext == "nes") frame->openRom(U(f));
-        else if (ext == "trace") frame->addRecord(U(f));
+        if (ext == "trace") frame->addRecord(U(f));
         else if (ext == "ico") frame->setIcon(U(f));
     }
     return true;
@@ -326,11 +328,12 @@ void BuilderFrame::makeControls()
     top->Add(gameBox, 0, wxEXPAND | wxALL, gap);
 
     // --- code records
-    wxStaticBoxSizer* recBox = new wxStaticBoxSizer(wxVERTICAL, panel, "Code records");
+    wxStaticBoxSizer* recBox = new wxStaticBoxSizer(wxVERTICAL, panel, "Code records (.trace files)");
     wxStaticText* recHelp = new wxStaticText(
         recBox->GetStaticBox(), wxID_ANY,
         "Code the game ran while being played. Play the built game: what it had to interpret\n"
-        "is recorded, and the next build translates it too, so the game gets faster each time.");
+        "is recorded, and the next build translates it too, so the game gets faster each time.\n"
+        "Got a .trace file from someone else? Add it here (or drop it on the window).");
     recHelp->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
     recBox->Add(recHelp, 0, wxALL, gap);
     wxBoxSizer* recRow = new wxBoxSizer(wxHORIZONTAL);
@@ -341,7 +344,9 @@ void BuilderFrame::makeControls()
     recordList->AppendColumn("From", wxLIST_FORMAT_LEFT, FromDIP(150));
     recRow->Add(recordList, 1, wxEXPAND);
     wxBoxSizer* recButtons = new wxBoxSizer(wxVERTICAL);
-    recButtons->Add(new wxButton(recBox->GetStaticBox(), ID_ADD_RECORD, "Add..."), 0, wxEXPAND);
+    addRecordButton = new wxButton(recBox->GetStaticBox(), ID_ADD_RECORD, "Add trace file...");
+    addRecordButton->SetToolTip("Add a .trace file, e.g. one a friend made by playing the game.");
+    recButtons->Add(addRecordButton, 0, wxEXPAND);
     removeRecordButton = new wxButton(recBox->GetStaticBox(), ID_REMOVE_RECORD, "Remove");
     recButtons->Add(removeRecordButton, 0, wxEXPAND | wxTOP, gap);
     recButtons->Add(new wxButton(recBox->GetStaticBox(), ID_OPEN_RECORD_FOLDER, "Show folder"), 0,
@@ -417,6 +422,7 @@ void BuilderFrame::makeControls()
     Bind(wxEVT_BUTTON, &BuilderFrame::onBrowseIcon, this, ID_BROWSE_ICON);
     Bind(wxEVT_BUTTON, &BuilderFrame::onClearIcon, this, ID_CLEAR_ICON);
     Bind(wxEVT_BUTTON, &BuilderFrame::onAddRecord, this, ID_ADD_RECORD);
+    Bind(wxEVT_MENU, &BuilderFrame::onAddRecord, this, ID_ADD_RECORD);
     Bind(wxEVT_BUTTON, &BuilderFrame::onRemoveRecord, this, ID_REMOVE_RECORD);
     Bind(wxEVT_BUTTON, &BuilderFrame::onOpenRecordFolder, this, ID_OPEN_RECORD_FOLDER);
     Bind(wxEVT_BUTTON, &BuilderFrame::onBrowseOutput, this, ID_BROWSE_OUTPUT);
@@ -439,6 +445,7 @@ void BuilderFrame::makeMenus()
     wxMenuBar* bar = new wxMenuBar;
     wxMenu* file = new wxMenu;
     file->Append(ID_BROWSE_ROM, "&Open ROM...\tCtrl+O");
+    file->Append(ID_ADD_RECORD, "Add &Trace File...\tCtrl+T");
     wxMenu* recent = new wxMenu;
     history.UseMenu(recent);
     history.AddFilesToMenu(recent);
@@ -665,6 +672,8 @@ void BuilderFrame::updateState()
 #endif
     playButton->Enable(!building && built && runnable);
     openOutputButton->Enable(!rom.empty());
+    addRecordButton->Enable(!building && !rom.empty());
+    if (wxMenuBar* bar = GetMenuBar()) bar->Enable(ID_ADD_RECORD, !building && !rom.empty());
     removeRecordButton->Enable(!building && recordList->GetFirstSelected() >= 0);
     if (rom.empty())
         recordsNote->SetLabel("");
@@ -708,7 +717,7 @@ void BuilderFrame::onBrowseIcon(wxCommandEvent&)
 void BuilderFrame::onAddRecord(wxCommandEvent&)
 {
     if (rom.empty()) return;
-    wxFileDialog dlg(this, "Add code records", W(dirName(rom)), "", "Code records (*.trace)|*.trace|All files|*",
+    wxFileDialog dlg(this, "Add trace files", W(dirName(rom)), "", "Trace files (*.trace)|*.trace|All files|*",
                      wxFD_OPEN | wxFD_FILE_MUST_EXIST | wxFD_MULTIPLE);
     if (dlg.ShowModal() != wxID_OK) return;
     wxArrayString paths;
@@ -929,9 +938,43 @@ public:
     {
         wxInitAllImageHandlers();
         SetAppName("nes2cpp Builder");
-        wxString startRom = argc > 1 ? argv[1] : wxString();
+        // nes2cpp-builder [game.nes] [friend.trace ...] [--trace F ...] [icon.ico]
+        // Code records given here are added to the ROM's list (and kept, like
+        // ones added with the Add button), e.g. a record a friend made by playing.
+        wxString startRom, icon;
+        std::vector<wxString> traces;
+        auto absolute = [](const wxString& f) {
+            wxFileName n(f);
+            n.MakeAbsolute();
+            return n.GetFullPath();
+        };
+        for (int k = 1; k < argc; k++)
+        {
+            wxString a = argv[k];
+            wxString ext = wxFileName(a).GetExt().Lower();
+            if (a == "--trace" && k + 1 < argc) traces.push_back(absolute(argv[++k]));
+            else if (a.StartsWith("--trace=")) traces.push_back(absolute(a.Mid(8)));
+            else if (ext == "trace") traces.push_back(absolute(a));
+            else if (ext == "ico") icon = absolute(a);
+            else if (startRom.empty()) startRom = absolute(a);
+        }
         BuilderFrame* frame = new BuilderFrame(executableDir(U(argv[0]).c_str()), startRom);
         frame->Show();
+        if (!traces.empty() && startRom.empty())
+            wxMessageBox("Code records were given without a ROM, so they weren't added.\n"
+                         "Usage: nes2cpp-builder game.nes friend.trace ...",
+                         "Code records", wxOK | wxICON_WARNING, frame);
+        else
+        {
+            wxString missing;
+            for (const wxString& t : traces)
+                if (fileExists(U(t))) frame->addRecord(U(t));
+                else missing += t + "\n";
+            if (!missing.empty())
+                wxMessageBox("These code records don't exist:\n" + missing, "Code records",
+                             wxOK | wxICON_WARNING, frame);
+        }
+        if (!icon.empty() && !startRom.empty()) frame->setIcon(U(icon));
         return true;
     }
 };
