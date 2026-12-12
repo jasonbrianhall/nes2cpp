@@ -2,7 +2,7 @@
 # Check that the C++ converter (builder/Converter.cpp, `nes2cpp convert`) writes
 # the same files and report as converter/banked.py.
 #
-#   tools/check_converter.sh NES2CPP game.nes [game.trace ...]
+#   tools/check_converter.sh NES2CPP game.nes [game.trace ...] [--standalone]
 #
 # NES2CPP is the nes2cpp program (make builder-cli). Prints "same" or the
 # differences; exits 1 when they differ.
@@ -18,7 +18,12 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 traces=
-for t in "$@"; do traces="$traces --trace $(abspath "$t")"; done
+for t in "$@"; do
+    case $t in
+    --standalone) traces="$traces --standalone";;   # GameRom.cpp too
+    *) traces="$traces --trace $(abspath "$t")";;
+    esac
+done
 ini=$(dirname "$rom")/$(basename "$rom" .nes).ini
 [ -f "$ini" ] && traces="$traces --ini $ini"
 # Both write to the same folder name, so the reports match word for word

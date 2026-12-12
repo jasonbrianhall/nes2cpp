@@ -183,6 +183,7 @@ private:
     wxStaticBitmap* iconPreview;
     wxListView* recordList;
     wxRadioBox *buildType, *targetBox = nullptr;
+    wxCheckBox* standaloneBox;
     wxButton *buildButton, *playButton, *openOutputButton, *addRecordButton, *removeRecordButton;
     wxGauge* gauge;
     wxCollapsiblePane* details;
@@ -380,6 +381,19 @@ void BuilderFrame::makeControls()
     optRow->Add(targetBox, 0, wxRIGHT, gap);
 #endif
     outBox->Add(optRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, gap);
+    standaloneBox = new wxCheckBox(outBox->GetStaticBox(), wxID_ANY,
+                                   "Fully converted: no ROM and no interpreter in the program");
+    standaloneBox->SetToolTip(
+        "For a game that is completely translated. The program carries the game's graphics and data "
+        "tables, not the ROM, and has no 6502 interpreter. If the game reaches an instruction that "
+        "wasn't translated, it exits with a warning (the address is recorded, so building again "
+        "translates it). Leave this off while you are still playing the game to record its code.");
+    outBox->Add(standaloneBox, 0, wxLEFT | wxRIGHT | wxBOTTOM, gap);
+    wxStaticText* standaloneNote = new wxStaticText(
+        outBox->GetStaticBox(), wxID_ANY,
+        "If a fully converted game reaches an instruction it doesn't know, it exits with a warning.");
+    standaloneNote->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+    outBox->Add(standaloneNote, 0, wxLEFT | wxRIGHT | wxBOTTOM, gap);
     top->Add(outBox, 0, wxEXPAND | wxALL, gap);
 
     // --- actions
@@ -543,6 +557,7 @@ void BuilderFrame::loadRomSettings()
     titleText->SetValue(title);
     outputText->SetValue(config->Read(group + "/output", ""));
     buildType->SetSelection(config->ReadBool(group + "/optimized", false) ? 1 : 0);
+    standaloneBox->SetValue(config->ReadBool(group + "/standalone", false));
     extraRecords.clear();
     hiddenRecords.clear();
     wxString extra = config->Read(group + "/records", ""), hidden = config->Read(group + "/hidden", "");
@@ -566,6 +581,7 @@ void BuilderFrame::saveRomSettings()
     config->Write(group + "/icon", iconText->GetValue());
     config->Write(group + "/output", outputText->GetValue());
     config->Write(group + "/optimized", buildType->GetSelection() == 1);
+    config->Write(group + "/standalone", standaloneBox->GetValue());
     wxString extra, hidden;
     for (auto& r : extraRecords) extra += W(r) + "\n";
     for (auto& r : hiddenRecords) hidden += W(r) + "\n";
@@ -695,6 +711,7 @@ void BuilderFrame::updateState()
     titleText->Enable(!building && !rom.empty());
     outputText->Enable(!building && !rom.empty());
     buildType->Enable(!building);
+    standaloneBox->Enable(!building && !rom.empty());
     if (targetBox) targetBox->Enable(!building);
 }
 
@@ -821,6 +838,7 @@ void BuilderFrame::onBuild(wxCommandEvent&)
     if (fileExists(ini)) o.ini = ini;
     o.target = target;
     o.lto = buildType->GetSelection() == 1;
+    o.standalone = standaloneBox->GetValue();
     o.output = outputPath();
     long recorded = stats.total;
 
@@ -865,8 +883,12 @@ void BuilderFrame::buildFinished(const BuildResult& r)
         wxString what = W(baseName(r.output));
         wxString how = r.cached ? wxString::Format(" (%d file(s) compiled, %d reused)", r.compiled, r.cached)
                                 : wxString();
-        setStatus(wxString::Format("Built %s, %.1f MB%s. %ld of the game's instructions are translated.", what,
-                                   size / 1048576.0, how, r.convert.instructions),
+        wxString standalone = r.convert.dataBytes >= 0
+            ? wxString(" Fully converted: no ROM or interpreter inside; it exits with a warning at code that "
+                       "wasn't translated.")
+            : wxString();
+        setStatus(wxString::Format("Built %s, %.1f MB%s. %ld of the game's instructions are translated.%s", what,
+                                   size / 1048576.0, how, r.convert.instructions, standalone),
                   wxColour(0, 110, 0));
         saveRomSettings();
     }
@@ -892,6 +914,9 @@ void BuilderFrame::onPlay(wxCommandEvent&)
     wxString cmd = "\"" + W(out) + "\"";
     if (wxExecute(cmd, wxEXEC_ASYNC) <= 0)
         wxMessageBox("Couldn't start " + W(out), "Play", wxOK | wxICON_ERROR, this);
+    else if (standaloneBox->GetValue())
+        setStatus("Playing the fully converted game. If it stops at code that wasn't translated, the address is "
+                  "recorded: build again afterwards.");
     else
         setStatus("Playing. Code the game has to interpret is recorded; build again afterwards to translate it.");
 }

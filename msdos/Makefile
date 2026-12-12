@@ -261,13 +261,17 @@ SDL_OBJS = $(addprefix $(SDL_OBJDIR)/,$(SDL_SRCS:.c=.o))
 # Game code: one big goto-based function, so -O3 (not -O3/LTO) keeps
 # compile times sane.
 OPT       = -O2 -flto -march=i486 -mtune=i586 -fomit-frame-pointer
-CXXFLAGS  = -std=gnu++17 $(OPT) -w -Icompat -I$(SDL)/include -I. -I../runtime -I$(GEN)
+# DEFS=-DNES2CPP_STANDALONE: a standalone build (no ROM, no interpreter); its
+# objects are kept apart, in obj-standalone/
+DEFS     ?=
+CXXFLAGS  = -std=gnu++17 $(OPT) -w $(DEFS) -Icompat -I$(SDL)/include -I. -I../runtime -I$(GEN)
+OBJ       = $(OUT)/obj$(if $(strip $(DEFS)),-standalone)
 CFLAGS    = -std=gnu99 $(OPT) -w -I$(SDL)/include
 
 RUNTIME   = APU Engine Interpreter Mappers MemoryAccess Movie PPU SDLGui SDLInput SimpleINI main
-OBJS = $(addprefix $(OUT)/obj/,$(addsuffix .o,$(RUNTIME))) \
-       $(OUT)/obj/DOSVideo.o $(OUT)/obj/sdl2_compat.o \
-       $(patsubst $(GEN)/%.cpp,$(OUT)/obj/%.o,$(wildcard $(GEN)/*.cpp)) $(OUT)/obj/rom_data.o
+OBJS = $(addprefix $(OBJ)/,$(addsuffix .o,$(RUNTIME))) \
+       $(OBJ)/DOSVideo.o $(OBJ)/sdl2_compat.o \
+       $(patsubst $(GEN)/%.cpp,$(OBJ)/%.o,$(wildcard $(GEN)/*.cpp)) $(OBJ)/rom_data.o
 
 .PHONY: all sdl3 FORCE
 
@@ -276,7 +280,7 @@ ifeq ($(DOCKER),1)
 all: FORCE
 	docker run --rm -v $(ROOT):/src:z -w /src/msdos -u $(shell id -u):$(shell id -g) $(DJGPP_IMAGE) \
 	    /bin/sh -c "make DOCKER=0 CROSS= GEN=$(patsubst $(ROOT)%,/src%,$(GEN)) \
-	    ROMDATA=$(patsubst $(ROOT)%,/src%,$(ROMDATA)) OUT=$(patsubst $(ROOT)%,/src%,$(OUT)) EXE=$(EXE)"
+	    ROMDATA=$(patsubst $(ROOT)%,/src%,$(ROMDATA)) OUT=$(patsubst $(ROOT)%,/src%,$(OUT)) EXE=$(EXE) DEFS='$(DEFS)'"
 FORCE:
 else
 all: $(OUT)/$(EXE)
@@ -294,24 +298,24 @@ $(SDL3_LIB): $(SDL_OBJS)
 
 sdl3: $(SDL3_LIB)
 
-$(OUT)/obj/%.o: ../runtime/%.cpp $(wildcard ../runtime/*.hpp)
+$(OBJ)/%.o: ../runtime/%.cpp $(wildcard ../runtime/*.hpp)
 	@mkdir -p $(dir $@)
 	$(CXX_DOS) $(CXXFLAGS) -c $< -o $@
 
-$(OUT)/obj/DOSVideo.o: DOSVideo.cpp DOSVideo.hpp
+$(OBJ)/DOSVideo.o: DOSVideo.cpp DOSVideo.hpp
 	@mkdir -p $(dir $@)
 	$(CXX_DOS) $(CXXFLAGS) -c $< -o $@
 
-$(OUT)/obj/sdl2_compat.o: sdl2_compat.c compat/SDL2/SDL.h
+$(OBJ)/sdl2_compat.o: sdl2_compat.c compat/SDL2/SDL.h
 	@mkdir -p $(dir $@)
 	$(CC_DOS) $(CFLAGS) -c $< -o $@
 
 # Generated game code: Game.cpp, GameData.cpp, and GameChunk<N>.cpp for banked ROMs
-$(OUT)/obj/%.o: $(GEN)/%.cpp $(wildcard ../runtime/*.hpp)
+$(OBJ)/%.o: $(GEN)/%.cpp $(wildcard ../runtime/*.hpp)
 	@mkdir -p $(dir $@)
 	$(CXX_DOS) $(CXXFLAGS) -c $< -o $@
 
-$(OUT)/obj/rom_data.o: $(ROMDATA)
+$(OBJ)/rom_data.o: $(ROMDATA)
 	@mkdir -p $(dir $@)
 	$(CXX_DOS) $(CXXFLAGS) -O0 -c $< -o $@
 

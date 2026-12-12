@@ -10,6 +10,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <tuple>
 #include <unordered_map>
 
 #include "Util.hpp"
@@ -144,6 +145,7 @@ static bool extLowPrg(int mapper, int& lo, int& hi)
 struct Rom
 {
     std::vector<uint8_t> prg;
+    std::vector<uint8_t> header, chr;   // (standalone builds: no trainer bit; CHR ROM)
     int prgSize = 0, mapper = 0, chunkSize = 0, chunks = 0, fixed = NONE;
     bool uxromLike = false, prgSwitchable = false;
     bool mmc3 = false, ext = false;     // MMC3 and its TxSROM / TQROM boards; a Mappers.cpp board
@@ -162,6 +164,13 @@ struct Rom
         if (prgSize == 0 || data.size() < offset + (size_t)prgSize)
             throw ConvertError(path + ": the file is shorter than its header says");
         prg.assign(data.begin() + offset, data.begin() + offset + prgSize);
+        header.assign(data.begin(), data.begin() + 16);
+        header[6] &= (uint8_t)~0x04;
+        int chrUnits = data[5];
+        if ((data[7] & 0x0c) == 0x08) chrUnits |= (data[9] & 0xf0) << 4;
+        size_t chrStart = offset + (size_t)prgSize;
+        chr.assign((size_t)chrUnits * 0x2000, 0);
+        for (size_t k = 0; k < chr.size() && chrStart + k < data.size(); k++) chr[k] = data[chrStart + k];
         if (!converterSupports(mapper)) throw ConvertError(format("mapper %d is not supported", mapper));
         mmc3 = mapper == 4 || mapper == 118 || mapper == 119;
         ext = isExtMapper(mapper);
@@ -193,6 +202,36 @@ struct Rom
         else
             index = (long)chunk * chunkSize + pymod(addr, chunkSize);
         return index >= 0 && index < (long)prg.size() ? prg[index] : 0;
+    }
+
+    long prgOffset(int chunk, int addr) const
+    {
+        if (mapper == 9)
+        {
+            if (chunk == fixed) return (long)prgSize - 0x6000 + pymod(addr - 0xa000, 0x6000);
+            return (long)chunk * 0x2000 + (addr & 0x1fff);
+        }
+        return (long)chunk * chunkSize + pymod(addr, chunkSize);
+    }
+
+    int chunkAt(long offset) const
+    {
+        if (mapper == 9) return offset >= prgSize - 0x6000 ? fixed : (int)(offset / 0x2000);
+        return std::min((int)(offset / chunkSize), chunks - 1);
+    }
+
+    // CPU address of a PRG byte, or -1 when its bank can be in more than one window
+    long cpuAddress(long offset) const
+    {
+        int chunk = chunkAt(offset);
+        if (mapper == 9)
+        {
+            if (chunk == fixed) return 0xa000 + offset - (prgSize - 0x6000);
+            return 0x8000 + (offset & 0x1fff);
+        }
+        if (uxromLike) return (chunk == fixed ? 0xc000 : 0x8000) + (offset & 0x3fff);
+        if (mmc3 || ext || mapper == 5) return -1;
+        return 0x10000 - chunkSize + offset % chunkSize;
     }
 
     bool addrOk(int chunk, int addr) const
@@ -321,6 +360,9 @@ struct Disassembler
     std::vector<Work> work;
     std::unordered_map<int64_t, const Ins*> ends;
     std::unordered_map<int64_t, bool> engines;
+    std::map<int64_t, std::set<std::string>> dataUses;   // (chunk, addr) -> what the recorder saw it used as
+    std::map<long, int> tileUses;                         // CHR tile -> 1 background, 2 sprite
+    std::set<int64_t> sureEntries;                        // vectors, [code] entries, the code record's
 
     explicit Disassembler(const Rom& r) : rom(r) {}
 
@@ -360,6 +402,15 @@ struct Disassembler
             std::vector<std::string> f;
             std::string w;
             while (ls >> w) f.push_back(w);
+            if (f.size() >= 4 && (f[0] == "D" || f[0] == "T"))
+            {
+                // (only standalone builds use these: GameRom.cpp's comments)
+                long a, b;
+                if (!parseInt(f[1], f[0] == "D" ? 10 : 16, a) || !parseInt(f[2], f[0] == "D" ? 16 : 10, b)) continue;
+                if (f[0] == "D" && a >= 0 && a < rom.chunks) dataUses[key((int)a, (int)b)].insert(f[3]);
+                else if (f[0] == "T" && a >= 0) tileUses[a] |= (int)(b & 3);
+                continue;
+            }
             if (f.size() != 3 || (f[0] != "C" && f[0] != "E")) continue;
             long chunk, addr;
             if (!parseInt(f[1], 10, chunk) || !parseInt(f[2], 16, addr)) continue;
@@ -369,6 +420,7 @@ struct Disassembler
             else
             {
                 tracedEntries[(int)addr].insert((int)chunk);
+                sureEntries.insert(key((int)chunk, (int)addr));
                 addEntry((int)chunk, (int)addr);
             }
         }
@@ -453,7 +505,11 @@ struct Disassembler
                 if ((rom.uxromLike && addr >= 0xc000) || (rom.mapper == 9 && addr >= 0xa000))
                     chunks = {rom.fixed};
             }
-            for (int c : chunks) addEntry(c, addr);
+            for (int c : chunks)
+            {
+                sureEntries.insert(key(c, addr));
+                addEntry(c, addr);
+            }
         }
     }
 
@@ -471,7 +527,11 @@ struct Disassembler
             for (int vec : vectors)
             {
                 int addr = rom.byte(c, vec) | (rom.byte(c, vec + 1) << 8);
-                if (rom.addrOk(c, addr)) addEntry(c, addr);
+                if (rom.addrOk(c, addr))
+                {
+                    sureEntries.insert(key(c, addr));
+                    addEntry(c, addr);
+                }
             }
         }
     }
@@ -1079,8 +1139,9 @@ struct Emitter
         for (auto& e : fs::directory_iterator(toPath(outdir), ec))
         {
             std::string n = fromPath(e.path().filename());
-            if (n.size() > 13 && n.compare(0, 9, "GameChunk") == 0 && n.compare(n.size() - 4, 4, ".cpp") == 0 &&
-                std::all_of(n.begin() + 9, n.end() - 4, [](char ch) { return std::isdigit((unsigned char)ch); }))
+            if ((n.size() > 13 && n.compare(0, 9, "GameChunk") == 0 && n.compare(n.size() - 4, 4, ".cpp") == 0 &&
+                 std::all_of(n.begin() + 9, n.end() - 4, [](char ch) { return std::isdigit((unsigned char)ch); })) ||
+                n == "GameRom.cpp")
                 fs::remove(e.path(), ec);
         }
         used.clear();
@@ -1167,6 +1228,286 @@ struct Emitter
     }
 };
 
+// ------------------------------------------------------------------ standalone
+// (see banked.py's precise_nmi, sure_code and write_standalone)
+const char* const kReads[] = {"lda", "ldx", "ldy", "adc", "sbc", "and", "ora", "eor", "cmp", "cpx", "cpy",
+                              "bit", "inc", "dec", "asl", "lsr", "rol", "ror"};
+
+bool readsMemory(const std::string& name)
+{
+    return std::find(std::begin(kReads), std::end(kReads), name) != std::end(kReads);
+}
+
+int instructionLength(int op)
+{
+    const OpInfo& info = opcodes()[op & 0xff];
+    return info.valid ? 1 + kOperandSize[info.mode] : 0;
+}
+
+bool preciseNmi(const Rom& rom)
+{
+    int c = rom.powerOnChunk();
+    int start = rom.byte(c, 0xfffa) | (rom.byte(c, 0xfffb) << 8);
+    std::vector<std::pair<int, int>> work = {{c, start}};
+    std::set<int64_t> seen;
+    int budget = 400;
+    while (!work.empty() && budget > 0)
+    {
+        int pc;
+        std::tie(c, pc) = work.back();
+        work.pop_back();
+        while (rom.addrOk(c, pc) && !seen.count(key(c, pc)) && budget > 0)
+        {
+            budget--;
+            seen.insert(key(c, pc));
+            int op = rom.byte(c, pc);
+            int n = instructionLength(op);
+            if (n == 0 || op == 0x00 || op == 0x40 || op == 0x60 || op == 0x6c) break;
+            if (op == 0xba) return true;
+            int operand = rom.byte(c, (pc + 1) & 0xffff) | (rom.byte(c, (pc + 2) & 0xffff) << 8);
+            if (op == 0x4c)
+            {
+                int dest = rom.resolve(c, pc, operand);
+                if (dest == NONE) break;
+                c = dest;
+                pc = operand;
+                continue;
+            }
+            if (op == 0x20)
+            {
+                int dest = rom.resolve(c, pc, operand);
+                if (dest != NONE) work.push_back({dest, operand});
+            }
+            if ((op & 0x1f) == 0x10) work.push_back({c, (pc + 2 + ((operand & 0xff) ^ 0x80) - 0x80) & 0xffff});
+            int dest = rom.resolve(c, pc, (pc + n) & 0xffff);
+            if (dest == NONE) break;
+            c = dest;
+            pc += n;
+        }
+    }
+    return false;
+}
+
+std::set<int64_t> sureCode(const Disassembler& dis)
+{
+    const Rom& rom = dis.rom;
+    auto targets = [&](const Ins& ins, int target, std::vector<int64_t>& out) {
+        int dest = rom.resolve(ins.chunk, ins.addr, target);
+        if (dest != NONE)
+            out.push_back(key(dest, target));
+        else
+            for (int c : dis.tracedChunks(target)) out.push_back(key(c, target));
+    };
+    std::set<int64_t> sure;
+    std::vector<int64_t> work;
+    std::set<int64_t> seeds(dis.traced);
+    seeds.insert(dis.sureEntries.begin(), dis.sureEntries.end());
+    for (int64_t k : seeds)
+        if (dis.code.count(k)) work.push_back(k);
+    while (!work.empty())
+    {
+        int64_t k = work.back();
+        work.pop_back();
+        if (!sure.insert(k).second) continue;
+        const Ins& ins = *dis.code.at(k);
+        int c = ins.chunk;
+        std::vector<int64_t> nexts;
+        if (isBranch(ins.name))
+        {
+            nexts.push_back(key(c, ins.branchTarget()));
+            if (rom.sameWindow(ins.addr, ins.next())) nexts.push_back(key(c, ins.next()));
+        }
+        else if (ins.name == "jmp")
+        {
+            if (ins.mode == ABS) targets(ins, ins.operand, nexts);
+        }
+        else if (ins.name == "jsr")
+        {
+            targets(ins, ins.operand, nexts);
+            auto e = dis.entries.find(c);
+            if (e != dis.entries.end() && e->second.count(ins.next())) nexts.push_back(key(c, ins.next()));
+        }
+        else if (!oneOf(ins.name, {"rts", "rti", "brk"}))
+        {
+            if (rom.sameWindow(ins.addr, ins.next())) nexts.push_back(key(c, ins.next()));
+        }
+        for (int64_t n : nexts)
+            if (dis.code.count(n) && !sure.count(n)) work.push_back(n);
+    }
+    return sure;
+}
+
+void writeStandalone(const Disassembler& dis, const std::string& outdir, long& kept, int& tiles)
+{
+    const Rom& rom = dis.rom;
+    long size = rom.prgSize;
+    std::vector<uint8_t> code(size, 0), keep(size, 0);
+    auto mark = [&](std::vector<uint8_t>& arr, int chunk, int addr) {
+        if (rom.addrOk(chunk, addr)) arr[rom.prgOffset(chunk, addr)] = 1;
+    };
+    for (int64_t k : sureCode(dis))
+    {
+        const Ins& ins = *dis.code.at(k);
+        for (int i = 0; i < ins.size; i++) mark(code, ins.chunk, ins.addr + i);
+    }
+    for (const Ins* p : dis.order)
+    {
+        const Ins& ins = *p;
+        int w = ins.operand;
+        if (w < 0x8000) continue;
+        std::vector<int> span;
+        if (ins.mode == ABS && readsMemory(ins.name))
+            span = {w};
+        else if ((ins.mode == ABX || ins.mode == ABY) && readsMemory(ins.name))
+            for (int a = w; a < std::min(w + 256, 0x10000); a++) span.push_back(a);
+        else if (ins.mode == IND)
+            span = {w, (w & 0xff00) | ((w + 1) & 0xff)};
+        else
+            continue;
+        for (int a : span)
+        {
+            int dest = rom.resolve(ins.chunk, ins.addr, a);
+            if (dest != NONE)
+                mark(keep, dest, a);
+            else
+                for (int c = 0; c < rom.chunks; c++) mark(keep, c, a);
+        }
+    }
+    std::map<long, std::set<std::string>> kinds;
+    for (auto& d : dis.dataUses)
+    {
+        int chunk = (int)(d.first >> 24), addr = (int)(d.first & 0xffffff);
+        if (!rom.addrOk(chunk, addr)) continue;
+        long o = rom.prgOffset(chunk, addr);
+        keep[o] = 1;
+        kinds[o].insert(d.second.begin(), d.second.end());
+    }
+
+    std::vector<std::pair<long, long>> segments;
+    auto dropped = [&](long o) { return code[o] && !keep[o]; };
+    for (long o = 0; o < size;)
+    {
+        if (dropped(o))
+        {
+            o++;
+            continue;
+        }
+        long start = o;
+        while (o < size && !dropped(o) && rom.chunkAt(o) == rom.chunkAt(start)) o++;
+        segments.push_back({start, o});
+    }
+    kept = 0;
+    for (auto& s : segments) kept += s.second - s.first;
+    tiles = (int)(rom.chr.size() / 16);
+
+    auto where = [&](long offset) {
+        long cpu = rom.cpuAddress(offset);
+        return cpu >= 0 ? format("$%04lX", cpu) : format("PRG $%05lX", offset);
+    };
+    std::string header;
+    for (size_t k = 0; k < rom.header.size(); k++) header += format(k ? ", 0x%02x" : "0x%02x", rom.header[k]);
+    std::vector<std::string> out = {
+        "// This is an automatically generated file (converter/banked.py --standalone).",
+        "// The cartridge as data, for a standalone build (no ROM file, no 6502 interpreter):",
+        "// the iNES header, the PRG bytes that aren't translated code, and the CHR tiles.",
+        format("// PRG: %ld of %ld bytes kept (%ld bytes of code are C++ now).", kept, size, size - kept),
+        tiles ? format("// CHR: %d tiles.", tiles) : std::string("// CHR: none (the cartridge has CHR RAM)."),
+        "", "#include \"Cartridge.hpp\"", "",
+        "const uint8_t kCartHeader[16] = {" + header + "};",
+        format("const uint32_t kCartPrgSize = 0x%lx;", size),
+        format("const uint32_t kCartChrSize = 0x%lx;", (long)rom.chr.size()),
+        std::string("const bool kCartPreciseNmi = ") + (preciseNmi(rom) ? "true" : "false") + ";", ""};
+    if (!segments.empty())
+    {
+        out.insert(out.end(), {"// PRG data, in runs of kept bytes. Each line says where its first byte is seen",
+                               "// (the CPU address, or the PRG offset where the bank can be in more than one",
+                               "// window) and what the recorder saw the line's bytes used as.",
+                               "namespace", "{"});
+        for (size_t n = 0; n < segments.size(); n++)
+        {
+            long b = segments[n].first, e = segments[n].second;
+            std::string last = where(e - 1);
+            if (last.compare(0, 4, "PRG ") == 0) last = last.substr(4);
+            out.push_back(format("// chunk %d, %s-%s (%ld bytes)", rom.chunkAt(b), where(b).c_str(), last.c_str(),
+                                 e - b));
+            out.push_back(format("const uint8_t kPrg%zu[] = {", n));
+            for (long i = b; i < e; i += 16)
+            {
+                long j = std::min(i + 16, e);
+                std::string data;
+                for (long k = i; k < j; k++) data += format(k > i ? ", 0x%02x" : "0x%02x", rom.prg[k]);
+                data += ",";
+                std::set<std::string> uses;
+                for (long k = i; k < j; k++)
+                {
+                    auto it = kinds.find(k);
+                    if (it != kinds.end()) uses.insert(it->second.begin(), it->second.end());
+                }
+                std::string line = format("    %-96s// %s", data.c_str(), where(i).c_str());
+                if (!uses.empty())
+                {
+                    line += " ";
+                    for (const std::string& u : uses) line += " " + u;
+                }
+                out.push_back(line);
+            }
+            out.push_back("};");
+        }
+        out.insert(out.end(), {"}", "", "const CartSegment kCartPrg[] = {"});
+        for (size_t n = 0; n < segments.size(); n++)
+            out.push_back(format("    {0x%05lx, %ld, kPrg%zu},", segments[n].first,
+                                 segments[n].second - segments[n].first, n));
+        out.push_back("};");
+        out.push_back(format("const int kCartPrgSegments = %zu;", segments.size()));
+    }
+    else
+    {
+        out.push_back("const CartSegment kCartPrg[1] = {{0, 0, nullptr}};");
+        out.push_back("const int kCartPrgSegments = 0;");
+    }
+    out.push_back("");
+    if (tiles)
+    {
+        out.insert(out.end(), {"// CHR ROM: 16 bytes a tile (bit 0 of its 8 rows, then bit 1), drawn here in",
+                               "// colors 0-3 ('.' is 0), and how the recorder saw it drawn.",
+                               "const uint8_t kCartChr[] = {"});
+        static const char* const how[4] = {"", " (background)", " (sprite)", " (background, sprite)"};
+        for (int t = 0; t < tiles; t++)
+        {
+            const uint8_t* b = rom.chr.data() + (size_t)t * 16;
+            auto it = dis.tileUses.find(t);
+            const char* use = how[it == dis.tileUses.end() ? 0 : it->second & 3];
+            bool blank = std::all_of(b, b + 16, [](uint8_t x) { return x == 0; });
+            if (blank)
+                out.push_back(format("    // tile $%04X  blank%s", t, use));
+            else
+            {
+                out.push_back(format("    // tile $%04X%s", t, use));
+                for (int r = 0; r < 8; r++)
+                {
+                    std::string row;
+                    for (int x = 7; x >= 0; x--)
+                    {
+                        int v = ((b[r] >> x) & 1) | (((b[8 + r] >> x) & 1) << 1);
+                        row += v ? (char)('0' + v) : '.';
+                    }
+                    out.push_back("    //   " + row);
+                }
+            }
+            std::string bytes;
+            for (int k = 0; k < 16; k++) bytes += format(k ? ", 0x%02x" : "0x%02x", b[k]);
+            out.push_back("    " + bytes + ",");
+        }
+        out.push_back("};");
+    }
+    else
+        out.push_back("const uint8_t kCartChr[1] = {0};");
+    std::string text;
+    for (const std::string& line : out) text += line + "\n";
+    std::string path = joinPath(outdir, "GameRom.cpp");
+    if (!writeFile(path, text)) throw ConvertError("can't write " + path);
+}
+
 }  // namespace
 
 bool converterSupports(int mapper)
@@ -1248,6 +1589,16 @@ ConvertResult convertRom(const ConvertOptions& options, std::ostream& log)
     }
     log << "wrote " << total << " instructions in " << used.size() << " chunk function(s) to " << options.outDir
         << "\n";
+    long dataBytes = -1;
+    int tiles = 0;
+    if (options.standalone)
+    {
+        writeStandalone(dis, options.outDir, dataBytes, tiles);
+        log << "standalone: GameRom.cpp has the game's data: " << dataBytes << " of " << rom.prgSize
+            << " PRG bytes (" << rom.prgSize - dataBytes << " bytes of translated code left out), " << tiles
+            << " CHR tiles. There is no 6502 interpreter: if the game reaches code that wasn't translated, it "
+               "stops with a warning.\n";
+    }
 
     std::map<int, std::set<std::pair<int, int>>> unresolved;
     for (auto& u : dis.unresolved)
@@ -1284,6 +1635,8 @@ ConvertResult convertRom(const ConvertOptions& options, std::ostream& log)
     result.instructions = total;
     result.traced = (long)dis.traced.size();
     result.unresolved = (int)unresolved.size();
+    result.dataBytes = dataBytes;
+    result.tiles = tiles;
     return result;
 }
 

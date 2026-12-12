@@ -12,6 +12,11 @@
 #                                     build/.objcache, so the runtime is compiled once for all
 #                                     games and a rebuild only compiles the banks that changed
 #                                     (the EXE is packed with UPX if it's installed; UPX=0: don't)
+#   make ROM=game.nes STANDALONE=1    a fully converted game: no ROM file and no 6502
+#                                     interpreter in the program (also make windows / dos).
+#                                     The graphics and data tables come from gen/GameRom.cpp;
+#                                     if the game reaches code that wasn't translated, it
+#                                     exits with a warning (play a normal build first)
 #   make ROM=game.nes NAME=mygame     choose the program name
 #   make ROM=game.nes TITLE="My Game" choose the window title (default: NAME)
 #   make run ROM=game.nes
@@ -124,6 +129,12 @@ PLAY_LIST := $(OUT)/play-traces.txt
 MAPPER   := $(if $(ROM),$(shell $(PYTHON) tools/rominfo.py $(ROM) 2>/dev/null))
 CONVERTER ?= banked
 RECORDER := $(OUT)/recorder
+# STANDALONE=1: no ROM and no interpreter in the program (see runtime/Cartridge.hpp)
+STANDALONE ?= 0
+SA         := $(filter 1 yes true,$(STANDALONE))
+SA_DEFS    := $(if $(SA),-DNES2CPP_STANDALONE)
+# Switching STANDALONE on or off converts, embeds and links again
+STANDALONE_STAMP := $(OUT)/.standalone
 
 RUNTIME_SRC := $(filter-out runtime/main.cpp,$(wildcard runtime/*.cpp)) runtime/main.cpp
 RUNTIME_HDR := $(wildcard runtime/*.hpp runtime/*.inc)
@@ -167,13 +178,16 @@ $(CONVERTER_STAMP):
 	@touch $@
 
 ifeq ($(CONVERTER),banked)
-$(GEN)/Game.cpp: $(CONVERTER_STAMP) $(ROM) $(ANNOTATIONS) $(wildcard $(TRACE)) $(PLAY_LIST) $(wildcard converter/*.py)
+$(GEN)/Game.cpp: $(CONVERTER_STAMP) $(STANDALONE_STAMP) $(ROM) $(ANNOTATIONS) $(wildcard $(TRACE)) $(PLAY_LIST) $(wildcard converter/*.py)
 	@mkdir -p $(GEN)
 	$(PYTHON) converter/banked.py $(ROM) $(GEN) $(foreach t,$(wildcard $(TRACE)),--trace $(t)) \
-	    --trace-list $(PLAY_LIST) \
+	    --trace-list $(PLAY_LIST) $(if $(SA),--standalone) \
 	    $(if $(ANNOTATIONS),--ini $(ANNOTATIONS)) > $(OUT)/convert.log
 	@grep -vE "^  [$$]" $(OUT)/convert.log
 else
+ifneq ($(SA),)
+$(error STANDALONE=1 needs the default converter (CONVERTER=banked))
+endif
 $(GEN)/Game.cpp: $(CONVERTER_STAMP) $(DISASM) $(wildcard converter/*.py)
 	@mkdir -p $(GEN)
 	$(PYTHON) converter/main.py $(DISASM) $(GEN) -ca65 > $(OUT)/convert.log
@@ -189,28 +203,31 @@ LTO_STAMP := $(OUT)/.lto
 $(LTO_STAMP): FORCE
 	@mkdir -p $(OUT)
 	@printf '%s' '$(LTO)' | cmp -s - $@ 2>/dev/null || printf '%s' '$(LTO)' > $@
+$(STANDALONE_STAMP): FORCE
+	@mkdir -p $(OUT)
+	@printf '%s' '$(SA)' | cmp -s - $@ 2>/dev/null || printf '%s' '$(SA)' > $@
 $(PLAY_LIST): FORCE
 	@$(PYTHON) tools/playtraces.py $(call sq,$(BIN_NAME)) --stamp $@
 $(TITLE_STAMP): FORCE
 	@mkdir -p $(OUT)
 	@printf '%s' $(call sq,$(TITLE)) | cmp -s - $@ 2>/dev/null || printf '%s' $(call sq,$(TITLE)) > $@
 
-$(ROMDATA): $(ROM) tools/bin2cpp.py $(TITLE_STAMP)
+$(ROMDATA): $(ROM) tools/bin2cpp.py $(TITLE_STAMP) $(STANDALONE_STAMP)
 	@mkdir -p $(OUT)
-	$(PYTHON) tools/bin2cpp.py $(ROM) $(call sq,$(TITLE)) $@ $(call sq,$(NAME))
+	$(PYTHON) tools/bin2cpp.py $(ROM) $(call sq,$(TITLE)) $@ $(call sq,$(NAME)) $(if $(SA),--no-rom)
 
 # ---------------------------------------------------------------- desktop (SDL2)
-$(BIN): $(GEN)/Game.cpp $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) $(LTO_STAMP)
+$(BIN): $(GEN)/Game.cpp $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) $(LTO_STAMP) $(STANDALONE_STAMP)
 	@test -n "$(SDL_LIBS)" || (echo "SDL2 not found (sdl2-config). Install libsdl2-dev / brew install sdl2." && exit 1)
 ifeq ($(LTO),0)
-	$(PYTHON) tools/build.py --cxx=$(call sq,$(CXX)) --cxxflags=$(call sq,$(filter-out -flto,$(CXXFLAGS))) \
+	$(PYTHON) tools/build.py --cxx=$(call sq,$(CXX)) --cxxflags=$(call sq,$(filter-out -flto,$(CXXFLAGS)) $(SA_DEFS)) \
 	    --cflags=$(call sq,$(SDL_CFLAGS)) -I runtime -I $(GEN) --libs=$(call sq,$(SDL_LIBS)) \
 	    --cache $(OBJCACHE) -o $@ $(RUNTIME_SRC) $(GEN)/*.cpp $(ROMDATA)
 else
-	$(CXX) $(CXXFLAGS) $(SDL_CFLAGS) -Iruntime -I$(GEN) $(RUNTIME_SRC) \
+	$(CXX) $(CXXFLAGS) $(SA_DEFS) $(SDL_CFLAGS) -Iruntime -I$(GEN) $(RUNTIME_SRC) \
 	    $(GEN)/*.cpp $(ROMDATA) $(SDL_LIBS) -o $@
 endif
-	@echo "built $@ (ROM embedded; run it directly)"
+	@echo "built $@ ($(if $(SA),standalone: no ROM and no interpreter; it stops with a warning at code that wasn't translated,ROM embedded; run it directly))"
 
 run: all
 	$(BIN)
@@ -225,6 +242,7 @@ $(RECORDER): $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) tools/tracer/Recorder.cpp 
 	    tools/tracer/Recorder.cpp $(ROMDATA) $(SDL_LIBS) -o $@
 
 trace: check-rom $(RECORDER)
+	@test -z "$(SA)" || { echo "make trace records with the interpreter: leave out STANDALONE=1"; exit 1; }
 	NES2CPP_TRACE=$(if $(TRACE_OUT),$(call sq,$(TRACE_OUT)),$(abspath $(firstword $(TRACE)))) NES2CPP_STATE_NAME=$(BIN_NAME)-trace $(RECORDER) $(ARGS)
 
 # ---------------------------------------------------------------- back to assembly
@@ -301,19 +319,19 @@ $(WIN_RES): $(TITLE_STAMP) tools/winres.py $(ICON)
 	$(PYTHON) tools/winres.py $(WIN_RC) $(call sq,$(TITLE)) $(call sq,$(BIN_NAME).exe) $(call sq,$(ICON))
 	$(WIN_WINDRES) $(WIN_RC) -O coff -o $@
 
-$(WIN_EXE): $(GEN)/Game.cpp $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) $(WIN_RES) $(LTO_STAMP) \
+$(WIN_EXE): $(GEN)/Game.cpp $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) $(WIN_RES) $(LTO_STAMP) $(STANDALONE_STAMP) \
             $(if $(filter $(WIN_SDL2_DIR),$(WIN_SDL2)),$(WIN_SDL2_DIR)/lib/libSDL2.a)
 	@command -v $(firstword $(WIN_CXX)) >/dev/null 2>&1 || { \
 	    echo "MinGW-w64 not found ($(WIN_CXX)). On Linux: apt install g++-mingw-w64-x86-64-posix;"; \
 	    echo "on Windows: MSYS2 with pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2."; exit 1; }
 	@mkdir -p $(WIN_OUT)
 ifeq ($(LTO),0)
-	$(PYTHON) tools/build.py --cxx=$(call sq,$(WIN_CXX)) --cxxflags=$(call sq,$(filter-out -flto,$(WIN_CXXFLAGS))) \
+	$(PYTHON) tools/build.py --cxx=$(call sq,$(WIN_CXX)) --cxxflags=$(call sq,$(filter-out -flto,$(WIN_CXXFLAGS)) $(SA_DEFS)) \
 	    --cflags=$(call sq,$(WIN_SDL_CFLAGS)) -I runtime -I $(GEN) --obj $(WIN_RES) \
 	    --ldflags=$(call sq,$(WIN_LDFLAGS)) --libs=$(call sq,$(WIN_SDL_LIBS)) \
 	    --cache $(OBJCACHE) -o $@ $(RUNTIME_SRC) $(GEN)/*.cpp $(ROMDATA)
 else
-	$(WIN_CXX) $(WIN_CXXFLAGS) $(WIN_SDL_CFLAGS) -Iruntime -I$(GEN) $(RUNTIME_SRC) \
+	$(WIN_CXX) $(WIN_CXXFLAGS) $(SA_DEFS) $(WIN_SDL_CFLAGS) -Iruntime -I$(GEN) $(RUNTIME_SRC) \
 	    $(GEN)/*.cpp $(ROMDATA) $(WIN_RES) $(WIN_LDFLAGS) $(WIN_SDL_LIBS) -o $@
 endif
 	@echo "built $@ (one file: ROM embedded, no DLLs needed)"
@@ -369,7 +387,7 @@ $(BUILDER_WIN)/nes2cpp-builder.exe: $(BUILDER_LIB) $(BUILDER_HDR) builder/Builde
 # ---------------------------------------------------------------- MS-DOS (DJGPP + SDL3)
 dos: check-rom $(GEN)/Game.cpp $(ROMDATA)
 	$(MAKE) -C msdos GEN=$(abspath $(GEN)) ROMDATA=$(abspath $(ROMDATA)) \
-	    OUT=$(abspath $(OUT)/dos) EXE=$(BIN_NAME).exe
+	    OUT=$(abspath $(OUT)/dos) EXE=$(BIN_NAME).exe DEFS=$(call sq,$(SA_DEFS))
 	@exe=$(call sq,$(DOS_EXE)); \
 	if [ $(call sq,$(UPX)) = 0 ]; then :; \
 	elif ! command -v $(call sq,$(UPX)) >/dev/null 2>&1; then \

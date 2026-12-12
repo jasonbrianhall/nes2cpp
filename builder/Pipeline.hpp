@@ -30,6 +30,10 @@ struct BuildOptions
     Target target = Target::Native;
 #endif
     bool lto = false;                 // one-go build with link-time optimization (slower)
+    // A fully converted game: no ROM and no 6502 interpreter in the program
+    // (the converter's GameRom.cpp has the data); it exits with a warning if
+    // it reaches code that wasn't translated
+    bool standalone = false;
     int jobs = 0;                     // parallel compiles (0: number of CPUs)
 };
 

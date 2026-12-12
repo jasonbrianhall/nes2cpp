@@ -55,6 +55,7 @@ make ROM=popeye.nes LTO=0            # quick rebuilds (also with make windows), 
 make dos ROM=popeye.nes              # -> build/popeye/dos/popeye.exe
 make dos-run ROM=popeye.nes          # ...and start it in DOSBox
 make example / make example-dos      # the bundled homebrew demo
+make ROM=popeye.nes STANDALONE=1     # fully converted: no ROM and no interpreter inside (see below)
 ```
 
 ROM file names with spaces or brackets work as they are; quote them:
@@ -147,6 +148,42 @@ build/ducktales/ducktales        # play; untranslated code is interpreted and lo
 make ROM=ducktales.nes           # rebuild: the logged code is now translated too
 ```
 
+## Fully converted games (standalone)
+
+Once a game is completely translated (Donkey Kong, for example, is after the
+first build), it doesn't need the ROM or the 6502 interpreter any more:
+
+```sh
+make ROM=game.nes STANDALONE=1                  # also: make windows / make dos ... STANDALONE=1
+build/builder/nes2cpp build game.nes --standalone
+```
+
+In the builder window, tick **Fully converted: no ROM and no interpreter in
+the program**. The program then carries no copy of the `.nes` file. The
+converter writes `gen/GameRom.cpp` instead, with:
+
+- the bytes that are data: tables, text, level data and pointers, each run
+  with the CPU address it's seen at and what the recorder saw it used as
+  (`pal`, `nt`, `oam0`, `ptrlo` ...)
+- the CHR tiles, each drawn as 8x8 color numbers in a comment
+- the iNES header
+
+Code that's C++ now is left out: instructions that ran in the code record,
+and those reached from them, the vectors and `[code]` entries through
+branches, jumps and calls. Bytes the code reads with an absolute address stay
+in. So does code found only through a guessed jump table, since the guess may
+have landed in data.
+
+**If a standalone game reaches an instruction it doesn't know, it exits with a
+warning.** That's code that wasn't translated, or code the game copies into
+RAM. The warning goes to the terminal, and to a message box on Windows. ROM
+code is logged in the game's code record (`~/.config/nes2cpp/<program>.trace`),
+so building again translates it; code in RAM can only run in a normal build.
+While you're still playing through a game to record its code, use a normal
+build, which interprets what isn't translated and keeps going. Also left out:
+`--rom` and the movie's ROM checksum check, and `make trace` (the recorder is
+the interpreter). Games that checksum their own code see zeros there.
+
 ## The builder (no Python, Go or make)
 
 `builder/` is the same pipeline in C++: the converter (`Converter.cpp`, a port
@@ -161,6 +198,7 @@ make builder-cli                     # just nes2cpp
 build/builder/nes2cpp build game.nes --title "My Game" --icon game.ico --target windows -o MyGame.exe
 build/builder/nes2cpp convert game.nes gen/ --trace game.trace     # what banked.py does
 build/builder/nes2cpp-builder game.nes friend.trace  # open the window with a ROM and extra records
+build/builder/nes2cpp build game.nes --standalone    # fully converted: no ROM, no interpreter
 ```
 
 In the window: open a ROM (or drop it on the window), set the program name,
@@ -179,7 +217,7 @@ needs) and SDL2. Nothing has to be installed. It needs `make builder-windows`,
 which needs a static wxWidgets for MinGW: `tools/build-wx-mingw.sh` builds one
 into `.tools/wx-mingw`.
 
-`tools/check_converter.sh build/builder/nes2cpp game.nes [game.trace]`
+`tools/check_converter.sh build/builder/nes2cpp game.nes [game.trace] [--standalone]`
 checks that the C++ converter and `banked.py` still write the same files.
 
 ## Movies (.fm2)

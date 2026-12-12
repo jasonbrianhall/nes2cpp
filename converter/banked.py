@@ -3,7 +3,11 @@
 nes2cpp static converter for bank-switched ROMs (mappers 0, 1, 2, 3, 4, 5, 7, 9,
 118, 119, and the boards in runtime/Mappers.cpp: see EXT_MAPPERS).
 
-Usage: python3 banked.py game.nes OUTPUT_DIR [--trace game.trace] [--ini game.ini]
+Usage: python3 banked.py game.nes OUTPUT_DIR [--trace game.trace] [--ini game.ini] [--standalone]
+
+--standalone also writes GameRom.cpp, the cartridge as data for a build with
+no ROM file and no 6502 interpreter (runtime/Cartridge.hpp): the PRG bytes
+that aren't translated code, and the CHR tiles.
 
 Unlike main.py this does its own disassembly straight from the ROM, because a
 bank-switched game has several pieces of code at the same CPU address.
@@ -72,6 +76,15 @@ class Rom:
         self.mapper = (data[6] >> 4) | (data[7] & 0xf0)
         offset = 16 + (512 if data[6] & 0x04 else 0)
         self.prg = data[offset:offset + self.prg_size]
+        # (standalone builds: the header without the trainer bit, and CHR ROM)
+        self.header = bytearray(data[:16])
+        self.header[6] &= ~0x04 & 0xff
+        chr_units = data[5]
+        if (data[7] & 0x0c) == 0x08:
+            chr_units |= (data[9] & 0xf0) << 4
+        chr_size = chr_units * 0x2000
+        self.chr = bytes(data[offset + self.prg_size:offset + self.prg_size + chr_size])
+        self.chr += bytes(chr_size - len(self.chr))
         if self.mapper not in SUPPORTED:
             sys.exit(f"mapper {self.mapper} is not supported "
                      f"(supported: {', '.join(str(m) for m in sorted(SUPPORTED))})")
@@ -114,6 +127,34 @@ class Rom:
                 return self.prg[self.prg_size - 0x6000 + ((addr - 0xa000) % 0x6000)]
             return self.prg[chunk * 0x2000 + (addr & 0x1fff)]
         return self.prg[chunk * self.chunk_size + (addr % self.chunk_size)]
+
+    def prg_offset(self, chunk, addr):
+        """Where the byte at this CPU address of this chunk is in PRG ROM."""
+        if self.mapper == 9:
+            if chunk == self.fixed:
+                return self.prg_size - 0x6000 + ((addr - 0xa000) % 0x6000)
+            return chunk * 0x2000 + (addr & 0x1fff)
+        return chunk * self.chunk_size + (addr % self.chunk_size)
+
+    def chunk_at(self, offset):
+        """The chunk a PRG ROM byte belongs to."""
+        if self.mapper == 9:
+            return self.fixed if offset >= self.prg_size - 0x6000 else offset // 0x2000
+        return min(offset // self.chunk_size, self.chunks - 1)
+
+    def cpu_address(self, offset):
+        """The CPU address a PRG byte is seen at, or None when the mapper can
+        put its bank in more than one window."""
+        chunk = self.chunk_at(offset)
+        if self.mapper == 9:
+            if chunk == self.fixed:
+                return 0xa000 + offset - (self.prg_size - 0x6000)
+            return 0x8000 + (offset & 0x1fff)
+        if self.uxrom_like:
+            return (0xc000 if chunk == self.fixed else 0x8000) + (offset & 0x3fff)
+        if self.mmc3 or self.ext or self.mapper == 5:
+            return None
+        return 0x10000 - self.chunk_size + (offset % self.chunk_size)
 
     def addr_ok(self, chunk, addr):
         """Can code of this chunk sit at this CPU address?"""
@@ -196,12 +237,26 @@ class Disassembler:
         self.unresolved = defaultdict(set)     # target addr -> {(chunk, addr) of callers}
         self.notes = []
         self.work = []
+        self.data_uses = defaultdict(set)      # (chunk, addr) -> what the recorder saw the byte used as
+        self.tile_uses = defaultdict(int)      # CHR tile -> 1 background, 2 sprite
+        self.sure_entries = set()              # (chunk, addr): vectors, [code] entries, the code record's
 
     # ---------------------------------------------------------------- inputs
     def load_trace(self, path):
         n = 0
         for line in open(path):
             f = line.split()
+            if len(f) >= 4 and f[0] in ('D', 'T'):
+                # (only standalone builds use these: GameRom.cpp's comments)
+                try:
+                    a, b = (int(f[1]), int(f[2], 16)) if f[0] == 'D' else (int(f[1], 16), int(f[2]))
+                except ValueError:
+                    continue
+                if f[0] == 'D' and 0 <= a < self.rom.chunks:
+                    self.data_uses[(a, b)].add(f[3])
+                elif f[0] == 'T' and a >= 0:
+                    self.tile_uses[a] |= b & 3
+                continue
             if len(f) != 3 or f[0] not in ('C', 'E'):
                 continue
             chunk, addr = int(f[1]), int(f[2], 16)
@@ -212,6 +267,7 @@ class Disassembler:
                 self.traced.add((chunk, addr))
             else:
                 self.traced_entries[addr].add(chunk)
+                self.sure_entries.add((chunk, addr))
                 self.add_entry(chunk, addr, 'trace')
         for chunk, addr in self.traced:
             self.seed(chunk, addr, 'trace')
@@ -242,6 +298,7 @@ class Disassembler:
                 if (self.rom.uxrom_like and addr >= 0xc000) or (self.rom.mapper == 9 and addr >= 0xa000):
                     chunks = [self.rom.fixed]
             for c in chunks:
+                self.sure_entries.add((c, addr))
                 self.add_entry(c, addr, 'ini')
 
     def add_vectors(self):
@@ -252,6 +309,7 @@ class Disassembler:
             for vec in (0xfffa, 0xfffc, 0xfffe) if rom.mapper == 5 or rom.ext else (0xfffa, 0xfffc):
                 addr = rom.byte(c, vec) | (rom.byte(c, vec + 1) << 8)
                 if rom.addr_ok(c, addr):
+                    self.sure_entries.add((c, addr))
                     self.add_entry(c, addr, 'vector')
 
     # ---------------------------------------------------------------- tracing
@@ -770,7 +828,7 @@ class Emitter:
     def write(self, outdir):
         os.makedirs(outdir, exist_ok=True)
         for old in os.listdir(outdir):
-            if re.match(r'GameChunk\d+\.cpp$', old):
+            if re.match(r'GameChunk\d+\.cpp$', old) or old == 'GameRom.cpp':
                 os.remove(os.path.join(outdir, old))
         used = []
         total = 0
@@ -834,6 +892,209 @@ class Emitter:
         return used, total
 
 
+# ---------------------------------------------------------------- standalone
+# Instruction lengths for precise_nmi (0: undocumented), as in Engine::detectPreciseNmi
+LENGTHS = [0] * 256
+for _op, (_n, _m, _c) in OPCODES.items():
+    LENGTHS[_op] = 1 + SIZES[_m]
+# Instructions that read the memory they address
+READS = frozenset(('lda', 'ldx', 'ldy', 'adc', 'sbc', 'and', 'ora', 'eor', 'cmp', 'cpx', 'cpy', 'bit',
+                   'inc', 'dec', 'asl', 'lsr', 'rol', 'ror'))
+
+
+def precise_nmi(rom):
+    """Engine::detectPreciseNmi, worked out here: a standalone build doesn't
+    have the code bytes it looks at. Does the NMI handler (followed from the
+    vector through branches, jumps and calls) use TSX?"""
+    c = rom.power_on_chunk()
+    start = rom.byte(c, 0xfffa) | (rom.byte(c, 0xfffb) << 8)
+    work, seen, budget = [(c, start)], set(), 400
+    while work and budget > 0:
+        c, pc = work.pop()
+        while rom.addr_ok(c, pc) and (c, pc) not in seen and budget > 0:
+            budget -= 1
+            seen.add((c, pc))
+            op = rom.byte(c, pc)
+            n = LENGTHS[op]
+            if n == 0 or op in (0x00, 0x40, 0x60, 0x6c):     # undocumented, BRK, RTI, RTS, JMP ()
+                break
+            if op == 0xba:                                   # TSX
+                return True
+            operand = rom.byte(c, (pc + 1) & 0xffff) | (rom.byte(c, (pc + 2) & 0xffff) << 8)
+            if op == 0x4c:                                   # JMP abs
+                dest = rom.resolve(c, pc, operand)
+                if dest is None:
+                    break
+                c, pc = dest, operand
+                continue
+            if op == 0x20:                                   # JSR
+                dest = rom.resolve(c, pc, operand)
+                if dest is not None:
+                    work.append((dest, operand))
+            if (op & 0x1f) == 0x10:                          # branches
+                work.append((c, (pc + 2 + ((operand & 0xff) ^ 0x80) - 0x80) & 0xffff))
+            dest = rom.resolve(c, pc, (pc + n) & 0xffff)
+            if dest is None:
+                break
+            c, pc = dest, pc + n
+    return False
+
+
+def sure_code(dis):
+    """The translated instructions that are code for certain: those that ran
+    in the code record, and those reached from it, the vectors and [code]
+    entries by following branches, jumps, calls and returns. Code found only
+    through a guessed table of pointers isn't in it: a guess can land in data."""
+    rom = dis.rom
+
+    def targets(ins, target):
+        dest = rom.resolve(ins.chunk, ins.addr, target)
+        if dest is not None:
+            return [(dest, target)]
+        return [(c, target) for c in sorted(dis.traced_entries.get(target, ()))]
+
+    sure = set()
+    work = [k for k in set(dis.traced) | dis.sure_entries if k in dis.code]
+    while work:
+        k = work.pop()
+        if k in sure:
+            continue
+        sure.add(k)
+        ins = dis.code[k]
+        c, name = ins.chunk, ins.name
+        if name in BRANCHES:
+            nexts = [(c, ins.branch_target)]
+            if rom.same_window(ins.addr, ins.next):
+                nexts.append((c, ins.next))
+        elif name == 'jmp':
+            nexts = targets(ins, ins.operand) if ins.mode == 'abs' else []
+        elif name == 'jsr':
+            nexts = targets(ins, ins.operand)
+            if ins.next in dis.entries.get(c, ()):     # returns here (not a jump engine's table)
+                nexts.append((c, ins.next))
+        elif name in ('rts', 'rti', 'brk'):
+            nexts = []
+        else:
+            nexts = [(c, ins.next)] if rom.same_window(ins.addr, ins.next) else []
+        work += [n for n in nexts if n in dis.code and n not in sure]
+    return sure
+
+
+def write_standalone(dis, outdir):
+    """GameRom.cpp: the cartridge as data (runtime/Cartridge.hpp). The bytes
+    of translated instructions that are code for certain (sure_code) are left
+    out: they are C++ now. Kept: everything else, bytes the code reads with an
+    absolute address (lda $C123, lda $C100,x: 256 bytes from the base,
+    jmp ($C123)), and bytes the recorder saw used as data.
+    Returns (PRG bytes kept, CHR tiles)."""
+    rom = dis.rom
+    size = rom.prg_size
+    code = bytearray(size)
+    keep = bytearray(size)
+
+    def mark(arr, chunk, addr):
+        if rom.addr_ok(chunk, addr):
+            arr[rom.prg_offset(chunk, addr)] = 1
+
+    for chunk, addr in sure_code(dis):
+        ins = dis.code[(chunk, addr)]
+        for k in range(ins.size):
+            mark(code, chunk, addr + k)
+    for ins in dis.code.values():
+        w = ins.operand
+        if w < 0x8000:
+            continue
+        if ins.mode == 'abs' and ins.name in READS:
+            span = [w]
+        elif ins.mode in ('abx', 'aby') and ins.name in READS:
+            span = range(w, min(w + 256, 0x10000))
+        elif ins.mode == 'ind':
+            span = [w, (w & 0xff00) | ((w + 1) & 0xff)]
+        else:
+            continue
+        for a in span:
+            dest = rom.resolve(ins.chunk, ins.addr, a)
+            for c in ([dest] if dest is not None else range(rom.chunks)):
+                mark(keep, c, a)
+    kinds = defaultdict(set)
+    for (chunk, addr), uses in dis.data_uses.items():
+        if rom.addr_ok(chunk, addr):
+            o = rom.prg_offset(chunk, addr)
+            keep[o] = 1
+            kinds[o] |= uses
+
+    # Runs of kept bytes, split where the chunk changes
+    segments = []
+    o = 0
+    while o < size:
+        if code[o] and not keep[o]:
+            o += 1
+            continue
+        start = o
+        while o < size and not (code[o] and not keep[o]) and rom.chunk_at(o) == rom.chunk_at(start):
+            o += 1
+        segments.append((start, o))
+    kept = sum(e - b for b, e in segments)
+    tiles = len(rom.chr) // 16
+
+    def where(offset):
+        cpu = rom.cpu_address(offset)
+        return f"${cpu:04X}" if cpu is not None else f"PRG ${offset:05X}"
+
+    out = ["// This is an automatically generated file (converter/banked.py --standalone).",
+           "// The cartridge as data, for a standalone build (no ROM file, no 6502 interpreter):",
+           "// the iNES header, the PRG bytes that aren't translated code, and the CHR tiles.",
+           f"// PRG: {kept} of {size} bytes kept ({size - kept} bytes of code are C++ now).",
+           f"// CHR: {tiles} tiles." if tiles else "// CHR: none (the cartridge has CHR RAM).",
+           "", "#include \"Cartridge.hpp\"", "",
+           "const uint8_t kCartHeader[16] = {" + ", ".join(f"0x{b:02x}" for b in rom.header) + "};",
+           f"const uint32_t kCartPrgSize = 0x{size:x};",
+           f"const uint32_t kCartChrSize = 0x{len(rom.chr):x};",
+           f"const bool kCartPreciseNmi = {'true' if precise_nmi(rom) else 'false'};", ""]
+    if segments:
+        out += ["// PRG data, in runs of kept bytes. Each line says where its first byte is seen",
+                "// (the CPU address, or the PRG offset where the bank can be in more than one",
+                "// window) and what the recorder saw the line's bytes used as.",
+                "namespace", "{"]
+        for n, (b, e) in enumerate(segments):
+            out.append(f"// chunk {rom.chunk_at(b)}, {where(b)}-{where(e - 1).replace('PRG ', '')} ({e - b} bytes)")
+            out.append(f"const uint8_t kPrg{n}[] = {{")
+            for i in range(b, e, 16):
+                j = min(i + 16, e)
+                data = ", ".join(f"0x{rom.prg[k]:02x}" for k in range(i, j)) + ","
+                uses = sorted(set().union(*[kinds[k] for k in range(i, j) if k in kinds]))
+                out.append(f"    {data:<96}// {where(i)}" + ("  " + " ".join(uses) if uses else ""))
+            out.append("};")
+        out += ["}", "", "const CartSegment kCartPrg[] = {"]
+        out += [f"    {{0x{b:05x}, {e - b}, kPrg{n}}}," for n, (b, e) in enumerate(segments)]
+        out += ["};", f"const int kCartPrgSegments = {len(segments)};"]
+    else:
+        out += ["const CartSegment kCartPrg[1] = {{0, 0, nullptr}};", "const int kCartPrgSegments = 0;"]
+    out.append("")
+    if tiles:
+        out += ["// CHR ROM: 16 bytes a tile (bit 0 of its 8 rows, then bit 1), drawn here in",
+                "// colors 0-3 ('.' is 0), and how the recorder saw it drawn.",
+                "const uint8_t kCartChr[] = {"]
+        how = {1: " (background)", 2: " (sprite)", 3: " (background, sprite)"}
+        for t in range(tiles):
+            b = rom.chr[t * 16:t * 16 + 16]
+            use = how.get(dis.tile_uses.get(t, 0), "")
+            if not any(b):
+                out.append(f"    // tile ${t:04X}  blank{use}")
+            else:
+                out.append(f"    // tile ${t:04X}{use}")
+                for r in range(8):
+                    row = "".join(str(((b[r] >> x) & 1) | (((b[8 + r] >> x) & 1) << 1)) for x in range(7, -1, -1))
+                    out.append(f"    //   {row.replace('0', '.')}")
+            out.append("    " + ", ".join(f"0x{x:02x}" for x in b) + ",")
+        out.append("};")
+    else:
+        out.append("const uint8_t kCartChr[1] = {0};")
+    with open(os.path.join(outdir, "GameRom.cpp"), 'w') as f:
+        f.write("\n".join(out) + "\n")
+    return kept, tiles
+
+
 def read_trace_list(path):
     """Paths from a tools/playtraces.py list (path<TAB>size<TAB>mtime lines)."""
     if not path or not os.path.exists(path):
@@ -849,6 +1110,8 @@ def main():
     ap.add_argument('--trace', action='append', default=[], help='code record from make trace (repeatable)')
     ap.add_argument('--trace-list', help='file listing code records, one path per line (tools/playtraces.py --stamp)')
     ap.add_argument('--ini', help='annotations ([code] entries)')
+    ap.add_argument('--standalone', action='store_true',
+                    help='also write GameRom.cpp, for a build with no ROM file and no interpreter')
     args = ap.parse_args()
     args.trace += read_trace_list(args.trace_list)
 
@@ -870,6 +1133,12 @@ def main():
         t = sum(1 for (cc, _) in dis.traced if cc == c)
         print(f"  chunk {c}: {n:6d} instructions ({t} seen in the code record)")
     print(f"wrote {total} instructions in {len(used)} chunk function(s) to {args.outdir}")
+    if args.standalone:
+        kept, tiles = write_standalone(dis, args.outdir)
+        print(f"standalone: GameRom.cpp has the game's data: {kept} of {rom.prg_size} PRG bytes "
+              f"({rom.prg_size - kept} bytes of translated code left out), {tiles} CHR tiles. "
+              f"There is no 6502 interpreter: if the game reaches code that wasn't translated, it stops "
+              f"with a warning.")
 
     unresolved = {t: callers for t, callers in dis.unresolved.items() if not dis.traced_entries.get(t)}
     if unresolved:

@@ -18,6 +18,11 @@
 //        [--save-state FRAME:file] [--load-state file] [--wav sound.wav]
 //   GAME --movie run.fm2       (also with --headless: FRAMES 0 = the movie's length)
 //   GAME --rom other.nes ...      (use a ROM file instead of the embedded one)
+//
+// Standalone builds (NES2CPP_STANDALONE: make STANDALONE=1, nes2cpp build
+// --standalone) have no ROM embedded and no 6502 interpreter: the cartridge
+// comes from the converter's GameRom.cpp (see Cartridge.hpp), and reaching
+// code with no translation stops the game with a warning.
 
 #include <SDL2/SDL.h>
 #ifdef __DJGPP__
@@ -55,8 +60,12 @@ unsigned _stklen = 1024 * 1024;
 #endif
 
 // rom_data.cpp (generated from the ROM at build time)
+#ifdef NES2CPP_STANDALONE
+#include "Cartridge.hpp"
+#else
 extern const unsigned char kEmbeddedRom[];
 extern const unsigned long kEmbeddedRomSize;
+#endif
 extern const char kGameTitle[];
 extern const char kRomName[];       // the ROM's file name (kGameTitle can be any TITLE)
 
@@ -65,12 +74,14 @@ enum Button : uint8_t { BTN_A = 0x80, BTN_B = 0x40, BTN_SELECT = 0x20, BTN_START
 
 static const int SAMPLE_RATE = 44100;
 
+#ifndef NES2CPP_STANDALONE   // (--rom; a standalone build has its data built in)
 static std::vector<uint8_t> readFile(const char* path)
 {
     std::ifstream f(path, std::ios::binary);
     if (!f) { std::fprintf(stderr, "cannot open %s\n", path); std::exit(1); }
     return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
 }
+#endif
 
 static bool tryReadFile(const std::string& path, std::vector<uint8_t>& out)
 {
@@ -248,6 +259,26 @@ static uint8_t parseButtons(const std::string& s)
 
 struct Press { unsigned long long from, to; uint8_t buttons; };
 
+#ifdef NES2CPP_STANDALONE
+// The cartridge from GameRom.cpp, laid out as an iNES image for the Engine:
+// header, PRG (the data runs; translated code stays 0), CHR
+static std::vector<uint8_t> cartridgeImage()
+{
+    std::vector<uint8_t> image(16 + (size_t)kCartPrgSize + kCartChrSize, 0);
+    std::memcpy(image.data(), kCartHeader, 16);
+    for (int k = 0; k < kCartPrgSegments; k++)
+        std::memcpy(image.data() + 16 + kCartPrg[k].offset, kCartPrg[k].bytes, kCartPrg[k].size);
+    if (kCartChrSize) std::memcpy(image.data() + 16 + kCartPrgSize, kCartChr, kCartChrSize);
+    return image;
+}
+#endif
+
+// Standalone builds: the game reached code with no translation
+static void reportStop(const Engine& engine)
+{
+    if (!engine.stopReason.empty()) std::fprintf(stderr, "warning: %s\n", engine.stopReason.c_str());
+}
+
 static int runHeadless(Engine& engine, unsigned long long frames, const char* out, const std::vector<Press>& presses,
                        unsigned long long saveAt, const char* saveFile, const char* loadFile,
                        const char* wavFile, const Movie* movie)
@@ -306,6 +337,13 @@ static int runHeadless(Engine& engine, unsigned long long frames, const char* ou
         if (movie && f > 0 && movie->resetAt(f)) throw Engine::Reset{};   // the movie presses Reset
     };
     try { engine.run(); } catch (const Engine::Quit&) {}
+    if (!engine.stopReason.empty())
+    {
+        reportStop(engine);
+        writePPM(out, engine.frameBuffer());
+        std::printf("stopped after %llu frames; wrote %s\n", (unsigned long long)engine.frameCount(), out);
+        return 1;
+    }
     std::printf("wrote %s after %llu frames\n", out, frames);
     if (wavFile)
     {
@@ -1177,12 +1215,26 @@ int main(int argc, char** argv)
         }
     }
 
+#ifdef NES2CPP_STANDALONE
+    if (romPath)
+    {
+        std::fprintf(stderr, "this is a standalone build: the game's data is built in, and --rom can't replace it\n");
+        return 1;
+    }
+    std::vector<uint8_t> rom = cartridgeImage();
+#else
     std::vector<uint8_t> rom = romPath ? readFile(romPath)
                                        : std::vector<uint8_t>(kEmbeddedRom, kEmbeddedRom + kEmbeddedRomSize);
+#endif
     // On the heap: the engine's frame buffers are far bigger than DJGPP's
     // default 256 KB stack
     std::unique_ptr<Engine> enginePtr(new Engine(rom));
     Engine& engine = *enginePtr;
+#ifdef NES2CPP_STANDALONE
+    // (the Engine looks for TSX in the NMI handler's code, which isn't here)
+    engine.preciseNmi = kCartPreciseNmi;
+    if (const char* env = std::getenv("NES2CPP_PRECISE_NMI")) engine.preciseNmi = env[0] == '1';
+#endif
 
     std::unique_ptr<Movie> movie;
     if (movieFile)
@@ -1195,9 +1247,11 @@ int main(int argc, char** argv)
         if (movie->rerecords >= 0) std::printf(", %ld rerecords", movie->rerecords);
         std::printf("\n");
         if (movie->pal) std::printf("warning: the movie was recorded with PAL timing; this build runs NTSC\n");
+#ifndef NES2CPP_STANDALONE   // (no ROM to check: the code bytes aren't in a standalone build)
         if (movie->checksumMatches(rom) == 0)
             std::printf("warning: the movie was made with a different ROM (%s); it will probably go out of step\n",
                         movie->romFilename.empty() ? "checksum differs" : movie->romFilename.c_str());
+#endif
     }
 
     // Code record: make trace (NES2CPP_TRACE) logs everything the recorder
@@ -1327,6 +1381,14 @@ int main(int argc, char** argv)
 
     try { engine.run(); } catch (const Engine::Quit&) {}
     fe.saveBattery(true);
+    if (!engine.stopReason.empty())
+    {
+        reportStop(engine);
+#ifndef __DJGPP__
+        // (Windows builds have no console: say it in a window too)
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, kGameTitle, engine.stopReason.c_str(), fe.window);
+#endif
+    }
     fe.saveTrace(true);
     if (engine.codeLog && !std::getenv("NES2CPP_TRACE") && engine.codeLog->added())
         std::printf("%zu instructions ran interpreted (not translated yet); logged in %s for the next build\n",
@@ -1342,5 +1404,8 @@ int main(int argc, char** argv)
 #endif
     SDL_DestroyWindow(fe.window);
     SDL_Quit();
-    return 0;
+#ifdef __DJGPP__
+    reportStop(engine);   // again, now that the screen is back in text mode
+#endif
+    return engine.stopReason.empty() ? 0 : 1;
 }

@@ -117,6 +117,10 @@ public:
     void trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t abs, uint16_t ea);   // recorder
     // Where interpreted ROM code is logged, so the next build translates it
     CodeLog* codeLog = nullptr;
+    // Standalone builds (NES2CPP_STANDALONE: no interpreter): interpret()
+    // sets this and throws Quit when the game reaches code with no
+    // translation; the front end shows it as a warning and exits
+    std::string stopReason;
 
     // Save states: generated code checks `suspend` at every jump and calls
     // checkpoint(pc) with the address it is about to run. code(2) resumes at

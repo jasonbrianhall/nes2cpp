@@ -17,6 +17,9 @@ struct ConvertOptions
     std::string outDir;               // gen/: Game.cpp, GameChunk<N>.cpp, ...
     std::vector<std::string> traces;  // code records (missing files are skipped)
     std::string ini;                  // [code] entries (optional)
+    // Also write GameRom.cpp: the cartridge as data, for a build with no ROM
+    // file and no 6502 interpreter (runtime/Cartridge.hpp)
+    bool standalone = false;
 };
 
 struct ConvertResult
@@ -27,6 +30,8 @@ struct ConvertResult
     long instructions = 0;            // translated
     long traced = 0;                  // instructions in the code records
     int unresolved = 0;               // run-time bank targets the records never reached
+    long dataBytes = -1;              // standalone: PRG bytes kept in GameRom.cpp
+    int tiles = 0;                    // standalone: CHR tiles in it
 };
 
 struct ConvertError : std::runtime_error

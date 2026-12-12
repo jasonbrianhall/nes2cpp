@@ -164,6 +164,7 @@ bool CodeLog::save()
     return true;
 }
 
+#ifndef NES2CPP_STANDALONE   // (standalone builds have no interpreter: see interpret() below)
 // ---------------------------------------------------------------- decode table
 namespace
 {
@@ -225,6 +226,7 @@ void initOps()
     }
 }
 } // namespace
+#endif
 
 // ---------------------------------------------------------------- interpreter
 bool Engine::hasNative(int chunkIndex, int pc) const
@@ -235,6 +237,43 @@ bool Engine::hasNative(int chunkIndex, int pc) const
     return std::binary_search(begin, end, (uint16_t)pc);
 }
 
+#ifdef NES2CPP_STANDALONE
+// A standalone build has no 6502 interpreter: reaching code with no
+// translation stops the game with a warning (Engine::stopReason; the front
+// end shows it). ROM code is logged as an entry point, so the next build
+// (standalone or not) translates it and whatever it can reach from there.
+int Engine::interpret(int startPc)
+{
+    uint16_t pc = (uint16_t)startPc;
+    int chunkIndex = pc >= 0x8000 ? chunkFor(pc) : -1;
+    char text[512];
+    if (chunkIndex < 0)
+        std::snprintf(text, sizeof(text),
+                      "The game ran code at $%04X, in RAM. Code a game copies into RAM can't be "
+                      "translated, and this standalone build has no 6502 interpreter to run it, so the "
+                      "game stops here. Build it without the standalone option to play it.", pc);
+    else
+    {
+        if (codeLog)
+        {
+            codeLog->instruction(chunkIndex, pc);
+            codeLog->entry(chunkIndex, pc);
+            codeLog->save();
+        }
+        std::snprintf(text, sizeof(text),
+                      "The game reached code at $%04X (PRG chunk %d) that wasn't translated, and this "
+                      "standalone build has no 6502 interpreter to run it, so the game stops here.%s%s%s",
+                      pc, chunkIndex, codeLog ? " The address is logged in " : "",
+                      codeLog ? codeLog->file().c_str() : "",
+                      codeLog ? ": build again and it is translated too (a normal build also logs "
+                                "the rest of that code while you play)." : "");
+    }
+    stopReason = text;
+    throw Quit{};
+}
+
+void Engine::trackData(int, int, uint16_t, uint8_t, uint16_t, uint16_t) {}   // recorder only
+#else
 int Engine::interpret(int startPc)
 {
     static bool initialised = false;
@@ -626,3 +665,4 @@ void Engine::trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t
     default: break;   // INC/DEC/shifts on memory keep its source
     }
 }
+#endif   // NES2CPP_STANDALONE

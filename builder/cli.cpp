@@ -1,9 +1,11 @@
 // nes2cpp command line: the same pipeline the builder GUI runs.
 //
-//   nes2cpp convert game.nes OUTPUT_DIR [--trace F ...] [--trace-list F] [--ini F]
+//   nes2cpp convert game.nes OUTPUT_DIR [--trace F ...] [--trace-list F] [--ini F] [--standalone]
 //       what converter/banked.py does (same files, same report)
 //   nes2cpp build game.nes [options]      convert, embed the ROM and compile
 //       (nes2cpp build --help lists the options)
+//   --standalone: a fully converted game, with no ROM and no 6502 interpreter
+//       in the program; it stops with a warning at code that wasn't translated
 #include <cstdio>
 #include <cstring>
 #include <iostream>
@@ -20,10 +22,14 @@ static int usage()
 {
     std::fprintf(stderr,
                  "usage: nes2cpp convert game.nes OUTPUT_DIR [--trace F ...] [--trace-list F] [--ini F]\n"
+                 "                     [--standalone]\n"
                  "       nes2cpp build game.nes [--name N] [--title T] [--icon F.ico] [--trace F ...]\n"
                  "                     [--no-auto-traces] [--ini F] [--target windows|native]\n"
-                 "                     [--lto] [-o OUTPUT.exe] [--work DIR] [-j N]\n"
-                 "       nes2cpp hash game.nes      (the ROM's SHA-1 without its header)\n");
+                 "                     [--standalone] [--lto] [-o OUTPUT.exe] [--work DIR] [-j N]\n"
+                 "       nes2cpp hash game.nes      (the ROM's SHA-1 without its header)\n"
+                 "--standalone: a fully converted game. The program has no ROM and no 6502\n"
+                 "    interpreter: the graphics and data tables are built in (GameRom.cpp), and if\n"
+                 "    the game reaches code that wasn't translated, it exits with a warning.\n");
     return 2;
 }
 
@@ -40,6 +46,7 @@ static int convertCommand(int argc, char** argv)
             for (const std::string& t : readTraceList(argv[++k])) o.traces.push_back(t);
         }
         else if (a == "--ini" && k + 1 < argc) o.ini = argv[++k];
+        else if (a == "--standalone") o.standalone = true;
         else if (!a.empty() && a[0] == '-') return usage();
         else positional.push_back(a);
     }
@@ -81,6 +88,7 @@ static int buildCommand(int argc, char** argv)
             else return usage();
         }
         else if (a == "--lto") o.lto = true;
+        else if (a == "--standalone") o.standalone = true;
         else if (a == "-o") o.output = next();
         else if (a == "--work") o.workDir = next();
         else if (a == "-j") o.jobs = std::atoi(next().c_str());
