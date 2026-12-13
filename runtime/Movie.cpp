@@ -114,6 +114,39 @@ uint8_t gamepadBinary(uint8_t v)
 }
 } // namespace
 
+namespace
+{
+std::string base64Encode(const std::vector<uint8_t>& data)
+{
+    static const char* digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    for (size_t k = 0; k < data.size(); k += 3)
+    {
+        uint32_t v = (uint32_t)data[k] << 16;
+        if (k + 1 < data.size()) v |= (uint32_t)data[k + 1] << 8;
+        if (k + 2 < data.size()) v |= data[k + 2];
+        out += digits[(v >> 18) & 63];
+        out += digits[(v >> 12) & 63];
+        out += k + 1 < data.size() ? digits[(v >> 6) & 63] : '=';
+        out += k + 2 < data.size() ? digits[v & 63] : '=';
+    }
+    return out;
+}
+
+// FCEUX hashes PRG then CHR (no header, no trainer)
+std::vector<uint8_t> romMd5(const std::vector<uint8_t>& ines)
+{
+    if (ines.size() < 16) return {};
+    size_t prg = ines[4], chr = ines[5];
+    if ((ines[7] & 0x0c) == 0x08) { prg |= (size_t)(ines[9] & 0x0f) << 8; chr |= (size_t)(ines[9] >> 4) << 8; }
+    size_t start = 16 + ((ines[6] & 0x04) ? 512 : 0);
+    size_t bytes = prg * 0x4000 + chr * 0x2000;
+    if (start + bytes > ines.size()) bytes = ines.size() > start ? ines.size() - start : 0;
+    std::vector<uint8_t> body(ines.begin() + (long)start, ines.begin() + (long)(start + bytes));
+    return Md5().digest(body);
+}
+} // namespace
+
 bool Movie::load(const std::string& path, std::string& error)
 {
     std::vector<uint8_t> data;
@@ -153,6 +186,7 @@ bool Movie::load(const std::string& path, std::string& error)
         else if (key == "romFilename") romFilename = value;
         else if (key == "romChecksum") checksum = value;
         else if (key == "comment" && value.compare(0, 7, "author ") == 0) author = value.substr(7);
+        else if (key == "batteryRam") battery = hexDecode(value);
         else if (key == "savestate" && !value.empty())
         {
             error = "this movie starts from a savestate, not from power-on (not supported)";
@@ -220,13 +254,65 @@ int Movie::checksumMatches(const std::vector<uint8_t>& ines) const
     else if (checksum.compare(0, 2, "0x") == 0) want = hexDecode(checksum.substr(2));
     if (want.size() == 32) want = hexDecode(std::string(want.begin(), want.end()));   // base64 of hex text
     if (want.size() != 16 || ines.size() < 16) return -1;
+    return romMd5(ines) == want ? 1 : 0;
+}
 
-    // FCEUX hashes PRG then CHR (no header, no trainer)
-    size_t prg = ines[4], chr = ines[5];
-    if ((ines[7] & 0x0c) == 0x08) { prg |= (size_t)(ines[9] & 0x0f) << 8; chr |= (size_t)(ines[9] >> 4) << 8; }
-    size_t start = 16 + ((ines[6] & 0x04) ? 512 : 0);
-    size_t bytes = prg * 0x4000 + chr * 0x2000;
-    if (start + bytes > ines.size()) bytes = ines.size() > start ? ines.size() - start : 0;
-    std::vector<uint8_t> body(ines.begin() + (long)start, ines.begin() + (long)(start + bytes));
-    return Md5().digest(body) == want ? 1 : 0;
+std::string Movie::checksumOf(const std::vector<uint8_t>& ines)
+{
+    std::vector<uint8_t> md5 = romMd5(ines);
+    return md5.empty() ? std::string() : "base64:" + base64Encode(md5);
+}
+
+// ---------------------------------------------------------------- recording
+void MovieRecorder::frame(uint64_t f, uint8_t pad0, uint8_t pad1)
+{
+    lines.resize((size_t)f, Movie::Frame{{0, 0}, 0});
+    lines.push_back(Movie::Frame{{pad0, pad1}, 0});
+}
+
+void MovieRecorder::reset(uint64_t f)
+{
+    lines.resize((size_t)f, Movie::Frame{{0, 0}, 0});
+    lines.push_back(Movie::Frame{{0, 0}, 1});      // 1: Soft Reset
+}
+
+void MovieRecorder::continueFrom(const Movie& movie)
+{
+    lines = movie.pads;
+    battery = movie.battery;                      // (the state may be from an earlier session)
+    rerecords++;
+}
+
+bool MovieRecorder::save(const std::string& path, std::string& error) const
+{
+    std::string text = "version 3\nemuVersion 22020\nrerecordCount " + std::to_string(rerecords) +
+                       "\npalFlag 0\nromFilename " + romFilename + "\n";
+    if (!romChecksum.empty()) text += "romChecksum " + romChecksum + "\n";
+    text += "guid 00000000-0000-0000-0000-000000000000\nfourscore 0\nmicrophone 0\nport0 1\nport1 1\n"
+            "port2 0\nFDS 0\nNewPPU 0\ncomment author nes2cpp\n";
+    if (!battery.empty())
+    {
+        text += "batteryRam ";
+        static const char* hex = "0123456789abcdef";
+        for (uint8_t b : battery) { text += hex[b >> 4]; text += hex[b & 15]; }
+        text += "\n";
+    }
+    // |commands|RLDUTSBA|RLDUTSBA||  (character k: bit k of the setButtons() layout)
+    static const char* names = "RLDUTSBA";
+    for (const Movie::Frame& fr : lines)
+    {
+        text += "|" + std::to_string(fr.commands) + "|";
+        for (int p = 0; p < 2; p++)
+        {
+            for (int k = 0; k < 8; k++) text += (fr.pad[p] >> k) & 1 ? names[k] : '.';
+            text += "|";
+        }
+        text += "|\n";
+    }
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) { error = "cannot write " + path; return false; }
+    bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    ok = std::fclose(f) == 0 && ok;
+    if (!ok) error = "cannot write " + path;
+    return ok;
 }

@@ -268,8 +268,7 @@ int Engine::interpret(int startPc)
                       "so the game stops here.%s%s%s",
                       pc, chunkIndex, codeLog ? "\nThe address is logged in:\n    " : "",
                       codeLog ? codeLog->file().c_str() : "",
-                      codeLog ? "\nBuild again and it is translated too.\n"
-                                "(A normal build also logs the rest of that code while you play.)" : "");
+                      codeLog ? "\nBuild again and it is translated too." : "");
     }
     stopReason = text;
     throw Quit{};

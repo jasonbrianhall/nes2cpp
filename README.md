@@ -177,11 +177,24 @@ have landed in data.
 **If a standalone game reaches an instruction it doesn't know, it exits with a
 warning.** That's code that wasn't translated, or code the game copies into
 RAM. On Linux, macOS and DOS the warning is printed in the terminal once the
-game has closed; on Windows it's a message box. ROM
-code is logged in the game's code record (`~/.config/nes2cpp/<program>.trace`),
-so building again translates it; code in RAM can only run in a normal build.
-While you're still playing through a game to record its code, use a normal
-build, which interprets what isn't translated and keeps going. Also left out:
+game has closed; on Windows it's a message box. Code in RAM can only run in
+a normal build.
+
+Every standalone session is recorded as a movie
+(`~/.config/nes2cpp/<program>.fm2`; save states keep the recording up to them,
+and resets are in it). When the game stops, replay that movie in a normal
+build: it runs the same path, interprets the code that has no translation and
+logs it in the code record (`~/.config/nes2cpp/<program>.trace`). Then build
+again:
+
+```sh
+make ROM=game.nes                                      # a normal build
+build/game/game --movie ~/.config/nes2cpp/game.fm2     # watch the replay, then keep playing
+build/game/game --headless 0 x.ppm --movie ~/.config/nes2cpp/game.fm2   # or replay it without a window
+make ROM=game.nes STANDALONE=1                         # translates what the replay logged
+```
+
+Also left out:
 the movie's ROM checksum check, and `make trace` (the recorder is
 the interpreter). Games that checksum their own code see zeros there.
 
@@ -229,7 +242,14 @@ Converted games and the recorder play FCEUX movies:
 build/game/game --movie run.fm2                       # watch it; the controllers are yours when it ends
 build/game/game --headless 0 end.ppm --movie run.fm2  # 0 frames = the movie's length
 make trace ROM=game.nes ARGS="--movie run.fm2"        # a code record from a movie, no playing needed
+build/game/game --record run.fm2                      # record a session (standalone builds always do)
 ```
+
+A replay logs the code it had to interpret, just like playing, so the next
+build translates it. Recordings start from power-on with the battery save the
+session started with (kept in the movie; the replay leaves your `.sav` alone).
+Loading a save state goes on from the recording saved with it; a state saved
+without one (not recording) ends the recording. Zapper games aren't recorded.
 
 Or let FCEUX play it, where a movie always stays in step: open Debug > Code/Data
 Logger, press Start, play the movie, Save, and turn the `.cdl` into a code record

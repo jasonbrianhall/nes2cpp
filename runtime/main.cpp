@@ -16,12 +16,16 @@
 //   GAME [--scale N] [--mute]
 //   GAME --headless FRAMES out.ppm [--press F1-F2:BUTTONS ...]
 //        [--save-state FRAME:file] [--load-state file] [--wav sound.wav]
-//   GAME --movie run.fm2       (also with --headless: FRAMES 0 = the movie's length)
+//   GAME --movie run.fm2       (also with --headless: FRAMES 0 = the movie's length;
+//                              a replay logs the code it had to interpret, like play)
+//   GAME --record run.fm2      (record the session as a movie, for --movie)
 //
 // Standalone builds (NES2CPP_STANDALONE: make STANDALONE=1, nes2cpp build
 // --standalone) have no ROM embedded and no 6502 interpreter: the cartridge
 // comes from the converter's GameRom.cpp (see Cartridge.hpp), and reaching
-// code with no translation stops the game with a warning.
+// code with no translation stops the game with a warning. Every session is
+// recorded (<config>/<game>.fm2), so a normal build can replay it with
+// --movie and log the code it ran for the next build.
 
 #include <SDL2/SDL.h>
 #ifdef __DJGPP__
@@ -210,6 +214,27 @@ static std::string playTracePath(const std::string& dir, const std::string& name
 #else
     return dir + name + ".trace";
 #endif
+}
+
+#ifdef NES2CPP_STANDALONE
+// The last session's movie (standalone builds): <dir><program>.fm2 (DOS: GAME.FM2)
+static std::string moviePath(const std::string& dir, const std::string& name)
+{
+#ifdef __DJGPP__
+    std::string base = name.substr(0, 8);
+    for (auto& ch : base) ch = (char)std::toupper((unsigned char)ch);
+    return dir + base + ".FM2";
+#else
+    return dir + name + ".fm2";
+#endif
+}
+#endif
+
+// The recording up to a save state, kept next to it: <dir><program><slot>.fm2
+static std::string stateMoviePath(const std::string& dir, const std::string& name, int slot)
+{
+    std::string p = statePath(dir, name, slot);
+    return p.substr(0, p.size() - 4) + (p.compare(p.size() - 4, 4, ".SAV") == 0 ? ".FM2" : ".fm2");
 }
 
 static void writePPM(const char* path, const uint32_t* fb)
@@ -447,6 +472,11 @@ public:
     std::vector<uint8_t> batterySaved;
     uint32_t batteryChecked = 0;
     uint32_t traceSaved = 0;              // code record last written
+    // Recording the session as a movie (--record; standalone builds always):
+    // null when not, or when it had to stop (recordingStopped says why)
+    MovieRecorder* recorder = nullptr;
+    std::string recordingStopped;
+    bool batteryWrites = true;            // off while a movie's own battery RAM is in use
     SDL_Window* window = nullptr;
     bool quitRequested = false, resetRequested = false, isPaused = false;
     // Paused because the window lost focus or was minimized (kept apart from
@@ -759,7 +789,7 @@ public:
     // while playing so a crash or a killed window doesn't lose the save
     void saveBattery(bool now)
     {
-        if (!engine.hasBattery()) return;
+        if (!engine.hasBattery() || !batteryWrites) return;
         uint32_t t = SDL_GetTicks();
 #ifdef __DJGPP__
         const uint32_t interval = 30000;  // spare the disk
@@ -817,7 +847,14 @@ public:
         std::string path = statePath(dataDir, name, slot);
         uint32_t now = SDL_GetTicks();
         if (writeFile(path, data))
+        {
             gui.showToast("State " + std::to_string(slot) + " saved", Gui::TOAST_SAVE, now);
+            // The recording so far goes with it, so loading it keeps the movie whole
+            std::string error;
+            if (recorder && !recorder->save(stateMoviePath(dataDir, name, slot), error))
+                std::fprintf(stderr, "%s\n", error.c_str());
+            if (!recorder) std::remove(stateMoviePath(dataDir, name, slot).c_str());
+        }
         else
             gui.showToast("Can't write " + path, Gui::TOAST_ERROR, now);
     }
@@ -835,8 +872,22 @@ public:
         pendingSaveSlot = 0;
         isPaused = false;
         gui.showToast("State " + std::to_string(slot) + " loaded", Gui::TOAST_LOAD, now);
+        // Recording: go on from the state's own recording; without one, the
+        // movie can't reach this state from power-on, so recording stops
+        MovieRecorder before;
+        if (recorder)
+        {
+            before = *recorder;
+            Movie saved;
+            std::string movieError;
+            if (saved.load(stateMoviePath(dataDir, name, slot), movieError)) recorder->continueFrom(saved);
+            else stopRecording("state " + std::to_string(slot) + " was saved without a recording");
+        }
         if (!engine.loadState(data, error))     // doesn't return when it works
+        {
             gui.showToast("State " + std::to_string(slot) + ": " + error, Gui::TOAST_ERROR, now);
+            if (recorder) *recorder = before;
+        }
     }
 
     // ---- events
@@ -1016,7 +1067,20 @@ public:
     void checkRequests()
     {
         if (quitRequested) throw Engine::Quit{};
-        if (resetRequested) { resetRequested = false; throw Engine::Reset{}; }
+        if (resetRequested)
+        {
+            resetRequested = false;
+            if (recorder) recorder->reset(engine.frameCount());
+            throw Engine::Reset{};
+        }
+    }
+
+    void stopRecording(const std::string& why)
+    {
+        if (!recorder) return;
+        recorder = nullptr;
+        recordingStopped = why;
+        std::fprintf(stderr, "recording stopped: %s\n", why.c_str());
     }
 
     // ---- drawing
@@ -1170,6 +1234,7 @@ int main(int argc, char** argv)
     const char* loadFile = nullptr;
     const char* wavFile = nullptr;
     const char* movieFile = nullptr;
+    const char* recordFile = nullptr;
     for (int k = 1; k < argc; k++)
     {
         std::string arg = argv[k];
@@ -1185,6 +1250,7 @@ int main(int argc, char** argv)
         else if (arg == "--load-state" && k + 1 < argc) loadFile = argv[++k];
         else if (arg == "--wav" && k + 1 < argc) wavFile = argv[++k];
         else if (arg == "--movie" && k + 1 < argc) movieFile = argv[++k];
+        else if (arg == "--record" && k + 1 < argc) recordFile = argv[++k];
         else if (arg == "--press" && k + 1 < argc)
         {
             std::string p = argv[++k];
@@ -1198,7 +1264,9 @@ int main(int argc, char** argv)
             std::printf("%s [--scale N] [--mute]\n"
                         "%s --headless FRAMES out.ppm [--press F1-F2:START+A ...]\n"
                         "    [--save-state FRAME:file] [--load-state file] [--wav sound.wav]\n"
-                        "--movie run.fm2: play an FCEUX movie (with --headless, FRAMES 0 = its length)\n"
+                        "--movie run.fm2: play an FCEUX movie (with --headless, FRAMES 0 = its length);\n"
+                        "    code it has to interpret is logged for the next build\n"
+                        "--record run.fm2: record this session as a movie\n"
                         "Keys: F5-F8 save state 1-4, Ctrl+F5-F8 load it, Esc menus\n", argv[0], argv[0]);
             return 0;
         }
@@ -1246,13 +1314,24 @@ int main(int argc, char** argv)
     std::unique_ptr<CodeLog> codeLog;
     if (const char* trace = std::getenv("NES2CPP_TRACE"))
         codeLog.reset(new CodeLog(trace, true));
-    else if (!headlessOut)
+    else if (!headlessOut || movie)       // (a replay is for recording the code it reaches)
         codeLog.reset(new CodeLog(playTracePath(dataDir, name), false));
     engine.codeLog = codeLog.get();
 
     if (headlessOut)
-        return runHeadless(engine, headlessFrames, headlessOut, presses, saveAt,
-                           saveFile.empty() ? nullptr : saveFile.c_str(), loadFile, wavFile, movie.get());
+    {
+        int result = runHeadless(engine, headlessFrames, headlessOut, presses, saveAt,
+                                 saveFile.empty() ? nullptr : saveFile.c_str(), loadFile, wavFile, movie.get());
+#ifndef NES2CPP_STANDALONE   // (no interpreter: nothing ran interpreted)
+        if (codeLog && movie && !std::getenv("NES2CPP_TRACE"))
+        {
+            if (codeLog->hasChanges()) codeLog->save();
+            std::printf("%zu instructions ran interpreted; logged in %s for the next build\n", codeLog->added(),
+                        codeLog->file().c_str());
+        }
+#endif
+        return result;
+    }
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK) < 0)
     {
@@ -1307,6 +1386,35 @@ int main(int argc, char** argv)
     double nextFrame = SDL_GetPerformanceCounter() / frequency;
 
     fe.loadBattery();
+    // A movie that brings its own battery RAM starts from that save (and
+    // leaves the .sav file alone)
+    if (movie && !movie->battery.empty() && engine.hasBattery())
+    {
+        std::vector<uint8_t> ram = movie->battery;
+        ram.resize(engine.batteryRamSize(), 0);
+        std::memcpy(engine.batteryRam(), ram.data(), engine.batteryRamSize());
+        fe.batteryWrites = false;
+        std::printf("the movie's own battery save is in use; %s is left as it is\n",
+                    batteryPath(dataDir, name).c_str());
+    }
+
+    // Recording: --record, and every session of a standalone build (so a
+    // normal build can replay it and log the code it reaches)
+    MovieRecorder recorder;
+    std::string recordPath = recordFile ? recordFile : std::string();
+#ifdef NES2CPP_STANDALONE
+    if (recordPath.empty()) recordPath = moviePath(dataDir, name);
+#endif
+    if (!recordPath.empty())
+    {
+        recorder.romFilename = kRomName;
+#ifndef NES2CPP_STANDALONE
+        recorder.romChecksum = Movie::checksumOf(rom);
+#endif
+        if (engine.hasBattery())
+            recorder.battery.assign(engine.batteryRam(), engine.batteryRam() + engine.batteryRamSize());
+        fe.recorder = &recorder;
+    }
 
     bool movieEnded = false;
     if (movie) { engine.setButtons(0, movie->buttons(0, 0)); engine.setButtons(1, movie->buttons(0, 1)); }
@@ -1333,12 +1441,17 @@ int main(int argc, char** argv)
         }
 
         uint64_t f = engine.frameCount();
+        uint8_t pad0, pad1;
         if (movie && f < movie->frames())
         {
             // The movie plays both controllers until it ends, then they're the player's again
-            engine.setButtons(0, movie->buttons(f, 0));
-            engine.setButtons(1, movie->buttons(f, 1));
-            if (f > 0 && movie->resetAt(f)) throw Engine::Reset{};
+            pad0 = movie->buttons(f, 0);
+            pad1 = movie->buttons(f, 1);
+            if (f > 0 && movie->resetAt(f))
+            {
+                if (fe.recorder) fe.recorder->reset(f);
+                throw Engine::Reset{};
+            }
         }
         else
         {
@@ -1348,8 +1461,15 @@ int main(int argc, char** argv)
                 std::printf("movie ended at frame %llu; the controllers are yours\n", (unsigned long long)f);
             }
             fe.nextInputFrame();   // turbo A/B
-            engine.setButtons(0, fe.buttons(0));
-            engine.setButtons(1, fe.buttons(1));
+            pad0 = fe.buttons(0);
+            pad1 = fe.buttons(1);
+        }
+        engine.setButtons(0, pad0);
+        engine.setButtons(1, pad1);
+        if (fe.recorder)
+        {
+            if (fe.zapperActive()) fe.stopRecording("the Zapper can't be recorded in a movie");
+            else fe.recorder->frame(f, pad0, pad1);
         }
         fe.updateZapper(true);
         fe.present();
@@ -1364,6 +1484,27 @@ int main(int argc, char** argv)
 
     try { engine.run(); } catch (const Engine::Quit&) {}
     fe.saveBattery(true);
+
+    // The recording
+    std::string recordNote;
+    if (fe.recorder)
+    {
+        std::string error;
+        if (recorder.save(recordPath, error))
+        {
+            recordNote = "This session is recorded in:\n    " + recordPath + "\n";
+#ifdef NES2CPP_STANDALONE
+            if (!engine.stopReason.empty())
+                engine.stopReason += "\n\nTo record all the code this session ran, replay it in a normal "
+                                     "build\n(no STANDALONE) of the game, then build again:\n    " +
+                                     programName(argv[0]) + " --movie " + recordPath;
+#endif
+        }
+        else
+            recordNote = error + "\n";
+    }
+    else if (!recordPath.empty())
+        recordNote = "This session isn't recorded: " + fe.recordingStopped + "\n";
 #ifdef _WIN32
     // (Windows builds have no console: say it in a message box)
     if (!engine.stopReason.empty())
@@ -1389,5 +1530,6 @@ int main(int argc, char** argv)
     // Linux, macOS, DOS: in the terminal, now that the window is closed (and
     // DOS is back in text mode)
     reportStop(engine);
+    if (engine.stopReason.empty() && !recordNote.empty()) std::printf("%s", recordNote.c_str());
     return engine.stopReason.empty() ? 0 : 1;
 }
