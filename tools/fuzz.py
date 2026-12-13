@@ -30,7 +30,8 @@ Results (kept between sessions, so running it again goes on where it left):
 where <dir> is the data directory (~/.config/nes2cpp). Your own recorded
 sessions are the starting points that matter most: every build records each
 one (<dir>/<name>-sessions/, make trace's <name>-trace-sessions/), and a save
-state every 10 seconds along each joins the pool. Without them, runs start at
+state every 10 seconds along each joins the pool, and the session file is
+deleted then (the game deletes unused ones after 30 days). Without them, runs start at
 power-on and get about as far as generated input can (the first level or two).
 """
 import argparse
@@ -184,7 +185,7 @@ class Fuzzer:
             self.pool['power-on'] = dict(movie=b'', state=None, frame=0, found=1, picked=0, near=0, battery='00')
         # Your sessions: every build records them (<name>-sessions/, make
         # trace's <name>-trace-sessions/; DOS and older builds: <name>.fm2)
-        self.sessions = sorted(glob.glob(os.path.join(data, args.name + '-sessions', '*.fm2')) +
+        self.sessions = sorted(os.path.abspath(p) for p in glob.glob(os.path.join(data, args.name + '-sessions', '*.fm2')) +
                                glob.glob(os.path.join(data, args.name + '-trace-sessions', '*.fm2')) +
                                glob.glob(os.path.join(data, args.name + '.fm2')))
         for path in args.seed_movie + self.sessions:
@@ -230,6 +231,14 @@ class Fuzzer:
         with open(os.path.join(self.dir, 'pool.json.tmp'), 'w') as f:
             json.dump(index, f)
         os.replace(os.path.join(self.dir, 'pool.json.tmp'), os.path.join(self.dir, 'pool.json'))
+        # Your sessions that have been used: their starting points (save states
+        # and the input to each) are in the saved pool, so they aren't needed
+        for path in self.sessions:
+            if path in self.seeded and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
         if self.dirty:
             with open(self.trace_path + '.tmp', 'w') as f:
                 f.write("# nes2cpp code record (tools/fuzz.py): what generated controller input reached\n")
@@ -376,6 +385,7 @@ class Fuzzer:
             print("fuzz: %s: %d starting points along it" % (r['seed'], len(self.seeding[r['seed_dir']]['taken'])),
                   flush=True)
             del self.seeding[r['seed_dir']]
+            self.dirty = True             # (save() then deletes the session)
             shutil.rmtree(r['seed_dir'], ignore_errors=True)
         new = r['code'] - self.covered
         if not r['ok']:

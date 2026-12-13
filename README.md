@@ -262,6 +262,8 @@ as far as the first level or two of most games. Every build records each
 session you play (`<program>-sessions/`, and `make trace`'s
 `<program>-trace-sessions/`), and the fuzzer starts from a save state every
 10 seconds along each one, so it explores around every point you reached.
+Once a session's starting points are in the fuzzer's pool, the session file
+is deleted; sessions that are never fuzzed are deleted after 30 days.
 `FUZZFLAGS="--seed-movie run.fm2"` adds any other movie from power-on, a
 TASVideos run for example.
 

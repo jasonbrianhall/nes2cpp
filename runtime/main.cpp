@@ -52,6 +52,9 @@ unsigned _stklen = 1024 * 1024;
 #include <string>
 #include <vector>
 #include <sys/stat.h>
+#ifndef __DJGPP__
+#include <dirent.h>
+#endif
 #ifdef _WIN32
 #include <direct.h>
 #endif
@@ -231,9 +234,24 @@ static std::string sessionMoviePath(const std::string& dir, const std::string& n
 #else
     std::string folder = dir + name + "-sessions";
     if (!makeDir(folder)) return std::string();
-    char stamp[32];
-    std::time_t now = std::time(nullptr);
+    char stamp[32], old[32];
+    std::time_t now = std::time(nullptr), monthAgo = now - 30 * 24 * 3600;
     std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
+    std::strftime(old, sizeof(old), "%Y%m%d-%H%M%S", std::localtime(&monthAgo));
+    // Sessions are kept until make fuzz has used them (it deletes them then),
+    // or for 30 days: the names are their start times, so older ones go
+    if (DIR* d = opendir(folder.c_str()))
+    {
+        std::vector<std::string> expired;
+        while (dirent* e = readdir(d))
+        {
+            std::string f = e->d_name;
+            if (f.size() == 19 && f.compare(15, 4, ".fm2") == 0 && f.compare(0, 15, old) < 0)
+                expired.push_back(folder + "/" + f);
+        }
+        closedir(d);
+        for (const auto& f : expired) std::remove(f.c_str());
+    }
     return folder + "/" + stamp + ".fm2";
 #endif
 }
