@@ -180,9 +180,9 @@ RAM. On Linux, macOS and DOS the warning is printed in the terminal once the
 game has closed; on Windows it's a message box. Code in RAM can only run in
 a normal build.
 
-Every standalone session is recorded as a movie
-(`~/.config/nes2cpp/<program>.fm2`; save states keep the recording up to them,
-and resets are in it). When the game stops, replay that movie in a normal
+Every session is recorded as a movie, in every build
+(`~/.config/nes2cpp/<program>-sessions/<date>-<time>.fm2`; save states keep the
+recording up to them, and resets are in it). When the game stops, replay that movie in a normal
 build: it runs the same path, interprets the code that has no translation and
 logs it in the code record (`~/.config/nes2cpp/<program>.trace`). Then build
 again:
@@ -234,6 +234,42 @@ into `.tools/wx-mingw`.
 `tools/check_converter.sh build/builder/nes2cpp game.nes [game.trace] [--standalone]`
 checks that the C++ converter and `banked.py` still write the same files.
 
+## Fuzzing: reaching code by playing with generated input
+
+`convert.log` ends with the calls into a switchable bank that no code record
+has reached, and a standalone build stops there. `make fuzz` plays the game
+with generated controller input to reach them:
+
+```sh
+make fuzz ROM=game.nes                      # 10 minutes, one job per core
+make fuzz ROM=game.nes MINUTES=60 JOBS=8
+make ROM=game.nes STANDALONE=1              # translates what it reached
+```
+
+It runs the recorder (make trace's program, which logs every instruction and
+the bank it ran from) headless, many at once, each run playing new input for
+a few hundred to a couple of thousand frames. Only real input: a run starts
+at power-on or from the save state an earlier run ended with, and every save
+state comes with the movie of all the input from power-on that led to it. A
+run that reaches new code joins the pool later runs start from, and runs that
+got near a call to a missing target are picked more often. A target counts
+when it was entered (called or jumped to), and only after its movie is
+replayed from power-on and gets there again; `FUZZFLAGS=--verify` checks every
+find that way.
+
+**Play the game for a while first.** Generated input from power-on only gets
+as far as the first level or two of most games. Every build records each
+session you play (`<program>-sessions/`, and `make trace`'s
+`<program>-trace-sessions/`), and the fuzzer starts from a save state every
+10 seconds along each one, so it explores around every point you reached.
+`FUZZFLAGS="--seed-movie run.fm2"` adds any other movie from power-on, a
+TASVideos run for example.
+
+Results go to the data directory and are kept, so running it again goes on
+where it left off: `<program>.fuzz.trace` (read by make and the builder, like
+the play trace) and `<program>-fuzz/`, with `targets/$XXXX.fm2`, a movie that
+reaches each target (`--movie` plays it in any build).
+
 ## Movies (.fm2)
 
 Converted games and the recorder play FCEUX movies:
@@ -242,7 +278,8 @@ Converted games and the recorder play FCEUX movies:
 build/game/game --movie run.fm2                       # watch it; the controllers are yours when it ends
 build/game/game --headless 0 end.ppm --movie run.fm2  # 0 frames = the movie's length
 make trace ROM=game.nes ARGS="--movie run.fm2"        # a code record from a movie, no playing needed
-build/game/game --record run.fm2                      # record a session (standalone builds always do)
+build/game/game --record run.fm2                      # record this session to run.fm2 (every session is
+                                                      # recorded anyway, to <program>-sessions/)
 ```
 
 A replay logs the code it had to interpret, just like playing, so the next

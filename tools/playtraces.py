@@ -3,7 +3,8 @@
 
   python3 tools/playtraces.py NAME [--stamp FILE]
 
-The game logs code it had to interpret to <data dir>/NAME.trace, where the
+The game logs code it had to interpret to <data dir>/NAME.trace (and
+tools/fuzz.py what it reached to NAME.fuzz.trace), where the
 data dir is $XDG_CONFIG_HOME/nes2cpp, else ~/.config/nes2cpp, else (Windows
 without HOME) %APPDATA%\\nes2cpp -- the same rule as dataDirectory() in
 runtime/main.cpp.
@@ -53,10 +54,11 @@ def main():
     lines = []
     d = data_directory()
     if d:
-        p = os.path.join(d, name + '.trace')
-        if os.path.isfile(p):
-            st = os.stat(p)
-            lines.append('%s\t%d\t%d\n' % (p, st.st_size, int(st.st_mtime)))
+        # (NAME.fuzz.trace: what tools/fuzz.py reached)
+        for p in (os.path.join(d, name + '.trace'), os.path.join(d, name + '.fuzz.trace')):
+            if os.path.isfile(p):
+                st = os.stat(p)
+                lines.append('%s\t%d\t%d\n' % (p, st.st_size, int(st.st_mtime)))
     text = ''.join(lines)
     if stamp is None:
         sys.stdout.write(text)

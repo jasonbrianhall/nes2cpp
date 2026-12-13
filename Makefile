@@ -141,7 +141,7 @@ STANDALONE_STAMP := $(OUT)/.standalone
 RUNTIME_SRC := $(filter-out runtime/main.cpp,$(wildcard runtime/*.cpp)) runtime/main.cpp
 RUNTIME_HDR := $(wildcard runtime/*.hpp runtime/*.inc)
 
-.PHONY: all windows builder builder-cli builder-windows dos dos-run run clean distclean example example-dos check-rom tools trace asm tbl FORCE
+.PHONY: all windows builder builder-cli builder-windows dos dos-run run clean distclean example example-dos check-rom tools trace fuzz asm tbl FORCE
 
 all: check-rom $(BIN)
 
@@ -242,6 +242,21 @@ $(RECORDER): $(ROMDATA) $(RUNTIME_SRC) $(RUNTIME_HDR) tools/tracer/Recorder.cpp 
 	@test -n "$(SDL_LIBS)" || (echo "SDL2 not found (sdl2-config). Install libsdl2-dev / brew install sdl2." && exit 1)
 	$(CXX) $(CXXFLAGS) $(SDL_CFLAGS) -Iruntime -Itools/tracer/stub $(RUNTIME_SRC) \
 	    tools/tracer/Recorder.cpp $(ROMDATA) $(SDL_LIBS) -o $@
+
+# Fuzzing: play the game with generated controller input (the recorder,
+# headless, many at once) to reach code the code record hasn't, aiming for
+# the missing targets at the end of convert.log. Real input only: every run
+# goes on from a state an earlier run ended with, and keeps the movie from
+# power-on that got there. Results go to the data directory
+# (~/.config/nes2cpp/<program>.fuzz.trace, read by the next build) and
+# <program>-fuzz/ (the pool, and targets/$XXXX.fm2: a movie that reaches each).
+#   make fuzz ROM=game.nes [MINUTES=10] [JOBS=4] [FUZZFLAGS=--verify]
+MINUTES ?= 10
+JOBS    ?= $(or $(shell nproc 2>/dev/null),2)
+fuzz: check-rom $(RECORDER) $(GEN)/Game.cpp
+	@test -z "$(SA)" || { echo "make fuzz uses the recorder: leave out STANDALONE=1"; exit 1; }
+	$(PYTHON) tools/fuzz.py --recorder $(RECORDER) --name $(call sq,$(BIN_NAME)) \
+	    --convert-log $(OUT)/convert.log --minutes $(MINUTES) --jobs $(JOBS) $(FUZZFLAGS)
 
 trace: check-rom $(RECORDER)
 	@test -z "$(SA)" || { echo "make trace records with the interpreter: leave out STANDALONE=1"; exit 1; }

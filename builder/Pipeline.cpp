@@ -360,6 +360,12 @@ std::vector<std::string> autoFoundTraces(const std::string& rom, const std::stri
     if (fileExists(next)) out.push_back(next);
     std::string played = playTracePath(name);
     if (!played.empty() && fileExists(played)) out.push_back(played);
+    // What tools/fuzz.py reached: <data dir>/<bin name>.fuzz.trace
+    if (!played.empty())
+    {
+        std::string fuzzed = played.substr(0, played.size() - 6) + ".fuzz.trace";
+        if (fileExists(fuzzed)) out.push_back(fuzzed);
+    }
     return out;
 }
 

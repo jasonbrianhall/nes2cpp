@@ -705,6 +705,7 @@ void Engine::run()
             std::string error;        // checked in loadState already
             readState(stateToLoad, true, error);
             stateToLoad.clear();
+            resumedAt = resumePc;
             mode = 2;                 // continue at resumePc
         }
     }
@@ -806,6 +807,7 @@ void Engine::endFrame()
     else
         apu.endFrame(audioSamples);
     frames++;
+    resumedAt = -1;
     if (boardIs(4)) mmc3.nextClock = 0;
     extNextClock = 0;
     if (boardIs(5))

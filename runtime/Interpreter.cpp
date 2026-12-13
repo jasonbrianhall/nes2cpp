@@ -282,7 +282,8 @@ int Engine::interpret(int startPc)
     if (!initialised) { initOps(); initialised = true; }
 
     uint16_t pc = (uint16_t)startPc;
-    bool entered = true;          // reached by a non-local transfer
+    bool entered = startPc != resumedAt;   // reached by a non-local transfer (not a loaded state resuming)
+    resumedAt = -1;
     int fromChunk = -2;
 
     for (;;)

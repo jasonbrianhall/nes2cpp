@@ -336,6 +336,10 @@ private:
     void reset();
 
     struct Restore {};                            // thrown by loadState, caught in run()
+    // Where a loaded state resumed (-1: none pending): the interpreter doesn't
+    // log it as an entry point, as nothing jumped there (tools/fuzz.py goes on
+    // from states, and its code records must match a replay from power-on)
+    int resumedAt = -1;
     struct BecameMain {};                         // thrown by continueAsMain, caught in run()
     uint8_t nmiStackBase = 0;                     // S before the NMI pushed its frame
     std::vector<uint8_t> savedState, stateToLoad;
