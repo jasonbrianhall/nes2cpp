@@ -184,7 +184,8 @@ class Fuzzer:
         if 'power-on' not in self.pool:
             self.pool['power-on'] = dict(movie=b'', state=None, frame=0, found=1, picked=0, near=0, battery='00')
         # Your sessions: every build records them (<name>-sessions/, make
-        # trace's <name>-trace-sessions/; DOS and older builds: <name>.fm2)
+        # trace's <name>-trace-sessions/; older builds: <name>.fm2. DOS builds
+        # record only with --record: pass that with --seed-movie)
         self.sessions = sorted(os.path.abspath(p) for p in glob.glob(os.path.join(data, args.name + '-sessions', '*.fm2')) +
                                glob.glob(os.path.join(data, args.name + '-trace-sessions', '*.fm2')) +
                                glob.glob(os.path.join(data, args.name + '.fm2')))

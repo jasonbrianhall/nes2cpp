@@ -224,14 +224,11 @@ static std::string playTracePath(const std::string& dir, const std::string& name
 }
 
 // This session's movie: <dir><program>-sessions/<date>-<time>.fm2, one per
-// session, for --movie and tools/fuzz.py (DOS: GAME.FM2, the last session)
+// session, for --movie and tools/fuzz.py. (Not on DOS: no disk writes nobody
+// asked for there; --record still records.)
+#ifndef __DJGPP__
 static std::string sessionMoviePath(const std::string& dir, const std::string& name)
 {
-#ifdef __DJGPP__
-    std::string base = name.substr(0, 8);
-    for (auto& ch : base) ch = (char)std::toupper((unsigned char)ch);
-    return dir + base + ".FM2";
-#else
     std::string folder = dir + name + "-sessions";
     if (!makeDir(folder)) return std::string();
     char stamp[32], old[32];
@@ -253,8 +250,8 @@ static std::string sessionMoviePath(const std::string& dir, const std::string& n
         for (const auto& f : expired) std::remove(f.c_str());
     }
     return folder + "/" + stamp + ".fm2";
-#endif
 }
+#endif
 
 // The recording up to a save state, kept next to it: <dir><program><slot>.fm2
 static std::string stateMoviePath(const std::string& dir, const std::string& name, int slot)
@@ -1444,7 +1441,9 @@ int main(int argc, char** argv)
     // and tools/fuzz.py can go on from any point of it
     MovieRecorder recorder;
     std::string recordPath = recordFile ? recordFile : std::string();
+#ifndef __DJGPP__
     if (recordPath.empty() && !dataDir.empty()) recordPath = sessionMoviePath(dataDir, name);
+#endif
     if (!recordPath.empty())
     {
         recorder.romFilename = kRomName;
@@ -1546,6 +1545,11 @@ int main(int argc, char** argv)
     }
     else if (!recordPath.empty() && !fe.recordingStopped.empty())
         recordNote = "This session isn't recorded: " + fe.recordingStopped + "\n";
+#if defined(__DJGPP__) && defined(NES2CPP_STANDALONE)
+    else if (recordPath.empty() && !engine.stopReason.empty())
+        engine.stopReason += "\n\nTo get past this: play it again with --record GAME.FM2, replay that in a\n"
+                             "normal build (no STANDALONE) with --movie GAME.FM2, then build again.";
+#endif
 #ifdef _WIN32
     // (Windows builds have no console: say it in a message box)
     if (!engine.stopReason.empty())

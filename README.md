@@ -180,7 +180,7 @@ RAM. On Linux, macOS and DOS the warning is printed in the terminal once the
 game has closed; on Windows it's a message box. Code in RAM can only run in
 a normal build.
 
-Every session is recorded as a movie, in every build
+Every session is recorded as a movie (DOS builds: only with `--record`)
 (`~/.config/nes2cpp/<program>-sessions/<date>-<time>.fm2`; save states keep the
 recording up to them, and resets are in it). When the game stops, replay that movie in a normal
 build: it runs the same path, interprets the code that has no translation and
@@ -262,7 +262,8 @@ as far as the first level or two of most games. Every build records each
 session you play (`<program>-sessions/`, and `make trace`'s
 `<program>-trace-sessions/`), and the fuzzer starts from a save state every
 10 seconds along each one, so it explores around every point you reached.
-Once a session's starting points are in the fuzzer's pool, the session file
+DOS builds don't record unless you run them with `--record FILE` (no disk
+writes you didn't ask for). Once a session's starting points are in the fuzzer's pool, the session file
 is deleted; sessions that are never fuzzed are deleted after 30 days.
 `FUZZFLAGS="--seed-movie run.fm2"` adds any other movie from power-on, a
 TASVideos run for example.
