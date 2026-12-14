@@ -28,7 +28,8 @@ Results (kept between sessions, so running it again goes on where it left):
                              and the builder like the play trace)
   <dir>/<name>-fuzz/         the pool (movies and states) and targets/
 where <dir> is the data directory (~/.config/nes2cpp). Your own recorded
-sessions are the starting points that matter most: every build records each
+sessions are the starting points that matter most: every make build (and a
+builder build with "Record every session" / --record-sessions) records each
 one (<dir>/<name>-sessions/, make trace's <name>-trace-sessions/), and a save
 state every 10 seconds along each joins the pool, and the session file is
 deleted then (the game deletes unused ones after 30 days). Without them, runs start at

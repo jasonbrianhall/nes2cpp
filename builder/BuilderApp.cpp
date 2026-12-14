@@ -184,6 +184,7 @@ private:
     wxListView* recordList;
     wxRadioBox *buildType, *targetBox = nullptr;
     wxCheckBox* standaloneBox;
+    wxCheckBox* recordSessionsBox;
     wxButton *buildButton, *playButton, *openOutputButton, *addRecordButton, *removeRecordButton;
     wxGauge* gauge;
     wxCollapsiblePane* details;
@@ -394,6 +395,14 @@ void BuilderFrame::makeControls()
         "If a fully converted game reaches an instruction it doesn't know, it exits with a warning.");
     standaloneNote->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
     outBox->Add(standaloneNote, 0, wxLEFT | wxRIGHT | wxBOTTOM, gap);
+    recordSessionsBox = new wxCheckBox(outBox->GetStaticBox(), wxID_ANY,
+                                       "Record every session (for fuzzing)");
+    recordSessionsBox->SetToolTip(
+        "The game saves each play session as a movie (in its <name>-sessions folder) that can be "
+        "replayed with --movie. They are only useful as starting points for the fuzzer "
+        "(tools/fuzz.py); leave this off otherwise. Without it, the game records only when run "
+        "with --record FILE.");
+    outBox->Add(recordSessionsBox, 0, wxLEFT | wxRIGHT | wxBOTTOM, gap);
     top->Add(outBox, 0, wxEXPAND | wxALL, gap);
 
     // --- actions
@@ -558,6 +567,7 @@ void BuilderFrame::loadRomSettings()
     outputText->SetValue(config->Read(group + "/output", ""));
     buildType->SetSelection(config->ReadBool(group + "/optimized", false) ? 1 : 0);
     standaloneBox->SetValue(config->ReadBool(group + "/standalone", false));
+    recordSessionsBox->SetValue(config->ReadBool(group + "/recordSessions", false));
     extraRecords.clear();
     hiddenRecords.clear();
     wxString extra = config->Read(group + "/records", ""), hidden = config->Read(group + "/hidden", "");
@@ -582,6 +592,7 @@ void BuilderFrame::saveRomSettings()
     config->Write(group + "/output", outputText->GetValue());
     config->Write(group + "/optimized", buildType->GetSelection() == 1);
     config->Write(group + "/standalone", standaloneBox->GetValue());
+    config->Write(group + "/recordSessions", recordSessionsBox->GetValue());
     wxString extra, hidden;
     for (auto& r : extraRecords) extra += W(r) + "\n";
     for (auto& r : hiddenRecords) hidden += W(r) + "\n";
@@ -712,6 +723,7 @@ void BuilderFrame::updateState()
     outputText->Enable(!building && !rom.empty());
     buildType->Enable(!building);
     standaloneBox->Enable(!building && !rom.empty());
+    recordSessionsBox->Enable(!building && !rom.empty());
     if (targetBox) targetBox->Enable(!building);
 }
 
@@ -839,6 +851,7 @@ void BuilderFrame::onBuild(wxCommandEvent&)
     o.target = target;
     o.lto = buildType->GetSelection() == 1;
     o.standalone = standaloneBox->GetValue();
+    o.recordSessions = recordSessionsBox->GetValue();
     o.output = outputPath();
     long recorded = stats.total;
 

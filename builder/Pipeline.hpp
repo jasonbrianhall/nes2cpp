@@ -34,6 +34,9 @@ struct BuildOptions
     // (the converter's GameRom.cpp has the data); it exits with a warning if
     // it reaches code that wasn't translated
     bool standalone = false;
+    // Record every play session as a movie (<config>/<name>-sessions/), as
+    // starting points for tools/fuzz.py. Off: only --record records
+    bool recordSessions = false;
     int jobs = 0;                     // parallel compiles (0: number of CPUs)
 };
 

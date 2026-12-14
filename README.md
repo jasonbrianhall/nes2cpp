@@ -180,7 +180,8 @@ RAM. On Linux, macOS and DOS the warning is printed in the terminal once the
 game has closed; on Windows it's a message box. Code in RAM can only run in
 a normal build.
 
-Every session is recorded as a movie (DOS builds: only with `--record`)
+Every session is recorded as a movie (DOS builds, and builder builds without
+"Record every session" / `--record-sessions`: only with `--record`)
 (`~/.config/nes2cpp/<program>-sessions/<date>-<time>.fm2`; save states keep the
 recording up to them, and resets are in it). When the game stops, replay that movie in a normal
 build: it runs the same path, interprets the code that has no translation and

@@ -21,7 +21,12 @@
 //   GAME --movie run.fm2       (also with --headless: FRAMES 0 = the movie's length;
 //                              a replay logs the code it had to interpret, like play)
 //   GAME --record run.fm2      (record the session to this file; every session is
-//                              recorded anyway, to <config>/<game>-sessions/)
+//                              recorded anyway, to <config>/<game>-sessions/, unless
+//                              built with NES2CPP_NO_SESSIONS)
+//
+// NES2CPP_NO_SESSIONS: don't record every session to <config>/<game>-sessions/
+// (only --record records). The builder sets it unless "Record every session"
+// is on: the sessions are only useful as starting points for tools/fuzz.py.
 //
 // Standalone builds (NES2CPP_STANDALONE: make STANDALONE=1, nes2cpp build
 // --standalone) have no ROM embedded and no 6502 interpreter: the cartridge
@@ -225,8 +230,8 @@ static std::string playTracePath(const std::string& dir, const std::string& name
 
 // This session's movie: <dir><program>-sessions/<date>-<time>.fm2, one per
 // session, for --movie and tools/fuzz.py. (Not on DOS: no disk writes nobody
-// asked for there; --record still records.)
-#ifndef __DJGPP__
+// asked for there; --record still records. Nor with NES2CPP_NO_SESSIONS.)
+#if !defined(__DJGPP__) && !defined(NES2CPP_NO_SESSIONS)
 static std::string sessionMoviePath(const std::string& dir, const std::string& name)
 {
     std::string folder = dir + name + "-sessions";
@@ -1441,7 +1446,7 @@ int main(int argc, char** argv)
     // and tools/fuzz.py can go on from any point of it
     MovieRecorder recorder;
     std::string recordPath = recordFile ? recordFile : std::string();
-#ifndef __DJGPP__
+#if !defined(__DJGPP__) && !defined(NES2CPP_NO_SESSIONS)
     if (recordPath.empty() && !dataDir.empty()) recordPath = sessionMoviePath(dataDir, name);
 #endif
     if (!recordPath.empty())
@@ -1545,10 +1550,15 @@ int main(int argc, char** argv)
     }
     else if (!recordPath.empty() && !fe.recordingStopped.empty())
         recordNote = "This session isn't recorded: " + fe.recordingStopped + "\n";
-#if defined(__DJGPP__) && defined(NES2CPP_STANDALONE)
+#if defined(NES2CPP_STANDALONE) && (defined(__DJGPP__) || defined(NES2CPP_NO_SESSIONS))
     else if (recordPath.empty() && !engine.stopReason.empty())
+#ifdef __DJGPP__
         engine.stopReason += "\n\nTo get past this: play it again with --record GAME.FM2, replay that in a\n"
                              "normal build (no STANDALONE) with --movie GAME.FM2, then build again.";
+#else
+        engine.stopReason += "\n\nTo get past this: play it again with --record run.fm2, replay that in a\n"
+                             "normal build (no STANDALONE) with --movie run.fm2, then build again.";
+#endif
 #endif
 #ifdef _WIN32
     // (Windows builds have no console: say it in a message box)

@@ -25,11 +25,15 @@ static int usage()
                  "                     [--standalone]\n"
                  "       nes2cpp build game.nes [--name N] [--title T] [--icon F.ico] [--trace F ...]\n"
                  "                     [--no-auto-traces] [--ini F] [--target windows|native]\n"
-                 "                     [--standalone] [--lto] [-o OUTPUT.exe] [--work DIR] [-j N]\n"
+                 "                     [--standalone] [--record-sessions] [--lto] [-o OUTPUT.exe]\n"
+                 "                     [--work DIR] [-j N]\n"
                  "       nes2cpp hash game.nes      (the ROM's SHA-1 without its header)\n"
                  "--standalone: a fully converted game. The program has no ROM and no 6502\n"
                  "    interpreter: the graphics and data tables are built in (GameRom.cpp), and if\n"
-                 "    the game reaches code that wasn't translated, it exits with a warning.\n");
+                 "    the game reaches code that wasn't translated, it exits with a warning.\n"
+                 "--record-sessions: the game records every session as a movie\n"
+                 "    (<config>/<name>-sessions/), as starting points for tools/fuzz.py. Without\n"
+                 "    it, only GAME --record FILE records.\n");
     return 2;
 }
 
@@ -89,6 +93,7 @@ static int buildCommand(int argc, char** argv)
         }
         else if (a == "--lto") o.lto = true;
         else if (a == "--standalone") o.standalone = true;
+        else if (a == "--record-sessions") o.recordSessions = true;
         else if (a == "-o") o.output = next();
         else if (a == "--work") o.workDir = next();
         else if (a == "-j") o.jobs = std::atoi(next().c_str());
