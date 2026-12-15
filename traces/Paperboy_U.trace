@@ -1,4 +1,3 @@
-# nes2cpp code record: C = instruction, E = entry point (chunk, address), D = what data was used for, V = what a RAM byte holds, J = a call as it ran, A = RAM array indexes, T = CHR tile drawn (1 background, 2 sprite) and its colors (tools/trace2asm.py)
 C 0 8092
 C 0 8095
 C 0 809A
@@ -4084,3 +4083,4 @@ E 0 A929
 E 0 A993
 E 0 A9A8
 E 0 A9AB
+# nes2cpp code record: C = instruction, E = entry point (chunk, address), D = what data was used for, V = what a RAM byte holds, J = a call as it ran, A = RAM array indexes, T = CHR tile drawn (1 background, 2 sprite) and its colors (tools/trace2asm.py)
