@@ -1,3 +1,4 @@
+# nes2cpp code record: C = instruction, E = entry point (chunk, address)
 C 0 A000
 C 0 A003
 C 0 A006
@@ -2603,4 +2604,3 @@ E 7 E91E
 E 7 ECC3
 E 7 ECD5
 E 7 ECE6
-# nes2cpp code record: C = instruction, E = entry point (chunk, address)
