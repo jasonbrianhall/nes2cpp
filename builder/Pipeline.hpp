@@ -100,7 +100,15 @@ std::string binName(const std::string& name);          // file-safe name, as the
 std::string dataDirectory();
 std::string playTracePath(const std::string& name);    // <data dir>/<bin name>.trace (may not exist)
 std::string fuzzTracePath(const std::string& name);    // <data dir>/<bin name>.fuzz.trace (tools/fuzz.py)
-// game.trace next to the ROM and the played record, those that exist
+// "Super Mario Bros. (JU) (PRG0) [!]" -> "Super Mario Bros." (the builder's default name)
+std::string cleanTitle(const std::string& stemName);
+// The file names (without .trace) the ROM's game may have recorded under in the data
+// directory: the game names its record after its program file, and that is the
+// program name given, the ROM's file name (make's default) or the cleaned-up title
+// (the builder's default). The program name given comes first.
+std::vector<std::string> playedTraceNames(const std::string& rom, const std::string& name);
+// game.trace next to the ROM and the played and fuzzed records under any of those
+// names, those that exist
 std::vector<std::string> autoFoundTraces(const std::string& rom, const std::string& name);
 std::vector<std::string> readTraceList(const std::string& listFile);  // tools/playtraces.py format
 long countTraceInstructions(const std::string& trace);  // distinct "C chunk address" lines

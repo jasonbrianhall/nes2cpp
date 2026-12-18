@@ -37,24 +37,6 @@ namespace
 wxString W(const std::string& utf8) { return wxString::FromUTF8(utf8.c_str()); }
 std::string U(const wxString& s) { return std::string(s.utf8_str()); }
 
-// "Super Mario Bros. (JU) (PRG0) [!]" -> "Super Mario Bros."
-std::string cleanTitle(const std::string& stemName)
-{
-    std::string out;
-    int depth = 0;
-    for (char ch : stemName)
-    {
-        if (ch == '(' || ch == '[') depth++;
-        else if ((ch == ')' || ch == ']') && depth > 0) depth--;
-        else if (depth == 0) out += ch == '_' ? ' ' : ch;
-    }
-    std::string collapsed;
-    for (char ch : out)
-        if (!(ch == ' ' && (collapsed.empty() || collapsed.back() == ' '))) collapsed += ch;
-    while (!collapsed.empty() && collapsed.back() == ' ') collapsed.pop_back();
-    return collapsed.empty() ? stemName : collapsed;
-}
-
 // File name for the program: the Makefile's rule, without trailing dots
 std::string programFileName(const std::string& name)
 {
@@ -418,7 +400,7 @@ void BuilderFrame::makeControls()
                                 wxLC_REPORT | wxLC_SINGLE_SEL);
     recordList->AppendColumn("Record", wxLIST_FORMAT_LEFT, FromDIP(330));
     recordList->AppendColumn("Instructions", wxLIST_FORMAT_RIGHT, FromDIP(90));
-    recordList->AppendColumn("From", wxLIST_FORMAT_LEFT, FromDIP(150));
+    recordList->AppendColumn("From", wxLIST_FORMAT_LEFT, FromDIP(230));
     recRow->Add(recordList, 1, wxEXPAND);
     wxBoxSizer* recButtons = new wxBoxSizer(wxVERTICAL);
     addRecordButton = new wxButton(recBox->GetStaticBox(), ID_ADD_RECORD, "Add trace file...");
@@ -772,13 +754,16 @@ void BuilderFrame::refreshRecords()
     {
         std::string next = withoutExtension(rom) + ".trace";
         if (fileExists(next) && !hiddenRecords.count(next)) rows.push_back({next, "next to the ROM"});
-        std::string name = U(nameText->GetValue());
-        std::string played = playTracePath(programFileName(name.empty() ? stem(rom) : name));
-        if (!played.empty() && fileExists(played) && !hiddenRecords.count(played))
-            rows.push_back({played, "played (found automatically)"});
-        std::string fuzzed = fuzzTracePath(programFileName(name.empty() ? stem(rom) : name));
-        if (!fuzzed.empty() && fileExists(fuzzed) && !hiddenRecords.count(fuzzed))
-            rows.push_back({fuzzed, "fuzzed (found automatically)"});
+        std::string program = programName();
+        for (const std::string& n : playedTraceNames(rom, program))
+        {
+            std::string as = n == program ? std::string() : " as " + n;
+            std::string played = playTracePath(n), fuzzed = fuzzTracePath(n);
+            if (!played.empty() && fileExists(played) && !hiddenRecords.count(played))
+                rows.push_back({played, "played" + as + " (found automatically)"});
+            if (!fuzzed.empty() && fileExists(fuzzed) && !hiddenRecords.count(fuzzed))
+                rows.push_back({fuzzed, "fuzzed" + as + " (found automatically)"});
+        }
         for (auto& e : extraRecords)
             if (std::find_if(rows.begin(), rows.end(), [&](auto& r) { return r.first == e; }) == rows.end())
                 rows.push_back({e, fileExists(e) ? "added" : "added (missing)"});

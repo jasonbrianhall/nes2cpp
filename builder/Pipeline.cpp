@@ -396,16 +396,48 @@ bool findPython(std::vector<std::string>& command, std::string& version)
     return false;
 }
 
+std::string cleanTitle(const std::string& stemName)
+{
+    std::string out;
+    int depth = 0;
+    for (char ch : stemName)
+    {
+        if (ch == '(' || ch == '[') depth++;
+        else if ((ch == ')' || ch == ']') && depth > 0) depth--;
+        else if (depth == 0) out += ch == '_' ? ' ' : ch;
+    }
+    std::string collapsed;
+    for (char ch : out)
+        if (!(ch == ' ' && (collapsed.empty() || collapsed.back() == ' '))) collapsed += ch;
+    while (!collapsed.empty() && collapsed.back() == ' ') collapsed.pop_back();
+    return collapsed.empty() ? stemName : collapsed;
+}
+
+std::vector<std::string> playedTraceNames(const std::string& rom, const std::string& name)
+{
+    std::vector<std::string> out;
+    auto add = [&](const std::string& n) {
+        if (n.empty()) return;
+        std::string b = binName(n);
+        if (std::find(out.begin(), out.end(), b) == out.end()) out.push_back(b);
+        // the builder drops trailing dots from the program's file name
+        while (b.size() > 1 && b.back() == '.') b.pop_back();
+        if (std::find(out.begin(), out.end(), b) == out.end()) out.push_back(b);
+    };
+    add(name);
+    add(stem(rom));
+    add(cleanTitle(stem(rom)));
+    return out;
+}
+
 std::vector<std::string> autoFoundTraces(const std::string& rom, const std::string& name)
 {
     std::vector<std::string> out;
     std::string next = withoutExtension(rom) + ".trace";
     if (fileExists(next)) out.push_back(next);
-    std::string played = playTracePath(name);
-    if (!played.empty() && fileExists(played)) out.push_back(played);
-    // What tools/fuzz.py reached: <data dir>/<bin name>.fuzz.trace
-    std::string fuzzed = fuzzTracePath(name);
-    if (!fuzzed.empty() && fileExists(fuzzed)) out.push_back(fuzzed);
+    for (const std::string& n : playedTraceNames(rom, name))
+        for (const std::string& t : {playTracePath(n), fuzzTracePath(n)})
+            if (!t.empty() && fileExists(t) && std::find(out.begin(), out.end(), t) == out.end()) out.push_back(t);
     return out;
 }
 
