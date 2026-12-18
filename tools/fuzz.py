@@ -150,6 +150,20 @@ def read_trace(path):
     return code, lines
 
 
+def trace_rom(path):
+    """The SHA-256 of the ROM a record is for ("# rom sha256 HEX" in its header), or None."""
+    try:
+        with open(path) as f:
+            for line in f:
+                if not line.startswith('#'):
+                    break
+                if line.startswith('# rom sha256 '):
+                    return line.split()[3]
+    except OSError:
+        pass
+    return None
+
+
 def entered(code, target):
     return {c for c in code if c[0] == 'E' and c[2] == target}
 
@@ -172,6 +186,7 @@ class Fuzzer:
         self.found = {}                     # target -> movie path
         self.near_addrs = set()
         self.covered, self.lines = read_trace(self.trace_path)
+        self.rom_sha256 = trace_rom(self.trace_path)    # (else taken from the first run's record)
         # The pool: id -> {movie (bytes, buttons per frame), state (path or None),
         # frame (the state's frame: the movie's length), found, picked, near}
         self.pool = {}
@@ -244,6 +259,8 @@ class Fuzzer:
         if self.dirty:
             with open(self.trace_path + '.tmp', 'w') as f:
                 f.write("# nes2cpp code record (tools/fuzz.py): what generated controller input reached\n")
+                if self.rom_sha256:
+                    f.write("# rom sha256 %s\n" % self.rom_sha256)
                 for line in sorted(self.lines):
                     f.write(line + "\n")
             os.replace(self.trace_path + '.tmp', self.trace_path)
@@ -282,6 +299,8 @@ class Fuzzer:
                              errors='replace').stdout
         m = re.search(r'saved state to .* during frame (\d+)', out)
         code, lines = read_trace(trace)
+        if not self.rom_sha256:
+            self.rom_sha256 = trace_rom(trace)
         if save_state and m and os.path.isfile(state):
             return code, lines, state, int(m.group(1))
         return code, lines, None, None

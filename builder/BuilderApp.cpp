@@ -8,6 +8,7 @@
 #include <wx/wx.h>
 #include <wx/collpane.h>
 #include <wx/config.h>
+#include <wx/display.h>
 #include <wx/dnd.h>
 #include <wx/filehistory.h>
 #include <wx/fileconf.h>
@@ -161,7 +162,7 @@ private:
     wxFileHistory history;
 
     // the ROM being worked on
-    std::string rom, romKey;
+    std::string rom, romKey, romSha;             // romSha: SHA-256, to find the ROM's records
     RomInfo info;
     bool titleFollowsName = true;
     std::vector<std::string> extraRecords;      // added by hand
@@ -211,6 +212,7 @@ private:
     wxButton *buildButton, *playButton, *openOutputButton, *addRecordButton, *removeRecordButton;
     wxGauge* gauge;
     wxCollapsiblePane* details;
+    wxScrolledWindow* scroller;                 // everything, so a small screen can scroll
     wxTimer timer;
     bool updatingFields = false;
 
@@ -255,6 +257,7 @@ private:
     bool startTool(Tool tool, const std::vector<std::string>& args, const std::map<std::string, std::string>& env,
                    bool redirect);
     void showDetails();
+    void fitToScreen();
     void onTrace(wxCommandEvent&);
     void onFuzz(wxCommandEvent&);
     void onAsm(wxCommandEvent&);
@@ -302,6 +305,8 @@ BuilderFrame::BuilderFrame(const std::string& dir, const wxString& startRom)
 #endif
     makeControls();
     makeMenus();
+    fitToScreen();
+    Centre();
     SetDropTarget(new DropTarget(this));
     history.Load(*config);
     wxString lastTarget;
@@ -341,7 +346,9 @@ BuilderFrame::~BuilderFrame()
 
 void BuilderFrame::makeControls()
 {
-    wxPanel* panel = new wxPanel(this);
+    scroller = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL);
+    scroller->SetScrollRate(0, FromDIP(12));
+    wxWindow* panel = scroller;
     wxBoxSizer* top = new wxBoxSizer(wxVERTICAL);
     const int gap = FromDIP(6);
 
@@ -539,16 +546,12 @@ void BuilderFrame::makeControls()
     paneSizer->Add(logText, 1, wxEXPAND);
     pane->SetSizer(paneSizer);
     top->Add(details, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, gap);
-    details->Bind(wxEVT_COLLAPSIBLEPANE_CHANGED, [this](wxCollapsiblePaneEvent&) {
-        GetChildren().front()->Layout();
-        Fit();
-    });
+    details->Bind(wxEVT_COLLAPSIBLEPANE_CHANGED, [this](wxCollapsiblePaneEvent&) { fitToScreen(); });
 
-    panel->SetSizer(top);
+    scroller->SetSizer(top);
     wxBoxSizer* frameSizer = new wxBoxSizer(wxVERTICAL);
-    frameSizer->Add(panel, 1, wxEXPAND);
-    SetSizerAndFit(frameSizer);
-    SetMinSize(GetSize());
+    frameSizer->Add(scroller, 1, wxEXPAND);
+    SetSizer(frameSizer);
     CreateStatusBar();
 
     Bind(wxEVT_BUTTON, &BuilderFrame::onBrowseRom, this, ID_BROWSE_ROM);
@@ -659,6 +662,7 @@ void BuilderFrame::openRom(const std::string& path)
     rom = path;
     info = ri;
     romKey = romHash(path);
+    romSha = romSha256(path);
     romText->SetValue(W(path));
     std::string desc = format("%s (mapper %d), %d KB PRG, %d KB CHR%s", ri.mapperName.c_str(), ri.mapper, ri.prgKB,
                               ri.chrKB, ri.battery ? ", battery save" : "");
@@ -667,6 +671,7 @@ void BuilderFrame::openRom(const std::string& path)
     romInfo->SetForegroundColour(ri.supported ? wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT) : *wxRED);
     history.AddFileToHistory(W(path));
     history.Save(*config);
+    config->Write("/lastRomDir", W(dirName(path)));     // where Open ROM starts next time
     loadRomSettings();
     logText->Clear();
     gauge->SetValue(0);
@@ -685,7 +690,9 @@ void BuilderFrame::loadRomSettings()
     titleFollowsName = title == name;
     nameText->SetValue(name);
     titleText->SetValue(title);
-    outputText->SetValue(config->Read(group + "/output", ""));
+    // a ROM opened for the first time starts with the output folder last used
+    outputText->SetValue(config->HasEntry(group + "/output") ? config->Read(group + "/output", "")
+                                                             : config->Read("/lastOutputDir", ""));
     buildType->SetSelection(config->ReadBool(group + "/optimized", false) ? 1 : 0);
     standaloneBox->SetValue(config->ReadBool(group + "/standalone", false));
     recordSessionsBox->SetValue(config->ReadBool(group + "/recordSessions", false));
@@ -711,6 +718,7 @@ void BuilderFrame::saveRomSettings()
     config->Write(group + "/title", titleText->GetValue());
     config->Write(group + "/icon", iconText->GetValue());
     config->Write(group + "/output", outputText->GetValue());
+    config->Write("/lastOutputDir", outputText->GetValue());
     config->Write(group + "/optimized", buildType->GetSelection() == 1);
     config->Write(group + "/standalone", standaloneBox->GetValue());
     config->Write(group + "/recordSessions", recordSessionsBox->GetValue());
@@ -752,18 +760,8 @@ void BuilderFrame::refreshRecords()
     std::vector<std::pair<std::string, std::string>> rows;   // path, where from
     if (!rom.empty())
     {
-        std::string next = withoutExtension(rom) + ".trace";
-        if (fileExists(next) && !hiddenRecords.count(next)) rows.push_back({next, "next to the ROM"});
-        std::string program = programName();
-        for (const std::string& n : playedTraceNames(rom, program))
-        {
-            std::string as = n == program ? std::string() : " as " + n;
-            std::string played = playTracePath(n), fuzzed = fuzzTracePath(n);
-            if (!played.empty() && fileExists(played) && !hiddenRecords.count(played))
-                rows.push_back({played, "played" + as + " (found automatically)"});
-            if (!fuzzed.empty() && fileExists(fuzzed) && !hiddenRecords.count(fuzzed))
-                rows.push_back({fuzzed, "fuzzed" + as + " (found automatically)"});
-        }
+        for (const FoundTrace& t : findTraces(rom, programName(), romSha))
+            if (!hiddenRecords.count(t.path)) rows.push_back({t.path, t.from});
         for (auto& e : extraRecords)
             if (std::find_if(rows.begin(), rows.end(), [&](auto& r) { return r.first == e; }) == rows.end())
                 rows.push_back({e, fileExists(e) ? "added" : "added (missing)"});
@@ -898,7 +896,8 @@ void BuilderFrame::updateState()
 // ------------------------------------------------------------------ events
 void BuilderFrame::onBrowseRom(wxCommandEvent&)
 {
-    wxFileDialog dlg(this, "Open a NES ROM", rom.empty() ? "" : W(dirName(rom)), "", "NES ROMs (*.nes)|*.nes;*.NES",
+    wxString dir = rom.empty() ? config->Read("/lastRomDir", "") : W(dirName(rom));
+    wxFileDialog dlg(this, "Open a NES ROM", dir, "", "NES ROMs (*.nes)|*.nes;*.NES",
                      wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dlg.ShowModal() == wxID_OK) openRom(U(dlg.GetPath()));
 }
@@ -1059,8 +1058,7 @@ void BuilderFrame::buildFinished(const BuildResult& r)
         if (!cancelled && !details->IsExpanded())
         {
             details->Expand();
-            GetChildren().front()->Layout();
-            Fit();
+            fitToScreen();
         }
     }
     updateState();
@@ -1134,8 +1132,35 @@ void BuilderFrame::showDetails()
 {
     if (details->IsExpanded()) return;
     details->Expand();
-    GetChildren().front()->Layout();
-    Fit();
+    fitToScreen();
+}
+
+// The size everything needs, but no bigger than the screen the window is on:
+// what doesn't fit scrolls
+void BuilderFrame::fitToScreen()
+{
+    scroller->Layout();
+    wxSize want = scroller->GetSizer()->CalcMin();
+    int display = wxDisplay::GetFromWindow(this);
+    wxRect area = wxDisplay(display == wxNOT_FOUND ? 0u : (unsigned)display).GetClientArea();
+    // menu bar, status bar and the window's frame (not part of the client area)
+    wxSize extra = GetSize() - GetClientSize();
+    if (extra.y < FromDIP(40)) extra.y = FromDIP(40) + (GetStatusBar() ? GetStatusBar()->GetSize().y : 0);
+    wxSize size = want + extra;
+    if (size.y > area.height)
+    {
+        size.y = area.height;
+        size.x += wxSystemSettings::GetMetric(wxSYS_VSCROLL_X, this);
+    }
+    size.x = std::min(size.x, area.width);
+    SetMinSize(wxSize(std::min(size.x, FromDIP(480)), std::min(size.y, FromDIP(320))));
+    SetSize(size);
+    scroller->FitInside();
+    // keep it on the screen
+    wxPoint pos = GetPosition();
+    int x = std::max(area.x, std::min(pos.x, area.GetRight() - size.x + 1));
+    int y = std::max(area.y, std::min(pos.y, area.GetBottom() - size.y + 1));
+    if (x != pos.x || y != pos.y) Move(x, y);
 }
 
 bool BuilderFrame::startTool(Tool tool, const std::vector<std::string>& args,

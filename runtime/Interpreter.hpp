@@ -49,6 +49,10 @@ public:
     // colors" line per palette seen (up to MAX_TILE_PALETTES, first seen first)
     void tile(uint32_t index, uint8_t kind, const uint8_t colors[4]);
 
+    // The ROM the record is for (SHA-256, see Sha256.hpp), saved as "# rom sha256 HEX".
+    // If the file was made for another ROM (two games built under one name),
+    // it's moved aside to NAME-<its hash>.trace and this record starts empty.
+    void setRom(const std::string& sha256);
     bool hasChanges() const { return changed; }
     size_t added() const { return addedCount; }
     bool save();                          // when changed
@@ -58,6 +62,7 @@ private:
     static uint32_t key(int chunk, int address) { return ((uint32_t)chunk << 16) | (address & 0xffff); }
     std::string path;
     bool verbose;
+    std::string romSha256, fileRomSha256;   // set by setRom / read from the file
     std::set<uint32_t> code, entries;
     std::set<std::string> dataUses;       // "D ..." lines
     static constexpr size_t MAX_TILE_PALETTES = 8;

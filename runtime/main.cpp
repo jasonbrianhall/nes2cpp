@@ -84,6 +84,7 @@ extern const unsigned long kEmbeddedRomSize;
 #endif
 extern const char kGameTitle[];
 extern const char kRomName[];       // the ROM's file name (kGameTitle can be any TITLE)
+extern const char kRomSha256[];     // SHA-256 of the ROM after its iNES header (Sha256.hpp romSha256)
 
 enum Button : uint8_t { BTN_A = 0x80, BTN_B = 0x40, BTN_SELECT = 0x20, BTN_START = 0x10,
                         BTN_UP = 0x08, BTN_DOWN = 0x04, BTN_LEFT = 0x02, BTN_RIGHT = 0x01 };
@@ -1684,6 +1685,8 @@ int main(int argc, char** argv)
         codeLog.reset(new CodeLog(trace, true));
     else if (!headlessOut || movie)       // (a replay is for recording the code it reaches)
         codeLog.reset(new CodeLog(playTracePath(dataDir, name), false));
+    // the record says which ROM it's for, so the builder finds it whatever the program is called
+    if (codeLog) codeLog->setRom(kRomSha256);
     engine.codeLog = codeLog.get();
 
     if (headlessOut)

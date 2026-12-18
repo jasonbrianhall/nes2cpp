@@ -32,6 +32,12 @@ CodeLog::CodeLog(const std::string& p, bool v) : path(p), verbose(v)
         unsigned address;
         while (std::fgets(line, sizeof(line), f))
         {
+            char hash[80];
+            if (line[0] == '#' && std::sscanf(line, "# rom sha256 %70s", hash) == 1)
+            {
+                fileRomSha256 = hash;
+                continue;
+            }
             unsigned arrBase, arrMin, arrMax;
             char arrReg;
             if (line[0] == 'A' && std::sscanf(line, "A %x %c %u %u", &arrBase, &arrReg, &arrMin, &arrMax) == 4)
@@ -64,6 +70,35 @@ CodeLog::CodeLog(const std::string& p, bool v) : path(p), verbose(v)
     static bool registered = false;
     if (!registered) { std::atexit(saveActiveLog); registered = true; }
     activeLog = this;
+}
+
+void CodeLog::setRom(const std::string& sha256)
+{
+    romSha256 = sha256;
+    if (sha256.empty() || fileRomSha256.empty() || fileRomSha256 == sha256)
+    {
+        if (fileRomSha256 != sha256 && !sha256.empty() && !code.empty()) changed = true;   // stamp an old record
+        fileRomSha256 = sha256;
+        return;
+    }
+#ifndef __DJGPP__
+    // another ROM's record under this name: keep it (as NAME-<hash>.trace) and start over
+    std::string other = path;
+    size_t dot = other.rfind(".trace");
+    if (dot != std::string::npos && dot + 6 == other.size()) other = other.substr(0, dot);
+    other += "-" + fileRomSha256.substr(0, 12) + ".trace";
+    std::remove(other.c_str());
+    if (std::rename(path.c_str(), other.c_str()) == 0)
+        std::fprintf(stderr, "%s was for another ROM: moved to %s\n", path.c_str(), other.c_str());
+#endif
+    code.clear();
+    entries.clear();
+    dataUses.clear();
+    tiles.clear();
+    arrays.clear();
+    loaded = 0;
+    changed = false;
+    fileRomSha256 = sha256;
 }
 
 CodeLog::~CodeLog()
@@ -133,6 +168,7 @@ bool CodeLog::save()
     std::fprintf(f, "# nes2cpp code record: C = instruction, E = entry point (chunk, address), "
                     "D = what data was used for, V = what a RAM byte holds, J = a call as it ran, A = RAM array indexes, T = CHR tile drawn (1 background, 2 sprite) and its colors "
                     "(tools/trace2asm.py)\n");
+    if (!romSha256.empty()) std::fprintf(f, "# rom sha256 %s\n", romSha256.c_str());
     for (uint32_t k : code) std::fprintf(f, "C %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
     for (uint32_t k : entries) std::fprintf(f, "E %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
     for (const std::string& d : dataUses) std::fprintf(f, "%s\n", d.c_str());

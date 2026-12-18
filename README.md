@@ -236,7 +236,12 @@ window title and icon, and press Build. The code records are found by
 themselves (`game.trace` next to the ROM, and the one the built game writes
 while you play); more can be added with Add, by dropping them on the window,
 or on the command line (`nes2cpp-builder game.nes a.trace --trace b.trace`),
-e.g. a record a friend made by playing. After you play, the builder sees the new
+e.g. a record a friend made by playing. Records say which ROM they're for (`# rom
+sha256 HEX`: SHA-256 of the ROM after its iNES header), so the builder also finds
+every record in the settings folder made with this ROM, whatever the game was
+called when it was played, and never takes one made with another ROM. (A game
+that finds another ROM's record under its name moves it to `NAME-<hash>.trace`
+and starts a new one.) After you play, the builder sees the new
 code in the record and offers to build again. Settings are kept per ROM, by
 its SHA-1, in `builder.ini` in the settings folder.
 

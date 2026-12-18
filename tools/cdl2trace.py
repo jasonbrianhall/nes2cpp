@@ -26,6 +26,7 @@ still runs: the converted game interprets it and logs it for the next build.
 
 import argparse
 import contextlib
+import hashlib
 import os
 import sys
 
@@ -87,6 +88,9 @@ def main():
     tmp = a.out + "~"
     with open(tmp, 'w') as f:
         f.write(HEADER + "\n")
+        # which ROM it's for (as the recorder writes it): the builder matches records by it
+        with open(a.rom, 'rb') as romfile:
+            f.write("# rom sha256 %s\n" % hashlib.sha256(romfile.read()[16:]).hexdigest())
         for c, addr in sorted(all_code):
             f.write(f"C {c} {addr:04X}\n")
         for c, addr in sorted(all_entries):

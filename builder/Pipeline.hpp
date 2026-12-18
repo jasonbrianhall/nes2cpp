@@ -94,6 +94,9 @@ bool findPython(std::vector<std::string>& command, std::string& version);
 
 RomInfo readRomInfo(const std::string& rom);
 std::string romHash(const std::string& rom);           // SHA-1 after the iNES header ("" if unreadable)
+std::string romSha256(const std::string& rom);         // SHA-256 after the iNES header ("" if unreadable)
+// The ROM a code record is for: "# rom sha256 HEX" in its header ("" if it doesn't say)
+std::string traceRomSha256(const std::string& trace);
 std::string binName(const std::string& name);          // file-safe name, as the Makefile's BIN_NAME
 // Where a converted game keeps its settings and the code it had to interpret
 // (same rule as dataDirectory() in runtime/main.cpp)
@@ -107,9 +110,19 @@ std::string cleanTitle(const std::string& stemName);
 // program name given, the ROM's file name (make's default) or the cleaned-up title
 // (the builder's default). The program name given comes first.
 std::vector<std::string> playedTraceNames(const std::string& rom, const std::string& name);
-// game.trace next to the ROM and the played and fuzzed records under any of those
-// names, those that exist
-std::vector<std::string> autoFoundTraces(const std::string& rom, const std::string& name);
+struct FoundTrace
+{
+    std::string path;
+    std::string from;     // e.g. "next to the ROM", "played as Foo (found automatically)"
+};
+// The ROM's code records: game.trace next to the ROM, the played and fuzzed
+// records under any of playedTraceNames(), and every record in the data
+// directory that names this ROM's SHA-256 whatever it's called. A record
+// that names another ROM is never taken.
+// (romSha: romSha256(rom), if the caller has it already)
+std::vector<FoundTrace> findTraces(const std::string& rom, const std::string& name,
+                                   const std::string& romSha = std::string());
+std::vector<std::string> autoFoundTraces(const std::string& rom, const std::string& name);  // their paths
 std::vector<std::string> readTraceList(const std::string& listFile);  // tools/playtraces.py format
 long countTraceInstructions(const std::string& trace);  // distinct "C chunk address" lines
 std::string userCacheDir();                             // objects and generated files
