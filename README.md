@@ -106,7 +106,8 @@ Nearest, Sharp bilinear or Bilinear, and an xBRZ 2x-4x filter), the volume (apar
 from the system's) under Sound, Reset/Pause/Exit under Game. Ctrl+= and
 Ctrl+- change the volume, Ctrl+M mutes. The mouse pointer hides while you
 play and shows again when you move the mouse. The game pauses (and goes quiet) while its window is in the
-background; Game > Pause in Background turns that off. F5-F8 save the game state to slot 1-4, Ctrl+F5-F8 load it.
+background; Game > Pause in Background turns that off. F5-F8 save the game state to slot 1-4, Ctrl+F5-F8 load it;
+Game > Save State... and Load State... show each slot's picture and when it was saved.
 
 Rewind: Backspace (L1 on a pad) opens a menu of the last 5 minutes, one point a
 second (left/right 1 second, up/down 10, A to go back, B to cancel); `\` (R1)
@@ -114,6 +115,11 @@ jumps back about 5 seconds. Both can be changed in the Input menu, and
 `[rewind] interval_seconds` and `seconds` in `<program>.cfg` change how often and how
 far (MS-DOS keeps 1 minute, about 3 MB). Rewinding needs save states, so a
 build without them shows "No rewind in this build".
+
+Quitting saves where you are (slot 0, `<program>0.sav`), and the next start
+goes on from there; Game > Resume at Start turns that off (`[general]
+auto_resume`), and Reset starts the game over. Playing a movie (`--movie`)
+always starts from power-on.
 
 Settings and save states live in `~/.config/nes2cpp/` (or `$XDG_CONFIG_HOME/nes2cpp`):
 `<program>.cfg` and `<program>1.sav` ... `<program>4.sav`. A `<program>.cfg` left

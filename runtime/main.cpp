@@ -511,6 +511,16 @@ public:
     std::string cfgPath;
     std::string dataDir, name;            // save states: dataDir + name + slot
     int pendingSaveSlot = 0;              // waiting for the engine to make the state
+    // Resume at start ([general] auto_resume): quitting saves the game to
+    // slot 0 (<program>0.sav), and the next start goes on from there
+    bool autoResumeOn = true;
+    bool resumeChecked = false;           // (looked for slot 0 at the start)
+    bool quitSaving = false;              // quitting: the game runs to a safe point to be saved
+    uint64_t quitSaveFrom = 0;            // frame the quit save was asked at
+    bool movieMode = false;               // playing a movie: no resuming or saving at exit
+    int pendingLoadSlot = 0;              // picked in the Load State picker (done in checkRequests)
+    long long slotSavedAt[5] = {};        // the pickers: when slots 1-4 were saved (0: empty)
+    std::vector<uint16_t> slotThumb[5];   // and their pictures
     // Rewind: a state every second ([rewind] interval_seconds) for 5 minutes
     // ([rewind] seconds; DOS: 1 minute, for memory). About 50 KB each, so
     // 5 minutes is about 15 MB.
@@ -602,6 +612,7 @@ public:
             rewind.setLimits(every * 60, span / every);
         }
         soundMuted = settings.getInt("sound", "mute", 0) != 0;
+        autoResumeOn = settings.getInt("general", "auto_resume", 1) != 0;
 #ifndef __DJGPP__
         gui.setSoftwareCursor(false);     // the system pointer shows
 #endif
@@ -610,6 +621,13 @@ public:
     // ---- GuiHost
     std::string gameTitle() override { return kGameTitle; }
     void resetGame() override { resetRequested = true; isPaused = false; }
+    bool autoResume() override { return autoResumeOn; }
+    void setAutoResume(bool on) override
+    {
+        autoResumeOn = on;
+        settings.setInt("general", "auto_resume", on ? 1 : 0);
+        save();
+    }
     bool paused() override { return isPaused; }
     void setPaused(bool on) override { isPaused = on; }
     bool pauseInBackground() override { return pauseWhenInBackground; }
@@ -624,7 +642,7 @@ public:
     {
         backgroundPaused = !focused && pauseWhenInBackground;
     }
-    bool waiting() { return gui.active() || isPaused || backgroundPaused; }
+    bool waiting() { return (gui.active() || isPaused || backgroundPaused) && !quitSaving; }
     void quit() override { quitRequested = true; }
     InputConfig& input() override { return inputConfig; }
     void inputChanged() override
@@ -906,7 +924,12 @@ public:
     void finishSave()
     {
         std::vector<uint8_t> data;
-        if ((!pendingSaveSlot && !rewindSnapPending) || !engine.takeSavedState(data)) return;
+        if ((!pendingSaveSlot && !rewindSnapPending && !quitSaving) || !engine.takeSavedState(data)) return;
+        if (quitSaving)
+        {
+            writeSlot(0, data);
+            throw Engine::Quit{};
+        }
         if (rewindSnapPending)
         {
             // (made just before this frame was drawn: its picture goes with it)
@@ -924,22 +947,85 @@ public:
         if (!pendingSaveSlot) return;
         int slot = pendingSaveSlot;
         pendingSaveSlot = 0;
-        std::string path = statePath(dataDir, name, slot);
         uint32_t now = SDL_GetTicks();
-        if (writeFile(path, data))
-        {
+        if (writeSlot(slot, data))
             gui.showToast("State " + std::to_string(slot) + " saved", Gui::TOAST_SAVE, now);
-            // The recording so far goes with it, so loading it keeps the movie whole
-            std::string error;
-            if (recorder && !recorder->save(stateMoviePath(dataDir, name, slot), error))
-                std::fprintf(stderr, "%s\n", error.c_str());
-            if (!recorder) std::remove(stateMoviePath(dataDir, name, slot).c_str());
-        }
         else
-            gui.showToast("Can't write " + path, Gui::TOAST_ERROR, now);
+            gui.showToast("Can't write " + statePath(dataDir, name, slot), Gui::TOAST_ERROR, now);
+    }
+
+    // A slot's picture: next to its state, .thm for .sav (DOS: GAME1.THM)
+    std::string thumbPath(int slot)
+    {
+        std::string p = statePath(dataDir, name, slot);
+        return p.substr(0, p.size() - 4) + (p.compare(p.size() - 4, 4, ".SAV") == 0 ? ".THM" : ".thm");
+    }
+
+    void refreshStateInfo() override
+    {
+        for (int s = 1; s <= 4; s++)
+        {
+            slotSavedAt[s] = 0;
+            slotThumb[s].clear();
+            struct stat st;
+            if (stat(statePath(dataDir, name, s).c_str(), &st) != 0) continue;
+            slotSavedAt[s] = (long long)st.st_mtime;
+            RewindHistory::loadThumb(thumbPath(s), slotThumb[s]);
+        }
+    }
+    long long stateSavedAt(int slot) override { return slot >= 1 && slot <= 4 ? slotSavedAt[slot] : 0; }
+    const uint16_t* stateThumb(int slot) override
+    {
+        return slot >= 1 && slot <= 4 && !slotThumb[slot].empty() ? slotThumb[slot].data() : nullptr;
+    }
+    void useStateSlot(int slot, bool save) override
+    {
+        if (save) saveState(slot);
+        else pendingLoadSlot = slot;      // after the picker has closed: a load leaves the game code
+    }
+
+    // A state to its slot's file (0: the one quitting saves), with a picture
+    // of the screen (thumb: one made already, else the frame just drawn)
+    bool writeSlot(int slot, const std::vector<uint8_t>& data, const std::vector<uint16_t>* thumb = nullptr)
+    {
+        if (!writeFile(statePath(dataDir, name, slot), data)) return false;
+        std::vector<uint16_t> pic;
+        if (!thumb)
+        {
+#ifdef __DJGPP__
+            RewindHistory::makeThumb(engine.frameBuffer565(), pic);
+#else
+            RewindHistory::makeThumb(engine.frameBuffer(), pic);
+#endif
+            thumb = &pic;
+        }
+        RewindHistory::saveThumb(thumbPath(slot), *thumb);
+        // The recording so far goes with it, so loading it keeps the movie whole
+        std::string error;
+        if (recorder && !recorder->save(stateMoviePath(dataDir, name, slot), error))
+            std::fprintf(stderr, "%s\n", error.c_str());
+        if (!recorder) std::remove(stateMoviePath(dataDir, name, slot).c_str());
+        return true;
+    }
+
+    // ---- resume at start
+    bool canAutoSave() { return autoResumeOn && !movieMode && engine.saveStatesSupported() && !dataDir.empty(); }
+
+    // At the first frame: go on from slot 0 if quitting saved one
+    void resumeAtStart()
+    {
+        if (resumeChecked) return;
+        resumeChecked = true;
+        if (!canAutoSave() || !stateExists(0)) return;
+        loadSlot(0, "Resumed where you left off");   // doesn't return when it works
     }
 
     void loadState(int slot) override
+    {
+        loadSlot(slot, "State " + std::to_string(slot) + " loaded");
+    }
+
+    void loadSlot(int slot, const std::string& notice)
     {
         uint32_t now = SDL_GetTicks();
         std::vector<uint8_t> data;
@@ -951,7 +1037,7 @@ public:
         }
         pendingSaveSlot = 0;
         isPaused = false;
-        gui.showToast("State " + std::to_string(slot) + " loaded", Gui::TOAST_LOAD, now);
+        gui.showToast(notice, Gui::TOAST_LOAD, now);
         // Recording: go on from the state's own recording; without one, the
         // movie can't reach this state from power-on, so recording stops
         MovieRecorder before;
@@ -968,7 +1054,8 @@ public:
         if (!engine.loadState(data, error))     // doesn't return when it works
         {
             rewindClearPending = false;
-            gui.showToast("State " + std::to_string(slot) + ": " + error, Gui::TOAST_ERROR, now);
+            gui.showToast(slot == 0 ? "Couldn't resume (" + error + "); starting over"
+                                    : "State " + std::to_string(slot) + ": " + error, Gui::TOAST_ERROR, now);
             if (recorder) *recorder = before;
         }
     }
@@ -1280,8 +1367,35 @@ public:
     // Leave the game code if a menu choice asked for it
     void checkRequests()
     {
-        if (quitRequested) throw Engine::Quit{};
+        if (quitRequested)
+        {
+            // Resume at start: let the game run to a safe point to be saved
+            // (finishSave() quits then), a frame or two
+            if (!quitSaving && canAutoSave())
+            {
+                quitSaving = true;
+                quitSaveFrom = engine.frameCount();
+                rewindSnapPending = false;
+                pendingSaveSlot = 0;
+                engine.requestSaveState();
+            }
+            if (!quitSaving) throw Engine::Quit{};
+            if (engine.frameCount() > quitSaveFrom + 30)
+            {
+                // Never got there: the newest rewind point will do
+                if (rewind.count())
+                    writeSlot(0, rewind.at(rewind.count() - 1).state, &rewind.at(rewind.count() - 1).thumb);
+                throw Engine::Quit{};
+            }
+            return;
+        }
         if (rewindRequest >= 0) doRewind();
+        if (pendingLoadSlot)
+        {
+            int slot = pendingLoadSlot;
+            pendingLoadSlot = 0;
+            loadState(slot);              // doesn't return when it works
+        }
         if (resetRequested)
         {
             resetRequested = false;
@@ -1560,6 +1674,7 @@ int main(int argc, char** argv)
     std::unique_ptr<FrontEnd> fePtr(new FrontEnd(engine, configPath(dataDir, programName(argv[0])),
                                                  oldConfigPath(argv[0]), dataDir, name));
     FrontEnd& fe = *fePtr;
+    fe.movieMode = movie != nullptr;   // a movie starts from power-on: no resuming
 
 #ifdef __DJGPP__
     (void)scale;
@@ -1657,6 +1772,7 @@ int main(int argc, char** argv)
             nextFrame = SDL_GetPerformanceCounter() / frequency;
         }
 
+        fe.resumeAtStart();
         fe.rewindFrame();
         uint64_t f = engine.frameCount();
         uint8_t pad0, pad1;
@@ -1697,7 +1813,7 @@ int main(int argc, char** argv)
         }
         fe.updateZapper(true);
         fe.present();
-        pushAudio(engine.audio(), audioOn, fe.audioGain());
+        pushAudio(engine.audio(), audioOn && !fe.quitSaving, fe.audioGain());
 
         // Pace to 60.1 Hz
         nextFrame += frameSeconds;

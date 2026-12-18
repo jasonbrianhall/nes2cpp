@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <string>
 #include <vector>
 
 class RewindHistory
@@ -57,6 +58,11 @@ public:
     // The 256x240 picture at THUMB_W x THUMB_H, from ARGB8888 or RGB565
     static void makeThumb(const uint32_t* picture, std::vector<uint16_t>& out);
     static void makeThumb(const uint16_t* picture, std::vector<uint16_t>& out);
+
+    // Thumbnail files (save-state slots keep one next to them): the
+    // THUMB_W x THUMB_H RGB565 picture as it is in memory
+    static bool saveThumb(const std::string& path, const std::vector<uint16_t>& thumb);
+    static bool loadThumb(const std::string& path, std::vector<uint16_t>& thumb);
 
 private:
     std::deque<Snapshot> snaps;

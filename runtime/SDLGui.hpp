@@ -55,9 +55,21 @@ public:
     virtual int rewindAge(size_t) { return 0; }     // seconds ago
     virtual void rewindTo(size_t) {}                // index rewindCount(): stay
 
+    // Save the game when quitting, and carry on from there when it's
+    // started again
+    virtual bool autoResume() { return false; }
+    virtual void setAutoResume(bool) {}
     virtual void saveState(int) {}
     virtual void loadState(int) {}
     virtual bool stateExists(int) { return false; }
+    // Save/load state pickers: slot s (1-4) saved at (seconds since 1970,
+    // 0 = empty) and its picture (128x120 RGB565, or null); read again when
+    // a picker opens. useStateSlot: the slot picked.
+    virtual void refreshStateInfo() {}
+    virtual long long stateSavedAt(int) { return 0; }
+    virtual const uint16_t* stateThumb(int) { return nullptr; }
+    virtual void useStateSlot(int slot, bool save) { if (save) saveState(slot); else loadState(slot); }
+
 
     virtual int videoModeCount() = 0;
     virtual std::string videoModeName(int index) = 0;

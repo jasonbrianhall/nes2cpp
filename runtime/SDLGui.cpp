@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -841,6 +842,135 @@ private:
     int stripY = 0;
 };
 
+// --- save/load state: the four slots with their pictures and when they were saved
+static std::string savedAtText(long long t)
+{
+    time_t tt = (time_t)t, now = time(nullptr), yest = now - 24 * 3600;
+    struct tm when = *localtime(&tt), today = *localtime(&now), yesterday = *localtime(&yest);
+    char clock[16], date[24];
+    int hour = when.tm_hour % 12;
+    snprintf(clock, sizeof(clock), "%d:%02d %s", hour ? hour : 12, when.tm_min, when.tm_hour < 12 ? "AM" : "PM");
+    static const char* const months[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    const char* mon = months[(when.tm_mon % 12 + 12) % 12];
+    if (when.tm_year == today.tm_year && when.tm_yday == today.tm_yday) return std::string("Today ") + clock;
+    if (when.tm_year == yesterday.tm_year && when.tm_yday == yesterday.tm_yday) return std::string("Yesterday ") + clock;
+    if (when.tm_year == today.tm_year) snprintf(date, sizeof(date), "%s %d %s", mon, when.tm_mday, clock);
+    else snprintf(date, sizeof(date), "%s %d %d", mon, when.tm_mday, when.tm_year + 1900);
+    return date;
+}
+
+class StateSlotsDialog : public GuiDialog
+{
+public:
+    StateSlotsDialog(Gui& g, bool save) : GuiDialog(g, save ? "Save State" : "Load State", 248, 216), saving(save)
+    {
+        gui.host.refreshStateInfo();
+        // Loading: the newest save. Saving: the first empty slot, else the oldest.
+        long long best = 0;
+        for (int s = 1; s <= 4; s++) {
+            long long t = gui.host.stateSavedAt(s);
+            if (saving) {
+                if (!t) { cur = s; break; }
+                if (s == 1 || t < best) { best = t; cur = s; }
+            } else if (t > best) { best = t; cur = s; }
+        }
+    }
+
+    void draw(uint32_t) override
+    {
+        // pictures as big as the visible lines allow (MS-DOS shows 200)
+        int avail = guiBottom() - guiTop() - BAR_H - 2;
+        th = std::max(40, std::min(80, (avail - 16 - 12 - 2 * 16) / 2));
+        tw = th * 16 / 15;
+        h = 16 + 2 * (th + 16) + 12;
+        place();
+        window(x, y, w, h, title);
+        int cw = (w - 18) / 2;
+        for (int s = 1; s <= 4; s++) {
+            int cx, cy;
+            cell(s, cx, cy);
+            long long t = gui.host.stateSavedAt(s);
+            bool sel = s == cur, usable = saving || t;
+            fill(cx, cy, cw, th + 15, sel ? C_TITLE : C_FACE);
+            int px = cx + (cw - tw) / 2, py = cy + 2;
+            bevel(px - 1, py - 1, tw + 2, th + 2, false);
+            const uint16_t* pic = t ? gui.host.stateThumb(s) : nullptr;
+            if (pic) blit(px, py, tw, th, pic, 128, 120);
+            else {
+                fill(px, py, tw, th, rgb(48, 48, 64));
+                const char* e = t ? "No picture" : "Empty";
+                text(px + (tw - textWidth(e)) / 2, py + th / 2 - 4, e, rgb(160, 160, 176));
+            }
+            // slot number in the corner
+            fill(px, py, 9, 10, sel ? C_ACCENT : C_TITLE);
+            text(px + 2, py + 1, std::to_string(s), C_WHITE);
+            std::string when = t ? savedAtText(t) : "Empty";
+            text(cx + (cw - textWidth(when)) / 2, py + th + 2, fitText(when, cw - 2),
+                 sel ? C_WHITE : (usable ? C_TEXT : C_GRAY));
+        }
+        const char* hint = saving ? "Arrows/1-4, Enter: save  Esc: back" : "Arrows/1-4, Enter: load  Esc: back";
+        text(x + (w - textWidth(hint)) / 2, y + h - 11, hint, C_GRAY);
+    }
+
+    DialogResult handle(const GuiEvent& e, uint32_t) override
+    {
+        switch (e.type) {
+            case GuiEvent::KeyDown:
+                switch (e.scancode) {
+                    case SDL_SCANCODE_ESCAPE: return DialogResult::Close;
+                    case SDL_SCANCODE_LEFT: if (cur == 2 || cur == 4) cur--; break;
+                    case SDL_SCANCODE_RIGHT: if (cur == 1 || cur == 3) cur++; break;
+                    case SDL_SCANCODE_UP: if (cur > 2) cur -= 2; break;
+                    case SDL_SCANCODE_DOWN: if (cur < 3) cur += 2; break;
+                    case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE:
+                        return choose(cur);
+                    case SDL_SCANCODE_1: case SDL_SCANCODE_2: case SDL_SCANCODE_3: case SDL_SCANCODE_4:
+                        return choose(e.scancode - SDL_SCANCODE_1 + 1);
+                    default: break;
+                }
+                break;
+            case GuiEvent::MouseMove:
+                if (int s = slotAt(e.x, e.y)) cur = s;
+                break;
+            case GuiEvent::MouseDown:
+                if (e.button == 3) return DialogResult::Close;
+                if (int s = slotAt(e.x, e.y)) return choose(s);
+                break;
+            default: break;
+        }
+        return DialogResult::Keep;
+    }
+
+private:
+    bool saving;
+    int cur = 1;
+    int tw = 85, th = 80;
+    void cell(int s, int& cx, int& cy) const
+    {
+        int cw = (w - 18) / 2;
+        cx = x + 6 + ((s - 1) % 2) * (cw + 6);
+        cy = y + 15 + ((s - 1) / 2) * (th + 16);
+    }
+    int slotAt(int px, int py) const
+    {
+        int cw = (w - 18) / 2;
+        for (int s = 1; s <= 4; s++) {
+            int cx, cy;
+            cell(s, cx, cy);
+            if (inside(px, py, cx, cy, cw, th + 15)) return s;
+        }
+        return 0;
+    }
+    DialogResult choose(int s)
+    {
+        cur = s;
+        if (!saving && !gui.host.stateSavedAt(s)) return DialogResult::Keep;   // empty: nothing to load
+        gui.host.useStateSlot(s, saving);
+        return DialogResult::CloseGui;
+    }
+};
+
 // --- about / keys
 class AboutDialog : public GuiDialog
 {
@@ -890,9 +1020,8 @@ private:
 
 // ---------------------------------------------------------------- menus
 enum MenuId {
-    M_RESET = 1, M_PAUSE, M_EXIT, M_BGPAUSE,
-    M_SAVE1, M_SAVE2, M_SAVE3, M_SAVE4,
-    M_LOAD1, M_LOAD2, M_LOAD3, M_LOAD4,
+    M_RESET = 1, M_PAUSE, M_EXIT, M_BGPAUSE, M_AUTORESUME,
+    M_SAVEPICK, M_LOADPICK,
     M_VIDEO, M_SCALE, M_SMOOTH, M_FILTER,
     M_INPUT1, M_INPUT2, M_ZAPPER,
     M_VOLUP, M_VOLDOWN, M_MUTE,
@@ -910,16 +1039,10 @@ static const std::vector<Menu>& menus()
 #ifndef __DJGPP__
                     { "Pause in Background", "", M_BGPAUSE },
 #endif
+                    { "Resume at Start", "", M_AUTORESUME },
                     { nullptr, nullptr, 0 },
-                    { "Save State 1", "F5", M_SAVE1 },
-                    { "Save State 2", "F6", M_SAVE2 },
-                    { "Save State 3", "F7", M_SAVE3 },
-                    { "Save State 4", "F8", M_SAVE4 },
-                    { nullptr, nullptr, 0 },
-                    { "Load State 1", "Ctrl+F5", M_LOAD1 },
-                    { "Load State 2", "Ctrl+F6", M_LOAD2 },
-                    { "Load State 3", "Ctrl+F7", M_LOAD3 },
-                    { "Load State 4", "Ctrl+F8", M_LOAD4 },
+                    { "Save State...", "F5-F8", M_SAVEPICK },
+                    { "Load State...", "Ctrl+F5-F8", M_LOADPICK },
                     { nullptr, nullptr, 0 },
                     { "Exit", "Alt+X", M_EXIT } } },
         { "Video", { { "Display Mode...", "", M_VIDEO },
@@ -953,13 +1076,13 @@ static const char* itemKeys(const MenuItem& it, GuiHost& host)
         return v ? v : "";
     }
     if (it.id == M_BGPAUSE) return host.pauseInBackground() ? "On" : "Off";
+    if (it.id == M_AUTORESUME) return host.autoResume() ? "On" : "Off";
     if (it.id == M_VOLUP || it.id == M_VOLDOWN) {
         static char pct[8];
         std::snprintf(pct, sizeof(pct), "%d%%", host.volume());
         return it.id == M_VOLUP ? pct : it.keys;
     }
     if (it.id == M_MUTE) return host.muted() ? "On" : "Off";
-    if (it.id >= M_LOAD1 && it.id <= M_LOAD4 && !host.stateExists(it.id - M_LOAD1 + 1)) return "empty";
     if (it.id == M_ZAPPER) {
         switch (host.zapperSetting()) {
             case 1: return "On";
@@ -1135,14 +1258,14 @@ void Gui::runMenuItem(int menu, int item)
         case M_RESET: host.resetGame(); close(); break;
         case M_PAUSE: host.setPaused(!host.paused()); close(); break;
         case M_BGPAUSE: host.setPauseInBackground(!host.pauseInBackground()); break;
-        case M_SAVE1: case M_SAVE2: case M_SAVE3: case M_SAVE4:
-            close();                      // the game runs on to a safe point and saves
-            host.saveState(it.id - M_SAVE1 + 1);
+        case M_AUTORESUME:
+            // the menu stays open to show it
+            host.setAutoResume(!host.autoResume());
+            openMenu = menu;
+            hotItem = item;
             break;
-        case M_LOAD1: case M_LOAD2: case M_LOAD3: case M_LOAD4:
-            close();                      // close first: a successful load doesn't come back here
-            host.loadState(it.id - M_LOAD1 + 1);
-            break;
+        case M_SAVEPICK: dialog.reset(new StateSlotsDialog(*this, true)); break;
+        case M_LOADPICK: dialog.reset(new StateSlotsDialog(*this, false)); break;
         case M_VIDEO: dialog.reset(new VideoDialog(*this)); break;
         case M_SCALE: case M_SMOOTH: case M_FILTER:
             // next choice; the menu stays open to show it
