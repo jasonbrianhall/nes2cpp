@@ -108,6 +108,8 @@ Ctrl+- change the volume, Ctrl+M mutes. The mouse pointer hides while you
 play and shows again when you move the mouse. The game pauses (and goes quiet) while its window is in the
 background; Game > Pause in Background turns that off. F5-F8 save the game state to slot 1-4, Ctrl+F5-F8 load it;
 Game > Save State... and Load State... show each slot's picture and when it was saved.
+Hold Tab to fast-forward (Game > Fast Forward: 2x, 3x, 4x or Max; a pad button can be set with
+`[input] fast_forward_joy`).
 
 Rewind: Backspace (L1 on a pad) opens a menu of the last 5 minutes, one point a
 second (left/right 1 second, up/down 10, A to go back, B to cancel); `\` (R1)

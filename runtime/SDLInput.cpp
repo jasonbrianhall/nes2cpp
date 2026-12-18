@@ -133,6 +133,26 @@ int InputConfig::joystickIndexFromID(SDL_JoystickID id) const
     return -1;
 }
 
+bool InputConfig::joyButtonHeld(int j, int b) const
+{
+    if (j < 0 || j >= joyCount || !joy[j] || b < 0 || b >= SDL_JoystickNumButtons(joy[j])) return false;
+    return SDL_JoystickGetButton(joy[j], b) != 0;
+}
+
+bool InputConfig::keyIs(int scancode, int b) const
+{
+    if (b < 0 || b >= INPUT_BINDINGS || scancode <= 0) return false;
+    return player[0].key[b] == scancode || player[1].key[b] == scancode;
+}
+
+bool InputConfig::joyButtonIs(int j, int button, int b) const
+{
+    if (b < 0 || b >= INPUT_BINDINGS || j < 0 || button < 0) return false;
+    for (int p = 0; p < 2; p++)
+        if (player[p].joystick == j && player[p].joyButton[b] == button) return true;
+    return false;
+}
+
 void InputConfig::held(int p, const Uint8* keys, bool held[INPUT_BINDINGS]) const
 {
     const PlayerInput& in = player[p];

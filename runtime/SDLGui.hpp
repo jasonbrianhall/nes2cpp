@@ -57,6 +57,9 @@ public:
 
     // Save the game when quitting, and carry on from there when it's
     // started again
+    // Fast forward (hold Tab): 2, 3 or 4 times as fast, or 0 for as fast as it goes
+    virtual int fastForwardSpeed() { return 3; }
+    virtual void setFastForwardSpeed(int) {}
     virtual bool autoResume() { return false; }
     virtual void setAutoResume(bool) {}
     virtual void saveState(int) {}
@@ -130,6 +133,8 @@ public:
 
     // "Paused" label while the game is paused with the menus closed
     void setPausedLabel(bool on) { pausedLabel = on; }
+    // Fast forward running: its speed ("3x", "Max"), empty when it isn't
+    void setFastForwardLabel(const std::string& s) { ffLabel = s; }
 
     // Short on-screen notice for save/load state ("State 1 saved"), shown
     // for a couple of seconds with an icon and a shrinking time bar
@@ -170,6 +175,7 @@ private:
     uint32_t lastMouseMove = 0;
     bool mouseSeen = false;
     bool pausedLabel = false;
+    std::string ffLabel;
     bool zapperMode = false;
     bool softwareCursor = true;
     std::string toastText;

@@ -514,6 +514,13 @@ public:
     // Resume at start ([general] auto_resume): quitting saves the game to
     // slot 0 (<program>0.sav), and the next start goes on from there
     bool autoResumeOn = true;
+    // Fast forward while Tab (or [input] fast_forward_joy, a button of player
+    // 1's joystick) is held: [general] fast_forward_speed 2-4 times, 0 = as
+    // fast as it goes
+    int ffSpeed = 3;
+    int ffJoyButton = -1;
+    unsigned ffCount = 0;                 // frames run fast (every ffSpeed-th is shown)
+    double ffShown = 0;                   // Max: when a frame was last shown
     bool resumeChecked = false;           // (looked for slot 0 at the start)
     bool quitSaving = false;              // quitting: the game runs to a safe point to be saved
     uint64_t quitSaveFrom = 0;            // frame the quit save was asked at
@@ -533,6 +540,7 @@ public:
     std::vector<uint16_t> rewindNowThumb; // the screen when the rewind menu opened
     bool rewindWasHeld[2][INPUT_BINDINGS] = {}, rewindPadWas[2][INPUT_BINDINGS] = {};
     uint32_t rewindRepeatAt = 0;
+    bool rewindMenuPressed = false, rewindQuickPressed = false;   // seen as events (quick taps)
     // Battery RAM: what's in the .sav file now, and when it was last compared
     std::vector<uint8_t> batterySaved;
     uint32_t batteryChecked = 0;
@@ -613,6 +621,9 @@ public:
         }
         soundMuted = settings.getInt("sound", "mute", 0) != 0;
         autoResumeOn = settings.getInt("general", "auto_resume", 1) != 0;
+        ffSpeed = settings.getInt("general", "fast_forward_speed", 3);
+        if (ffSpeed != 0 && (ffSpeed < 2 || ffSpeed > 4)) ffSpeed = 3;
+        ffJoyButton = settings.getInt("input", "fast_forward_joy", -1);
 #ifndef __DJGPP__
         gui.setSoftwareCursor(false);     // the system pointer shows
 #endif
@@ -621,6 +632,21 @@ public:
     // ---- GuiHost
     std::string gameTitle() override { return kGameTitle; }
     void resetGame() override { resetRequested = true; isPaused = false; }
+    int fastForwardSpeed() override { return ffSpeed; }
+    void setFastForwardSpeed(int v) override
+    {
+        ffSpeed = v;
+        settings.setInt("general", "fast_forward_speed", v);
+        save();
+    }
+    bool fastForwardHeld()
+    {
+        if (waiting()) return false;
+        int count = 0;
+        const Uint8* keys = SDL_GetKeyboardState(&count);
+        bool tab = SDL_SCANCODE_TAB < count && keys[SDL_SCANCODE_TAB] && !shortcutHeld[SDL_SCANCODE_TAB];
+        return tab || inputConfig.joyButtonHeld(inputConfig.player[0].joystick, ffJoyButton);
+    }
     bool autoResume() override { return autoResumeOn; }
     void setAutoResume(bool on) override
     {
@@ -1151,7 +1177,12 @@ public:
             if (ge.ctrl && sc >= 0 && sc < SDL_NUM_SCANCODES) shortcutHeld[sc] = true;
             if (alt && sc == SDL_SCANCODE_X) { quitRequested = true; break; }
             if (gui.active()) gui.handle(ge, now);
-            else if (!event.key.repeat) hotkey(sc, ge.ctrl, alt);
+            else if (!event.key.repeat)
+            {
+                if (!ge.ctrl && inputConfig.keyIs(sc, REWIND_MENU)) rewindMenuPressed = true;
+                if (!ge.ctrl && inputConfig.keyIs(sc, REWIND_QUICK)) rewindQuickPressed = true;
+                hotkey(sc, ge.ctrl, alt);
+            }
             break;
         }
 #if SDL_MAJOR_VERSION >= 3
@@ -1219,6 +1250,12 @@ public:
                 ge.joystick = inputConfig.joystickIndexFromID(event.jbutton.which);
                 ge.button = event.jbutton.button;
                 if (ge.joystick >= 0) gui.handle(ge, now);
+            }
+            else
+            {
+                int j = inputConfig.joystickIndexFromID(event.jbutton.which);
+                if (inputConfig.joyButtonIs(j, event.jbutton.button, REWIND_MENU)) rewindMenuPressed = true;
+                if (inputConfig.joyButtonIs(j, event.jbutton.button, REWIND_QUICK)) rewindQuickPressed = true;
             }
             break;
         default:
@@ -1357,9 +1394,10 @@ public:
         }
         else if (!gui.active())
         {
-            if (pressed(held, rewindWasHeld, REWIND_MENU)) openRewindMenu();
-            else if (pressed(held, rewindWasHeld, REWIND_QUICK)) quickRewind();
+            if (pressed(held, rewindWasHeld, REWIND_MENU) || rewindMenuPressed) openRewindMenu();
+            else if (pressed(held, rewindWasHeld, REWIND_QUICK) || rewindQuickPressed) quickRewind();
         }
+        rewindMenuPressed = rewindQuickPressed = false;
         std::memcpy(rewindWasHeld, held, sizeof(held));
         std::memcpy(rewindPadWas, pad, sizeof(pad));
     }
@@ -1812,14 +1850,32 @@ int main(int argc, char** argv)
             else fe.recorder->frame(f, pad0, pad1);
         }
         fe.updateZapper(true);
-        fe.present();
+        // Fast forward: the frames come faster and only about 60 a second are
+        // shown. (The sound can't keep up and drops out: pushAudio() keeps it
+        // from falling behind.)
+        bool ff = fe.fastForwardHeld();
+        double now = SDL_GetPerformanceCounter() / frequency;
+        bool show = true;
+        if (ff)
+        {
+            fe.gui.setFastForwardLabel(fe.ffSpeed > 0 ? std::to_string(fe.ffSpeed) + "x" : "Max");
+            if (fe.ffSpeed > 0) show = ++fe.ffCount % (unsigned)fe.ffSpeed == 0;
+            else show = now - fe.ffShown >= frameSeconds;
+        }
+        else
+            fe.gui.setFastForwardLabel("");
+        if (show) { fe.present(); fe.ffShown = now; }
         pushAudio(engine.audio(), audioOn && !fe.quitSaving, fe.audioGain());
 
-        // Pace to 60.1 Hz
-        nextFrame += frameSeconds;
-        double now = SDL_GetPerformanceCounter() / frequency;
-        if (nextFrame > now) SDL_Delay((Uint32)((nextFrame - now) * 1000.0));
-        else if (now - nextFrame > frameSeconds * 5) nextFrame = now;
+        // Pace to 60.1 Hz (fast forward: that many times as fast, or not at all)
+        if (ff && fe.ffSpeed <= 0) nextFrame = now;
+        else
+        {
+            nextFrame += ff ? frameSeconds / fe.ffSpeed : frameSeconds;
+            now = SDL_GetPerformanceCounter() / frequency;
+            if (nextFrame > now) SDL_Delay((Uint32)((nextFrame - now) * 1000.0));
+            else if (now - nextFrame > frameSeconds * 5) nextFrame = now;
+        }
     };
 
     try { engine.run(); } catch (const Engine::Quit&) {}

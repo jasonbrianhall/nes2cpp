@@ -51,6 +51,12 @@ public:
     std::string joystickName(int index) const;
     // Joystick number (0, 1, ...) for an SDL joystick instance ID, or -1
     int joystickIndexFromID(SDL_JoystickID id) const;
+    // Button b of joystick j held (false when there's no such joystick)
+    bool joyButtonHeld(int j, int b) const;
+    // Is a key press (SDL scancode) or joystick j's button press binding b
+    // of either player? For presses too short to be seen held at a frame.
+    bool keyIs(int scancode, int b) const;
+    bool joyButtonIs(int j, int button, int b) const;
 
     // Current state of player p's NES buttons, from the keyboard state and
     // the joysticks.
