@@ -372,9 +372,6 @@ struct Disassembler
     std::map<int64_t, std::set<std::string>> dataUses;   // (chunk, addr) -> what the recorder saw it used as
     std::map<long, int> tileUses;                         // CHR tile -> 1 background, 2 sprite
     std::set<int64_t> sureEntries;                        // vectors, [code] entries, the code record's
-    // MMC3: tables in a switchable window whose bank wasn't known where read
-    // (chunk, addr of the reader, lo base, hi base, adjust, size)
-    std::set<std::tuple<int, int, int, int, int, int>> farTables;
     std::unordered_set<int64_t> touch;                    // code that can reach a bank register store
     size_t touchSize = (size_t)-1;
 
@@ -609,11 +606,6 @@ struct Disassembler
             findMmc3Mode();
             findBanks();
             run();
-            if (code.size() == before)
-            {
-                guessBanks();
-                run();
-            }
             if (code.size() == before) return;
         }
     }
@@ -917,69 +909,6 @@ struct Disassembler
         }
     }
 
-    // Do the bytes at (chunk, addr) read as code? Every opcode valid (no
-    // BRK), staying in its window, until an RTS/RTI/JMP or count of them
-    bool looksLikeCode(int chunk, int addr, int count = 24)
-    {
-        int zero = -1;              // the Z flag, when an immediate load set it
-        for (int n = 0; n < count; n++)
-        {
-            if (!rom.addrOk(chunk, addr) || !isOpcode(rom.byte(chunk, addr))) return false;
-            Ins ins(rom, chunk, addr);
-            if (ins.name == "brk" || !rom.sameWindow(addr, ins.next() - 1)) return false;
-            if (isBranch(ins.name) && !rom.sameWindow(addr, ins.branchTarget())) return false;
-            if ((ins.name == "beq" || ins.name == "bne") && zero >= 0)
-            {
-                // ldx #0 / beq: always taken (or never)
-                addr = (zero == 1) == (ins.name == "beq") ? ins.branchTarget() : ins.next();
-                zero = -1;
-                continue;
-            }
-            zero = oneOf(ins.name, {"lda", "ldx", "ldy"}) && ins.mode == IMM ? (ins.lo == 0 ? 1 : 0) : -1;
-            if (oneOf(ins.name, {"rts", "rti", "jmp"})) return true;
-            if (ins.name == "jsr")
-            {
-                int dest = rom.resolve(chunk, ins.addr, ins.operand);
-                if (dest != NONE && isJumpEngine(dest, ins.operand)) return true;   // a pointer table follows
-            }
-            addr = ins.next();
-        }
-        return true;
-    }
-
-    // MMC3, last resort: a call into a switchable window whose bank isn't
-    // known where it is made (an interrupt handler, a bank kept in a RAM
-    // variable): take every bank whose bytes there read as code. A guess
-    // that's wrong is never run: the game picks the translation by the bank
-    // really there.
-    void guessBanks()
-    {
-        if (!rom.mmc3 || rom.mmc3Mode == NONE) return;
-        std::vector<int> targetList;
-        for (auto& u : unresolved) targetList.push_back(u.first);
-        for (int target : targetList)
-        {
-            if (!mmc3WindowReg(target)) continue;
-            for (int bank = 0; bank < rom.chunks - 2; bank++)
-            {
-                if (entries[bank].count(target)) continue;
-                if (at(bank, target) || looksLikeCode(bank, target))
-                {
-                    entries[bank].insert(target);
-                    seed(bank, target);
-                }
-            }
-        }
-        auto tables = farTables;
-        for (auto& t : tables)
-        {
-            const Ins* ins = at(std::get<0>(t), std::get<1>(t));
-            if (!ins) continue;
-            for (int bank = 0; bank < rom.chunks - 2; bank++)
-                tableEntries(*ins, std::get<2>(t), std::get<3>(t), std::get<4>(t), std::get<5>(t), bank);
-        }
-    }
-
     // MMC3: the PRG mode is bit 6 of the bank select ($8000) writes. When
     // every write of a constant found so far agrees, the second-to-last bank
     // has a fixed window, and calls into it that waited for a bank known only
@@ -1088,24 +1017,12 @@ struct Disassembler
     }
 
     // limit: the table's size in bytes, when the code shows it (0: not known)
-    // bank: a guess at the bank of a table in a switchable window (MMC3);
-    // returns whether the table's first pointer led to code there
-    bool tableEntries(const Ins& ins, int loBase, int hiBase, int adjust = 0, int size = 0, int bank = NONE)
+    void tableEntries(const Ins& ins, int loBase, int hiBase, int adjust = 0, int size = 0)
     {
         int chunk = ins.chunk;
-        int loChunk = bank, hiChunk = bank;
-        if (bank == NONE)
-        {
-            loChunk = rom.resolve(chunk, ins.addr, loBase);
-            hiChunk = rom.resolve(chunk, ins.addr, hiBase);
-        }
-        if (loChunk == NONE || hiChunk == NONE)
-        {
-            if (rom.mmc3 && loChunk == NONE && hiChunk == NONE && rom.sameWindow(loBase, hiBase) &&
-                mmc3WindowReg(loBase))
-                farTables.insert(std::make_tuple(ins.chunk, ins.addr, loBase, hiBase, adjust, size));   // guess later
-            return false;
-        }
+        int loChunk = rom.resolve(chunk, ins.addr, loBase);
+        int hiChunk = rom.resolve(chunk, ins.addr, hiBase);
+        if (loChunk == NONE || hiChunk == NONE) return;
         int step, limit;
         if (hiBase == loBase + 1) { step = 2; limit = 128; }
         else if (hiBase - loBase > 0 && hiBase - loBase <= 128) { step = 1; limit = hiBase - loBase; }
@@ -1118,8 +1035,6 @@ struct Disassembler
             if (!(rom.addrOk(loChunk, la) && rom.addrOk(hiChunk, ha))) break;
             int ptr = (rom.byte(loChunk, la) | (rom.byte(hiChunk, ha) << 8)) + adjust;
             int dest = rom.resolve(chunk, ins.addr, ptr);
-            if (dest == NONE && bank != NONE && rom.sameWindow(ptr, loBase)) dest = bank;   // handlers kept with their table
-            if (bank != NONE && k == 0 && (dest == NONE || !looksLikeCode(dest, ptr))) return false;
             if (dest == NONE)
             {
                 for (int c : std::set<int>(tracedChunks(ptr))) addEntry(c, ptr);
@@ -1132,7 +1047,6 @@ struct Disassembler
             }
             addEntry(dest, ptr);
         }
-        return true;
     }
 
     void constantPointerTargets(const Ins& jmp)
@@ -1311,7 +1225,7 @@ struct Disassembler
             if (dest == NONE && rom.mmc3 && mmc3WindowReg(ptr))
             {
                 // A handler in a switchable window whose bank isn't known
-                // here: an unresolved call, for bank tracking and guessing
+                // here: an unresolved call, for bank tracking
                 unresolved[ptr].insert({chunk, addr - 3});
                 for (int c : std::set<int>(tracedChunks(ptr))) addEntry(c, ptr);
                 continue;

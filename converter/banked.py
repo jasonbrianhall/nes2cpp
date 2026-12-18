@@ -363,9 +363,6 @@ class Disassembler:
             self.find_banks()
             self.run()
             if len(self.code) == before:
-                self.guess_banks()
-                self.run()
-            if len(self.code) == before:
                 return
 
     # ---------------------------------------------------------------- MMC3 banks
@@ -590,59 +587,6 @@ class Disassembler:
                 self.entries[bank].add(target)
                 self.seed(bank, target, 'bank')
 
-    def looks_like_code(self, chunk, addr, count=24):
-        """Do the bytes at (chunk, addr) read as code? Every opcode valid (no
-        BRK), staying in its window, until an RTS/RTI/JMP or count of them."""
-        rom = self.rom
-        zero = None             # the Z flag, when an immediate load set it
-        for _ in range(count):
-            if not rom.addr_ok(chunk, addr) or rom.byte(chunk, addr) not in OPCODES:
-                return False
-            ins = Instruction(rom, chunk, addr)
-            if ins.name == 'brk' or not rom.same_window(addr, ins.next - 1):
-                return False
-            if ins.name in BRANCHES and not rom.same_window(addr, ins.branch_target):
-                return False
-            if ins.name in ('beq', 'bne') and zero is not None:
-                # ldx #0 / beq: always taken (or never)
-                addr = ins.branch_target if zero == (ins.name == 'beq') else ins.next
-                zero = None
-                continue
-            zero = (ins.lo == 0) if ins.name in ('lda', 'ldx', 'ldy') and ins.mode == 'imm' else None
-            if ins.name in ('rts', 'rti', 'jmp'):
-                return True
-            if ins.name == 'jsr':
-                dest = rom.resolve(chunk, ins.addr, ins.operand)
-                if dest is not None and self.is_jump_engine(dest, ins.operand):
-                    return True     # a pointer table follows
-            addr = ins.next
-        return True
-
-    def guess_banks(self):
-        """MMC3, last resort: a call into a switchable window whose bank
-        isn't known where it is made (an interrupt handler, a bank kept in a
-        RAM variable): take every bank whose bytes there read as code. A
-        guess that's wrong is never run: the game picks the translation by
-        the bank really there."""
-        rom = self.rom
-        if not rom.mmc3 or rom.mmc3_mode is None:
-            return
-        for target in list(self.unresolved):
-            if self.mmc3_window_reg(target) is None:
-                continue
-            for bank in range(rom.chunks - 2):
-                if target in self.entries[bank]:
-                    continue
-                if (bank, target) in self.code or self.looks_like_code(bank, target):
-                    self.entries[bank].add(target)
-                    self.seed(bank, target, 'guess')
-        for chunk, addr, lo_base, hi_base, adjust, limit in sorted(self.__dict__.get('_far_tables', ())):
-            ins = self.code.get((chunk, addr))
-            if ins is None:
-                continue
-            for bank in range(rom.chunks - 2):
-                self.table_entries(ins, lo_base, hi_base, adjust, limit, bank=bank)
-
     def find_mmc3_mode(self):
         """MMC3: the PRG mode is bit 6 of the bank select ($8000) writes. When
         every write of a constant found so far agrees, the second-to-last bank
@@ -733,25 +677,14 @@ class Disassembler:
                 return None
         return None
 
-    def table_entries(self, ins, lo_base, hi_base, adjust=0, limit=None, bank=None):
+    def table_entries(self, ins, lo_base, hi_base, adjust=0, limit=None):
         """Enumerate code pointers from a lo/hi (split or interleaved) table.
-        limit: the table's size in bytes, when the code shows it.
-        bank: a guess at the bank of a table in a switchable window (MMC3);
-        returns whether the table's first pointer led to code there."""
+        limit: the table's size in bytes, when the code shows it."""
         rom, chunk = self.rom, ins.chunk
-        if bank is None:
-            lo_chunk = rom.resolve(chunk, ins.addr, lo_base)
-            hi_chunk = rom.resolve(chunk, ins.addr, hi_base)
-        else:
-            lo_chunk = hi_chunk = bank
+        lo_chunk = rom.resolve(chunk, ins.addr, lo_base)
+        hi_chunk = rom.resolve(chunk, ins.addr, hi_base)
         if lo_chunk is None or hi_chunk is None:
-            if (rom.mmc3 and lo_chunk is None and hi_chunk is None
-                    and rom.same_window(lo_base, hi_base)
-                    and self.mmc3_window_reg(lo_base) is not None):
-                # The table's bank isn't known here: guess it later
-                self.__dict__.setdefault('_far_tables', set()).add(
-                    (ins.chunk, ins.addr, lo_base, hi_base, adjust, limit or 0))
-            return False
+            return
         size = limit
         if hi_base == lo_base + 1:
             step, limit = 2, 128
@@ -769,11 +702,6 @@ class Disassembler:
                 break
             ptr = (rom.byte(lo_chunk, la) | (rom.byte(hi_chunk, ha) << 8)) + adjust
             dest = rom.resolve(chunk, ins.addr, ptr)
-            if dest is None and bank is not None and rom.same_window(ptr, lo_base):
-                dest = bank         # handlers kept with their table
-            if bank is not None and k == 0:
-                if dest is None or not self.looks_like_code(dest, ptr):
-                    return False
             if dest is None:
                 for c in self.traced_entries.get(ptr, ()):
                     self.add_entry(c, ptr, 'table')
@@ -783,7 +711,6 @@ class Disassembler:
                     break
                 continue
             self.add_entry(dest, ptr, 'table')
-        return True
 
     def constant_pointer_targets(self, jmp):
         """jmp (ptr) where the program stores constants into ptr and ptr+1
@@ -937,7 +864,7 @@ class Disassembler:
             dest = rom.resolve(chunk, addr, ptr)
             if dest is None and rom.mmc3 and self.mmc3_window_reg(ptr) is not None:
                 # A handler in a switchable window whose bank isn't known
-                # here: an unresolved call, for bank tracking and guessing
+                # here: an unresolved call, for bank tracking
                 self.unresolved[ptr].add((chunk, addr - 3))
                 for c in self.traced_entries.get(ptr, ()):
                     self.add_entry(c, ptr, 'trace')
