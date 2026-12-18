@@ -21,7 +21,9 @@
 class SimpleINI;
 
 enum { NES_BUTTONS = 8 };   // A, B, Select, Start, Up, Down, Left, Right (ControllerButton order)
-enum { TURBO_A = 8, TURBO_B = 9, INPUT_BINDINGS = 10 };   // the NES buttons, then the turbo buttons
+// the NES buttons, then the turbo buttons, then rewind: the rewind menu and
+// quick rewind (back about 5 seconds), L1 and R1 on most pads
+enum { TURBO_A = 8, TURBO_B = 9, REWIND_MENU = 10, REWIND_QUICK = 11, INPUT_BINDINGS = 12 };
 enum { TURBO_RATE_MIN = 1, TURBO_RATE_MAX = 4 };
 
 struct PlayerInput
@@ -53,6 +55,9 @@ public:
     // Current state of player p's NES buttons, from the keyboard state and
     // the joysticks.
     void read(int p, const Uint8* keys, bool out[NES_BUTTONS]) const;
+    // Every binding of player p, without turbo: held or not. keys null:
+    // the joystick only.
+    void held(int p, const Uint8* keys, bool out[INPUT_BINDINGS]) const;
     // Once per emulated frame: moves the turbo buttons on.
     void nextFrame() { turboFrame++; }
     // Turbo presses a second at 60 fps, e.g. "15/s"

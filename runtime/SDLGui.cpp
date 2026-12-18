@@ -164,6 +164,26 @@ static bool inside(int px, int py, int x, int y, int w, int h)
     return px >= x && px < x + w && py >= y && py < y + h;
 }
 
+// Picture src (sw x sh RGB565) drawn at x, y, dw x dh picture pixels
+// (nearest neighbour, at the canvas scale)
+static void blit(int x, int y, int dw, int dh, const uint16_t* src, int sw, int sh)
+{
+    if (!src || dw <= 0 || dh <= 0) return;
+    int x0 = std::max(x, 0), x1 = std::min(x + dw, cvW);
+    int y0 = std::max(y, cvY0), y1 = std::min(y + dh, cvY1);
+    if (x0 >= x1 || y0 >= y1) return;
+    int dwS = dw * cvS, dhS = dh * cvS;
+    for (int yy = y0 * cvS; yy < y1 * cvS; yy++) {
+        int sy = (yy - y * cvS) * sh / dhS;
+        const uint16_t* srow = src + sy * sw;
+        uint16_t* row = cv + yy * cvStride;
+        for (int xx = x0 * cvS; xx < x1 * cvS; xx++) {
+            uint16_t c = srow[(xx - x * cvS) * sw / dwS];
+            row[xx] = c == 0xF81F ? 0xF81E : c;   // 0xF81F: the desktop overlay's transparent colour
+        }
+    }
+}
+
 // Mouse pointer: 1 = black outline, 2 = white fill
 static const char* const cursorShape[] = {
     "1",
@@ -347,6 +367,8 @@ public:
     virtual ~GuiDialog() {}
     virtual void draw(uint32_t now) = 0;
     virtual DialogResult handle(const GuiEvent& e, uint32_t now) = 0;
+    // Covers the whole picture, no menu bar (the rewind menu)
+    virtual bool fullScreen() const { return false; }
 
 protected:
     Gui& gui;
@@ -362,6 +384,10 @@ protected:
     }
     int mx() const { return gui.mouseX; }
     int my() const { return gui.mouseY; }
+    // visible part of the picture
+    int guiTop() const { return gui.top; }
+    int guiBottom() const { return gui.bottom; }
+    int guiWidth() const { return gui.width; }
 };
 
 // --- message box
@@ -490,7 +516,7 @@ class InputDialog : public GuiDialog
 {
 public:
     InputDialog(Gui& g, int p)
-        : GuiDialog(g, "Player " + std::to_string(p + 1) + " Controls", 236, 216), player(p)
+        : GuiDialog(g, "Player " + std::to_string(p + 1) + " Controls", 236, 228), player(p)
     {
         saved = gui.host.input().player[p];
     }
@@ -513,15 +539,15 @@ public:
         joyBtn.set(x + 64, y + 14, w - 70, jn);
         joyBtn.draw(joyBtn.hit(mx(), my()));
 
-        int ty = y + 31;
+        int ty = y + 29;
         text(x + 6, ty, "Button", C_GRAY);
-        static_assert(INPUT_BINDINGS == 10, "row order");
+        static_assert(INPUT_BINDINGS == 12, "row order");
         text(x + 56, ty, "Key", C_GRAY);
         text(x + 158, ty, "Joystick", C_GRAY);
         bool blink = (now / 400) % 2 == 0;
         for (int b = 0; b < INPUT_BINDINGS; b++) {
             int nb = order[b];
-            int ry = ty + 11 + b * 13;
+            int ry = ty + 10 + b * 13;
             text(x + 6, ry + 3, InputConfig::buttonName(nb), C_TEXT);
 
             std::string k = (captureKey == nb) ? (blink ? "Press a key" : "") : InputConfig::keyName(pi.key[nb]);
@@ -535,7 +561,7 @@ public:
             joyCell[nb].set(x + 152, ry, w - 158, j);
             joyCell[nb].draw(joyCell[nb].hit(mx(), my()), captureJoy == nb);
         }
-        int sy = ty + 11 + INPUT_BINDINGS * 13;
+        int sy = ty + 10 + INPUT_BINDINGS * 13;
         text(x + 6, sy + 3, "Turbo speed:", C_TEXT);
         rateBtn.set(x + 84, sy, 50, InputConfig::turboRateName(pi.turboRate));
         rateBtn.draw(rateBtn.hit(mx(), my()));
@@ -546,7 +572,7 @@ public:
         defaultsBtn.draw(defaultsBtn.hit(mx(), my()));
         okBtn.draw(okBtn.hit(mx(), my()));
         cancelBtn.draw(cancelBtn.hit(mx(), my()));
-        text(x + 6, by - 11, "Click/Enter, then press. Del clears.", C_GRAY);
+        text(x + 140, sy + 3, "Del clears", C_GRAY);
         if (const Button* f = focused()) focusRect(*f);
     }
 
@@ -647,7 +673,9 @@ public:
 
 private:
     // rows in the usual order: directions, then Select, Start, B, A, Turbo B, Turbo A
-    static constexpr int order[INPUT_BINDINGS] = { 4, 5, 6, 7, 2, 3, 1, 0, TURBO_B, TURBO_A };
+    // (then the rewind buttons)
+    static constexpr int order[INPUT_BINDINGS] = { 4, 5, 6, 7, 2, 3, 1, 0, TURBO_B, TURBO_A,
+                                                   REWIND_MENU, REWIND_QUICK };
     enum { RATE_ROW = INPUT_BINDINGS + 1 };
     static void nextRate(PlayerInput& pi)
     {
@@ -656,8 +684,8 @@ private:
     int player;
     PlayerInput saved;
     int captureKey = -1, captureJoy = -1;
-    // keyboard focus: row 0 joystick, 1-10 the buttons (col 0 key, 1 joystick),
-    // 11 turbo speed, 12 Defaults / OK / Cancel
+    // keyboard focus: row 0 joystick, 1-12 the buttons (col 0 key, 1 joystick),
+    // 13 turbo speed, 14 Defaults / OK / Cancel
     int focusRow = 1, focusCol = 0;
     const Button* focused() const
     {
@@ -671,6 +699,146 @@ private:
         return c == 0 ? &defaultsBtn : (c == 1 ? &okBtn : &cancelBtn);
     }
     Button joyBtn, keyBtn[INPUT_BINDINGS], joyCell[INPUT_BINDINGS], rateBtn, defaultsBtn, okBtn, cancelBtn;
+};
+
+// --- rewind: pick a snapshot to go back to (Switch Online style)
+class RewindDialog : public GuiDialog
+{
+public:
+    RewindDialog(Gui& g) : GuiDialog(g, "Rewind", 256, 240)
+    {
+        size_t n = gui.host.rewindCount();
+        sel = n > 0 ? (int)n - 1 : 0;   // the newest snapshot
+    }
+    bool fullScreen() const override { return true; }
+
+    static std::string ageText(int secs)
+    {
+        if (secs <= 0) return "Just now";
+        char b[24];
+        if (secs < 60) snprintf(b, sizeof(b), "%ds ago", secs);
+        else snprintf(b, sizeof(b), "%d:%02d ago", secs / 60, secs % 60);
+        return b;
+    }
+
+    void draw(uint32_t) override
+    {
+        GuiHost& h = gui.host;
+        int items = (int)h.rewindCount() + 1;   // + now
+        sel = std::max(0, std::min(sel, items - 1));
+        int top = guiTop(), bottom = guiBottom(), W = guiWidth(), H = bottom - top;
+        static const uint16_t BG = rgb(20, 20, 32), HI = rgb(255, 200, 0), DIM = rgb(150, 150, 170);
+
+        fill(0, top, W, H, BG);
+        fill(0, top, W, 12, C_TITLE);
+        text(4, top + 2, "Rewind", C_WHITE);
+        std::string cnt = std::to_string(items - 1) + " points";
+        text(W - 4 - textWidth(cnt), top + 2, cnt, DIM);
+
+        // Big preview of the one chosen
+        int ph = std::max(60, std::min(120, H - 100));
+        int pw = ph * 16 / 15;
+        // the rest: preview, label, strip, timeline, hints; spare room above and below
+        int content = ph + 4 + 12 + TH + 5 + 9 + 10;
+        int y = top + 16 + std::max(0, (H - 16 - content) / 2);
+        int px = (W - pw) / 2;
+        fill(px - 2, y - 2, pw + 4, ph + 4, HI);
+        blit(px, y, pw, ph, h.rewindThumb(sel), 128, 120);
+        y += ph + 4;
+        std::string lbl = sel == items - 1 ? "Now" : ageText(h.rewindAge(sel));
+        text((W - textWidth(lbl)) / 2, y, lbl, C_WHITE);
+        y += 12;
+
+        // Strip: five pictures, the chosen one in the middle
+        stripY = y;
+        for (int k = -2; k <= 2; k++) {
+            int i = sel + k;
+            int tx = slotX(k);
+            if (i < 0 || i >= items) continue;
+            uint16_t frame = k == 0 ? HI : rgb(90, 90, 110);
+            int b = k == 0 ? 2 : 1;
+            fill(tx - b, y - b, TW + 2 * b, TH + 2 * b, frame);
+            blit(tx, y, TW, TH, h.rewindThumb(i), 128, 120);
+            if (i == items - 1) {
+                fill(tx, y + TH - 9, TW, 9, rgb(0, 0, 0));
+                text(tx + (TW - textWidth("Now")) / 2, y + TH - 9, "Now", C_WHITE);
+            }
+        }
+        // Arrows when there is more that way
+        if (sel - 2 > 0) text(0, y + TH / 2 - 4, "<", HI);
+        if (sel + 2 < items - 1) text(W - CHAR_W, y + TH / 2 - 4, ">", HI);
+        y += TH + 5;
+
+        // Timeline: a tick for each snapshot, oldest on the left
+        int lx = 8, lw = W - 16;
+        hline(lx, y + 2, lw, rgb(70, 70, 90));
+        int oldest = items > 1 ? h.rewindAge(0) : 0;
+        // (a tick every 10 seconds when they'd run together)
+        auto posOf = [&](int age) { return lx + (oldest > 0 ? (int)((long)(oldest - age) * (lw - 1) / oldest) : lw - 1); };
+        bool sparse = items * 4 > lw;
+        for (int i = 0; i < items; i++) {
+            int age = i == items - 1 ? 0 : h.rewindAge(i);
+            if (!sparse || age % 10 == 0) vline(posOf(age), y + 1, 3, DIM);
+        }
+        fill(posOf(sel == items - 1 ? 0 : h.rewindAge(sel)) - 1, y, 3, 5, HI);
+        y += 9;
+
+        const char* hint = "<> 1s  ^v 10s  A Go back  B Cancel";
+        text((W - textWidth(hint)) / 2, std::min(y, bottom - 10), hint, DIM);
+    }
+
+    DialogResult handle(const GuiEvent& e, uint32_t) override
+    {
+        GuiHost& h = gui.host;
+        int items = (int)h.rewindCount() + 1;
+        auto pick = [&]() { h.rewindTo((size_t)sel); return DialogResult::CloseGui; };
+        switch (e.type) {
+            case GuiEvent::KeyDown: {
+                // the arrows, Enter/Esc, and the player's own A, B and rewind keys
+                const InputConfig& in = h.input();
+                auto is = [&](int binding) {
+                    return e.scancode == in.player[0].key[binding] || e.scancode == in.player[1].key[binding];
+                };
+                if (e.scancode == SDL_SCANCODE_LEFT || is(6)) { sel = std::max(0, sel - 1); break; }
+                if (e.scancode == SDL_SCANCODE_RIGHT || is(7)) { sel = std::min(items - 1, sel + 1); break; }
+                if (e.scancode == SDL_SCANCODE_UP || e.scancode == SDL_SCANCODE_PAGEUP || is(4)) { sel = std::max(0, sel - 10); break; }
+                if (e.scancode == SDL_SCANCODE_DOWN || e.scancode == SDL_SCANCODE_PAGEDOWN || is(5)) { sel = std::min(items - 1, sel + 10); break; }
+                if (e.repeat) break;   // holding the key that opened it doesn't close it
+                if (e.scancode == SDL_SCANCODE_HOME) { sel = 0; break; }
+                if (e.scancode == SDL_SCANCODE_END) { sel = items - 1; break; }
+                if (e.scancode == SDL_SCANCODE_RETURN || e.scancode == SDL_SCANCODE_KP_ENTER ||
+                    e.scancode == SDL_SCANCODE_SPACE || is(0))
+                    return pick();
+                if (e.scancode == SDL_SCANCODE_ESCAPE || is(1) || is(REWIND_MENU))
+                    return DialogResult::CloseGui;
+                break;
+            }
+            case GuiEvent::MouseWheel:
+                sel = std::max(0, std::min(items - 1, sel - e.wheel));
+                break;
+            case GuiEvent::MouseDown:
+                if (e.button == 3) return DialogResult::CloseGui;
+                if (e.button == 1 && e.y >= stripY && e.y < stripY + TH) {
+                    for (int k = -2; k <= 2; k++) {
+                        int tx = slotX(k), i = sel + k;
+                        if (i < 0 || i >= items || e.x < tx || e.x >= tx + TW) continue;
+                        if (k == 0) return pick();   // click the chosen one again: go
+                        sel = i;
+                    }
+                } else if (e.button == 1 && e.y > guiTop() + 12 && e.y < stripY - 12) {
+                    return pick();   // the big picture
+                }
+                break;
+            default: break;
+        }
+        return DialogResult::Keep;
+    }
+
+private:
+    enum { TW = 44, TH = 41, GAP = 6 };
+    static int slotX(int k) { return 6 + (k + 2) * (TW + GAP); }
+    int sel = 0;
+    int stripY = 0;
 };
 
 // --- about / keys
@@ -693,14 +861,14 @@ public:
             "Ctrl+= -  M Volume up/down, mute",
             "F5-F8       Save state 1-4",
             "Ctrl+F5-F8  Load state 1-4",
+            "Backspace   Rewind menu (pad L1)",
+            "\\           Back 5 seconds (pad R1)",
             "Alt+X       Exit",
 #ifndef __DJGPP__
             "F11         Full screen",
 #endif
-            "",
             "Controls: Input menu",
-            "Zapper: mouse aims, left click",
-            "  fires (Input > Zapper)",
+            "Zapper: mouse (Input > Zapper)",
         };
         int ly = y + 16;
         for (const char* l : lines) { text(x + 8, ly, l, C_TEXT); ly += LINE_H; }
@@ -828,6 +996,17 @@ void Gui::close()
     dialog.reset();
 }
 
+void Gui::openRewind()
+{
+    open();
+    dialog.reset(new RewindDialog(*this));
+}
+
+bool Gui::rewinding() const
+{
+    return barOpen && dialog && dialog->fullScreen();
+}
+
 void Gui::showMessage(const std::string& title, const std::string& text)
 {
     // Shown on top of the current dialog; when it closes, that one comes back
@@ -859,7 +1038,7 @@ bool Gui::toastShowing(uint32_t now) const
 }
 
 // 9x9 icons: floppy disk (save), arrow out of a tray (load), X (error), speaker (volume)
-static const char* const toastIcons[4][9] = {
+static const char* const toastIcons[5][9] = {
     { "#######..", "#.###.#.#", "#.###.#.#", "#.....#.#", "#########",
       "#.......#", "#.#####.#", "#.......#", "#########" },
     { "....#....", "...###...", "..#####..", "....#....", "....#....",
@@ -868,12 +1047,15 @@ static const char* const toastIcons[4][9] = {
       "...#.#...", "..#...#..", ".#.....#.", "#.......#" },
     { "....#....", "...##..#.", "#####...#", "#####.#.#", "#####.#.#",
       "#####.#.#", "#####...#", "...##..#.", "....#...." },
+    { "....#...#", "...##..##", "..###.###", ".########", "#########",
+      ".########", "..###.###", "...##..##", "....#...#" },
 };
 
 void Gui::drawToast(uint32_t now)
 {
     uint32_t age = now - toastStart;
-    static const uint16_t colors[4] = { rgb(0, 112, 40), rgb(0, 72, 160), C_ACCENT, rgb(96, 64, 144) };
+    static const uint16_t colors[5] = { rgb(0, 112, 40), rgb(0, 72, 160), C_ACCENT, rgb(96, 64, 144),
+                                        rgb(160, 96, 0) };
     uint16_t bg = colors[toastKind];
 
     int tw = textWidth(toastText);
@@ -1111,7 +1293,8 @@ void Gui::draw(uint16_t* pixels, int w, int h, int y0, int y1, uint32_t now, int
     width = w; top = cvY0; bottom = cvY1;
 
     bool recentMouse = mouseSeen && now - lastMouseMove < 2500;
-    bool showBar = barOpen || recentMouse;
+    bool fullScreen = dialog && dialog->fullScreen();
+    bool showBar = (barOpen || recentMouse) && !fullScreen;
 
     if (showBar) {
         fill(0, top, w, BAR_H, C_FACE);
@@ -1128,7 +1311,7 @@ void Gui::draw(uint16_t* pixels, int w, int h, int y0, int y1, uint32_t now, int
         if (barOpen && host.gameLoaded()) text(w - textWidth("Paused") - 4, top + 2, "Paused", C_ACCENT);
     }
 
-    if (barOpen && openMenu >= 0) {
+    if (barOpen && openMenu >= 0 && !fullScreen) {
         int x, y, mw, mh;
         menuBox(openMenu, x, y, mw, mh);
         fill(x, y, mw, mh, C_FACE);
@@ -1169,5 +1352,5 @@ void Gui::draw(uint16_t* pixels, int w, int h, int y0, int y1, uint32_t now, int
     if (toastShowing(now)) drawToast(now);
     else toastOn = false;
 
-    if (softwareCursor && (barOpen || recentMouse)) drawCursor(mouseX, mouseY);
+    if (softwareCursor && ((barOpen && !fullScreen) || recentMouse)) drawCursor(mouseX, mouseY);
 }

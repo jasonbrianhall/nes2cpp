@@ -268,7 +268,7 @@ CXXFLAGS  = -std=gnu++17 $(OPT) -w $(DEFS) -Icompat -I$(SDL)/include -I. -I../ru
 OBJ       = $(OUT)/obj$(if $(strip $(DEFS)),-standalone)
 CFLAGS    = -std=gnu99 $(OPT) -w -I$(SDL)/include
 
-RUNTIME   = APU Engine Interpreter Mappers MemoryAccess Movie PPU SDLGui SDLInput SimpleINI main
+RUNTIME   = APU Engine Interpreter Mappers MemoryAccess Movie PPU Rewind SDLGui SDLInput SimpleINI main
 OBJS = $(addprefix $(OBJ)/,$(addsuffix .o,$(RUNTIME))) \
        $(OBJ)/DOSVideo.o $(OBJ)/sdl2_compat.o \
        $(patsubst $(GEN)/%.cpp,$(OBJ)/%.o,$(wildcard $(GEN)/*.cpp)) $(OBJ)/rom_data.o

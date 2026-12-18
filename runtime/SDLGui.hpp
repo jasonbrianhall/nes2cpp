@@ -27,6 +27,7 @@ struct GuiEvent
     int wheel = 0;           // MouseWheel: +1 up, -1 down
     int scancode = 0;        // KeyDown: SDL scancode
     bool ctrl = false, shift = false;
+    bool repeat = false;     // KeyDown: a key (or pad direction) held down, repeating
     int joystick = -1;       // JoyButton: joystick number (InputConfig numbering)
 };
 
@@ -47,6 +48,13 @@ public:
 
     // Save states, slot 1-4 (loadState doesn't return when it works: the
     // game continues from the state)
+    // Rewind menu: snapshots 0..rewindCount()-1, oldest first, and one more
+    // (index rewindCount()) for now. rewindThumb: 128x120 RGB565.
+    virtual size_t rewindCount() { return 0; }
+    virtual const uint16_t* rewindThumb(size_t) { return nullptr; }
+    virtual int rewindAge(size_t) { return 0; }     // seconds ago
+    virtual void rewindTo(size_t) {}                // index rewindCount(): stay
+
     virtual void saveState(int) {}
     virtual void loadState(int) {}
     virtual bool stateExists(int) { return false; }
@@ -91,6 +99,9 @@ public:
     void open();
     void close();
     void showMessage(const std::string& title, const std::string& text);
+    // Full-screen rewind menu (pauses the game like the other menus)
+    void openRewind();
+    bool rewinding() const;
 
     // Something to draw over the picture this frame (menus, or just the
     // mouse cursor for a few seconds after the mouse moves)
@@ -110,7 +121,7 @@ public:
 
     // Short on-screen notice for save/load state ("State 1 saved"), shown
     // for a couple of seconds with an icon and a shrinking time bar
-    enum ToastKind { TOAST_SAVE, TOAST_LOAD, TOAST_ERROR, TOAST_SOUND };
+    enum ToastKind { TOAST_SAVE, TOAST_LOAD, TOAST_ERROR, TOAST_SOUND, TOAST_REWIND };
     void showToast(const std::string& text, ToastKind kind, uint32_t nowMs);
 
     // Zapper in use: the mouse aims, so moving it doesn't bring up the menu

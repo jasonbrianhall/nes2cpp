@@ -108,6 +108,13 @@ Ctrl+- change the volume, Ctrl+M mutes. The mouse pointer hides while you
 play and shows again when you move the mouse. The game pauses (and goes quiet) while its window is in the
 background; Game > Pause in Background turns that off. F5-F8 save the game state to slot 1-4, Ctrl+F5-F8 load it.
 
+Rewind: Backspace (L1 on a pad) opens a menu of the last 5 minutes, one point a
+second (left/right 1 second, up/down 10, A to go back, B to cancel); `\` (R1)
+jumps back about 5 seconds. Both can be changed in the Input menu, and
+`[rewind] interval_seconds` and `seconds` in `<program>.cfg` change how often and how
+far (MS-DOS keeps 1 minute, about 3 MB). Rewinding needs save states, so a
+build without them shows "No rewind in this build".
+
 Settings and save states live in `~/.config/nes2cpp/` (or `$XDG_CONFIG_HOME/nes2cpp`):
 `<program>.cfg` and `<program>1.sav` ... `<program>4.sav`. A `<program>.cfg` left
 next to the program by older builds is carried over. On DOS they stay next to

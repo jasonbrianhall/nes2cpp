@@ -69,6 +69,7 @@ unsigned _stklen = 1024 * 1024;
 #include "Movie.hpp"
 #include "SDLGui.hpp"
 #include "SDLInput.hpp"
+#include "Rewind.hpp"
 #include "SimpleINI.hpp"
 #ifndef __DJGPP__
 #include "XBRZScaler.hpp"
@@ -510,6 +511,18 @@ public:
     std::string cfgPath;
     std::string dataDir, name;            // save states: dataDir + name + slot
     int pendingSaveSlot = 0;              // waiting for the engine to make the state
+    // Rewind: a state every second ([rewind] interval_seconds) for 5 minutes
+    // ([rewind] seconds; DOS: 1 minute, for memory). About 50 KB each, so
+    // 5 minutes is about 15 MB.
+    RewindHistory rewind;
+    bool rewindSnapPending = false;       // a state asked of the engine for the history
+    int rewindRequest = -1;               // snapshot to go back to (done in checkRequests)
+    bool rewindFromMenu = false;          // (or quick rewind)
+    bool rewindClearPending = false;      // a state file is being loaded: the history is another timeline
+    bool rewindWaitRelease = false;       // after a rewind: buttons ignored until let go
+    std::vector<uint16_t> rewindNowThumb; // the screen when the rewind menu opened
+    bool rewindWasHeld[2][INPUT_BINDINGS] = {}, rewindPadWas[2][INPUT_BINDINGS] = {};
+    uint32_t rewindRepeatAt = 0;
     // Battery RAM: what's in the .sav file now, and when it was last compared
     std::vector<uint8_t> batterySaved;
     uint32_t batteryChecked = 0;
@@ -578,6 +591,16 @@ public:
         if (zapper < 0 || zapper > 2) zapper = 0;
         lightGunGame = isLightGunGame(kGameTitle) || isLightGunGame(kRomName);
         volumePercent = std::max(0, std::min(100, settings.getInt("sound", "volume", 100)));
+        {
+            int every = std::max(1, std::min(60, settings.getInt("rewind", "interval_seconds", 1)));
+#ifdef __DJGPP__
+            int span = settings.getInt("rewind", "seconds", 60);
+#else
+            int span = settings.getInt("rewind", "seconds", 300);
+#endif
+            span = std::max(every, std::min(3600, span));
+            rewind.setLimits(every * 60, span / every);
+        }
         soundMuted = settings.getInt("sound", "mute", 0) != 0;
 #ifndef __DJGPP__
         gui.setSoftwareCursor(false);     // the system pointer shows
@@ -883,7 +906,22 @@ public:
     void finishSave()
     {
         std::vector<uint8_t> data;
-        if (!pendingSaveSlot || !engine.takeSavedState(data)) return;
+        if ((!pendingSaveSlot && !rewindSnapPending) || !engine.takeSavedState(data)) return;
+        if (rewindSnapPending)
+        {
+            // (made just before this frame was drawn: its picture goes with it)
+            rewindSnapPending = false;
+            std::vector<uint8_t> state = pendingSaveSlot ? data : std::vector<uint8_t>();
+            if (!pendingSaveSlot) state.swap(data);
+            std::vector<uint16_t> thumb;
+#ifdef __DJGPP__
+            RewindHistory::makeThumb(engine.frameBuffer565(), thumb);
+#else
+            RewindHistory::makeThumb(engine.frameBuffer(), thumb);
+#endif
+            rewind.add(state, thumb, engine.frameCount());
+        }
+        if (!pendingSaveSlot) return;
         int slot = pendingSaveSlot;
         pendingSaveSlot = 0;
         std::string path = statePath(dataDir, name, slot);
@@ -925,8 +963,11 @@ public:
             if (saved.load(stateMoviePath(dataDir, name, slot), movieError)) recorder->continueFrom(saved);
             else stopRecording("state " + std::to_string(slot) + " was saved without a recording");
         }
+        rewindClearPending = true;
+        rewindSnapPending = false;
         if (!engine.loadState(data, error))     // doesn't return when it works
         {
+            rewindClearPending = false;
             gui.showToast("State " + std::to_string(slot) + ": " + error, Gui::TOAST_ERROR, now);
             if (recorder) *recorder = before;
         }
@@ -1103,12 +1144,144 @@ public:
         uint32_t now = SDL_GetTicks();
         SDL_Event e;
         while (SDL_PollEvent(&e)) handleEvent(e, now);
+        rewindButtons(now);
+    }
+
+    // ---- rewind
+    size_t rewindCount() override { return rewind.count(); }
+    const uint16_t* rewindThumb(size_t i) override
+    {
+        if (i < rewind.count()) return rewind.at(i).thumb.data();
+        return rewindNowThumb.empty() ? nullptr : rewindNowThumb.data();
+    }
+    int rewindAge(size_t i) override { return rewind.ageSeconds(i); }
+    void rewindTo(size_t i) override
+    {
+        rewindWaitRelease = true;          // the button that chose doesn't go to the game
+        rewindFromMenu = true;
+        if (i < rewind.count()) rewindRequest = (int)i;   // (index count(): "Now", carry on)
+    }
+
+    bool rewindAvailable()
+    {
+        uint32_t now = SDL_GetTicks();
+        if (!engine.saveStatesSupported())
+        {
+            gui.showToast("No rewind in this build", Gui::TOAST_ERROR, now);
+            return false;
+        }
+        if (rewind.count() == 0)
+        {
+            gui.showToast("Nothing to rewind to yet", Gui::TOAST_ERROR, now);
+            return false;
+        }
+        return true;
+    }
+
+    void openRewindMenu()
+    {
+        if (gui.active() || !rewindAvailable()) return;
+#ifdef __DJGPP__
+        RewindHistory::makeThumb(engine.frameBuffer565(), rewindNowThumb);
+#else
+        RewindHistory::makeThumb(engine.frameBuffer(), rewindNowThumb);
+#endif
+        gui.openRewind();
+    }
+
+    void quickRewind()
+    {
+        if (gui.active() || !rewindAvailable()) return;
+        rewindFromMenu = false;
+        rewindRequest = rewind.indexSecondsAgo(5);
+    }
+
+    // Once per frame the game moves on: keeps the history up to date and
+    // asks for the next snapshot when one is due
+    void rewindFrame()
+    {
+        if (rewindClearPending) { rewind.clear(); rewindClearPending = false; }
+        rewind.setNow(engine.frameCount());
+        if (!engine.saveStatesSupported() || rewindSnapPending || !rewind.due()) return;
+        rewindSnapPending = true;
+        if (!engine.saveStatePending()) engine.requestSaveState();   // (or shares a save to a slot)
+    }
+
+    // Go back to the snapshot asked for. Like loading a state, it doesn't
+    // return when it works: the game code is left and goes on from there.
+    void doRewind()
+    {
+        int i = rewindRequest;
+        rewindRequest = -1;
+        if (i < 0 || i >= (int)rewind.count()) return;
+        uint32_t now = SDL_GetTicks();
+        int secs = rewind.ageSeconds(i);
+        std::vector<uint8_t> data = rewind.at(i).state;
+        rewind.keepUpTo(i);
+        rewindSnapPending = false;
+        pendingSaveSlot = 0;
+        // The session recording drops what came after (MovieRecorder::frame)
+        if (recorder) recorder->rerecords++;
+        gui.showToast((rewindFromMenu ? "Rewound " : "Back ") + std::to_string(secs) + "s",
+                      Gui::TOAST_REWIND, now);
+        std::string error;
+        if (!engine.loadState(data, error))
+            gui.showToast("Couldn't rewind: " + error, Gui::TOAST_ERROR, now);
+    }
+
+    // Rewind buttons (either player's): the menu and quick rewind while
+    // playing; in the menu, the pad's directions, A, B and the rewind
+    // button work it (the keyboard's come in as key events)
+    void rewindButtons(uint32_t now)
+    {
+        int count = 0;
+        const Uint8* keys = SDL_GetKeyboardState(&count);
+        bool held[2][INPUT_BINDINGS], pad[2][INPUT_BINDINGS];
+        for (int p = 0; p < 2; p++)
+        {
+            inputConfig.held(p, keys, held[p]);
+            inputConfig.held(p, nullptr, pad[p]);
+        }
+        auto pressed = [](bool (*cur)[INPUT_BINDINGS], bool (*was)[INPUT_BINDINGS], int b) {
+            return (cur[0][b] && !was[0][b]) || (cur[1][b] && !was[1][b]);
+        };
+        if (gui.rewinding())
+        {
+            auto send = [&](int sc, bool repeat) {
+                GuiEvent ge;
+                ge.type = GuiEvent::KeyDown;
+                ge.scancode = sc;
+                ge.repeat = repeat;
+                gui.handle(ge, now);
+            };
+            // left/right: 1 second, up/down: 10; once, then repeating while held
+            int sc = 0;
+            if (pad[0][6] || pad[1][6]) sc = SDL_SCANCODE_LEFT;
+            else if (pad[0][7] || pad[1][7]) sc = SDL_SCANCODE_RIGHT;
+            else if (pad[0][4] || pad[1][4]) sc = SDL_SCANCODE_UP;
+            else if (pad[0][5] || pad[1][5]) sc = SDL_SCANCODE_DOWN;
+            bool newDir = pressed(pad, rewindPadWas, 4) || pressed(pad, rewindPadWas, 5) ||
+                          pressed(pad, rewindPadWas, 6) || pressed(pad, rewindPadWas, 7);
+            if (sc && newDir) { send(sc, false); rewindRepeatAt = now + 350; }
+            else if (sc && (int32_t)(now - rewindRepeatAt) >= 0) { send(sc, true); rewindRepeatAt = now + 70; }
+            if (pressed(pad, rewindPadWas, 0)) send(SDL_SCANCODE_RETURN, false);
+            else if (pressed(pad, rewindPadWas, 1) || pressed(pad, rewindPadWas, REWIND_MENU))
+                send(SDL_SCANCODE_ESCAPE, false);
+        }
+        else if (!gui.active())
+        {
+            if (pressed(held, rewindWasHeld, REWIND_MENU)) openRewindMenu();
+            else if (pressed(held, rewindWasHeld, REWIND_QUICK)) quickRewind();
+        }
+        std::memcpy(rewindWasHeld, held, sizeof(held));
+        std::memcpy(rewindPadWas, pad, sizeof(pad));
     }
 
     // Leave the game code if a menu choice asked for it
     void checkRequests()
     {
         if (quitRequested) throw Engine::Quit{};
+        if (rewindRequest >= 0) doRewind();
         if (resetRequested)
         {
             resetRequested = false;
@@ -1310,7 +1483,7 @@ int main(int argc, char** argv)
                         "--movie run.fm2: play an FCEUX movie (with --headless, FRAMES 0 = its length);\n"
                         "    code it has to interpret is logged for the next build\n"
                         "--record run.fm2: record this session as a movie\n"
-                        "Keys: F5-F8 save state 1-4, Ctrl+F5-F8 load it, Esc menus\n", argv[0], argv[0]);
+                        "Keys: F5-F8 save state 1-4, Ctrl+F5-F8 load it, Backspace rewind, \\ back 5s, Esc menus\n", argv[0], argv[0]);
             return 0;
         }
     }
@@ -1484,6 +1657,7 @@ int main(int argc, char** argv)
             nextFrame = SDL_GetPerformanceCounter() / frequency;
         }
 
+        fe.rewindFrame();
         uint64_t f = engine.frameCount();
         uint8_t pad0, pad1;
         if (movie && f < movie->frames())
@@ -1507,6 +1681,12 @@ int main(int argc, char** argv)
             fe.nextInputFrame();   // turbo A/B
             pad0 = fe.buttons(0);
             pad1 = fe.buttons(1);
+            // Just back from a rewind: wait for the buttons to be let go
+            if (fe.rewindWaitRelease)
+            {
+                if (pad0 | pad1) pad0 = pad1 = 0;
+                else fe.rewindWaitRelease = false;
+            }
         }
         engine.setButtons(0, pad0);
         engine.setButtons(1, pad1);
