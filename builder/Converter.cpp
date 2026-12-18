@@ -11,7 +11,9 @@
 #include <set>
 #include <sstream>
 #include <tuple>
+#include <iterator>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "Util.hpp"
 
@@ -149,6 +151,9 @@ struct Rom
     int prgSize = 0, mapper = 0, chunkSize = 0, chunks = 0, fixed = NONE;
     bool uxromLike = false, prgSwitchable = false;
     bool mmc3 = false, ext = false;     // MMC3 and its TxSROM / TQROM boards; a Mappers.cpp board
+    // MMC3 PRG mode (bit 6 of the $8000 writes), when the code shows one:
+    // 0 = second-to-last bank fixed at $C000, 1 = at $8000. NONE: not known
+    mutable int mmc3Mode = NONE;
 
     explicit Rom(const std::string& path)
     {
@@ -249,8 +254,12 @@ struct Rom
         if (target < 0x8000) return NONE;
         if (mmc3)
         {
+            // $E000 is fixed in both PRG modes; the second-to-last bank is
+            // fixed at $C000 (mode 0) or $8000 (mode 1)
             if (target >= 0xe000) return chunks - 1;
-            return ((srcAddr ^ target) & 0xe000) == 0 ? srcChunk : NONE;
+            if (((srcAddr ^ target) & 0xe000) == 0) return srcChunk;
+            if (mmc3Mode != NONE && (target & 0xe000) == (mmc3Mode ? 0x8000 : 0xc000)) return chunks - 2;
+            return NONE;
         }
         if (mapper == 5 || ext) return sameWindow(srcAddr, target) ? srcChunk : NONE;
         if (uxromLike || mapper == 9)
@@ -363,6 +372,11 @@ struct Disassembler
     std::map<int64_t, std::set<std::string>> dataUses;   // (chunk, addr) -> what the recorder saw it used as
     std::map<long, int> tileUses;                         // CHR tile -> 1 background, 2 sprite
     std::set<int64_t> sureEntries;                        // vectors, [code] entries, the code record's
+    // MMC3: tables in a switchable window whose bank wasn't known where read
+    // (chunk, addr of the reader, lo base, hi base, adjust, size)
+    std::set<std::tuple<int, int, int, int, int, int>> farTables;
+    std::unordered_set<int64_t> touch;                    // code that can reach a bank register store
+    size_t touchSize = (size_t)-1;
 
     explicit Disassembler(const Rom& r) : rom(r) {}
 
@@ -522,7 +536,8 @@ struct Disassembler
             chunkList.push_back(rom.powerOnChunk());
         for (int c : chunkList)
         {
-            std::vector<int> vectors = rom.mapper == 5 || rom.ext ? std::vector<int>{0xfffa, 0xfffc, 0xfffe}
+            // IRQ too where the mapper makes them (MMC3, MMC5, the Mappers.cpp boards)
+            std::vector<int> vectors = rom.mapper == 5 || rom.ext || rom.mmc3 ? std::vector<int>{0xfffa, 0xfffc, 0xfffe}
                                                        : std::vector<int>{0xfffa, 0xfffc};
             for (int vec : vectors)
             {
@@ -591,9 +606,418 @@ struct Disassembler
             run();
             size_t before = code.size();
             findTables();
+            findMmc3Mode();
+            findBanks();
             run();
+            if (code.size() == before)
+            {
+                guessBanks();
+                run();
+            }
             if (code.size() == before) return;
         }
+    }
+
+    // ------------------------------------------------------------ MMC3 banks
+    // Tracked values: RAM cells below $800 by address, then these
+    enum { REG_A = 0x1000, REG_X, REG_Y, SEL, R6 = 0x1006, R7 };
+    typedef std::map<int, int> BankState;
+
+    static int loadReg(const std::string& n)
+    {
+        return n == "lda" ? REG_A : n == "ldx" ? REG_X : n == "ldy" ? REG_Y : 0;
+    }
+    static int storeReg(const std::string& n)
+    {
+        return n == "sta" ? REG_A : n == "stx" ? REG_X : n == "sty" ? REG_Y : 0;
+    }
+    static void dropCells(BankState& st)
+    {
+        for (auto it = st.begin(); it != st.end();)
+            it = it->first < 0x800 ? st.erase(it) : std::next(it);
+    }
+    static BankState keepBanks(const BankState& st)
+    {
+        BankState out;
+        for (auto& kv : st)
+            if (kv.first == R6 || kv.first == R7 || kv.first == SEL) out.insert(kv);
+        return out;
+    }
+
+    // The MMC3 bank register (R6 or R7) that maps the window target is in,
+    // or 0 (a fixed window)
+    int mmc3WindowReg(int target) const
+    {
+        int w = target & 0xe000;
+        if (w == 0xa000) return R7;
+        if (rom.mmc3Mode == 1 && w == 0xc000) return R6;
+        if (rom.mmc3Mode == 0 && w == 0x8000) return R6;
+        return 0;
+    }
+
+    // One instruction's effect on the tracked values (registers A X Y, RAM
+    // cells, and the MMC3 bank select / R6 / R7)
+    void bankStep(const Ins& ins, BankState& st) const
+    {
+        const std::string& n = ins.name;
+        Mode m = ins.mode;
+        if (int r = loadReg(n))
+        {
+            if (m == IMM) st[r] = ins.lo;
+            else if ((m == ZP || m == ABS) && ins.operand < 0x800 && st.count(ins.operand)) st[r] = st[ins.operand];
+            else st.erase(r);
+            return;
+        }
+        if (int r = storeReg(n))
+        {
+            auto it = st.find(r);
+            bool known = it != st.end();
+            int v = known ? it->second : 0;
+            if ((m == ZP || m == ABS) && ins.operand < 0x800)
+            {
+                if (known) st[ins.operand] = v;
+                else st.erase(ins.operand);
+            }
+            else if (m == ABS && ins.operand >= 0x8000 && ins.operand <= 0x9fff)
+            {
+                if ((ins.operand & 1) == 0)                    // bank select
+                {
+                    if (known) st[SEL] = v & 7;
+                    else st.erase(SEL);
+                }
+                else                                           // bank data
+                {
+                    auto sel = st.find(SEL);
+                    if (sel == st.end())
+                    {
+                        st.erase(R6);
+                        st.erase(R7);
+                    }
+                    else if (sel->second == 6 || sel->second == 7)
+                    {
+                        int reg = sel->second == 6 ? R6 : R7;
+                        if (known) st[reg] = v % rom.chunks;
+                        else st.erase(reg);
+                    }
+                }
+            }
+            else if (modeIn(m, {ZPX, ZPY, ABX, ABY, IZX, IZY}))
+                dropCells(st);                                 // an indexed store: which cell is unknown
+            return;
+        }
+        if (oneOf(n, {"tax", "tay", "txa", "tya"}))
+        {
+            int src = n == "tax" || n == "tay" ? REG_A : n == "txa" ? REG_X : REG_Y;
+            int dst = n == "tax" ? REG_X : n == "tay" ? REG_Y : REG_A;
+            auto it = st.find(src);
+            if (it != st.end()) st[dst] = it->second;
+            else st.erase(dst);
+            return;
+        }
+        if (oneOf(n, {"inc", "dec", "asl", "lsr", "rol", "ror"}) && m != ACC)
+        {
+            if (m == ZP || m == ABS) st.erase(ins.operand);
+            else dropCells(st);
+            return;
+        }
+        if (oneOf(n, {"adc", "sbc", "and", "ora", "eor", "asl", "lsr", "rol", "ror", "pla"})) st.erase(REG_A);
+        if (oneOf(n, {"inx", "dex", "tsx"})) st.erase(REG_X);
+        if (oneOf(n, {"iny", "dey"})) st.erase(REG_Y);
+    }
+
+    static bool isBankStore(const Ins& ins)
+    {
+        return storeReg(ins.name) && ins.mode == ABS && ins.operand >= 0x8000 && ins.operand <= 0x9fff;
+    }
+
+    // Can code from (chunk, addr) on, or a routine it calls, write the MMC3
+    // bank registers before it returns? (What's known of it: unknown calls
+    // count as no.) Worked out once for all the code found: walk back from
+    // every bank store.
+    bool touchesBanks(int chunk, int addr)
+    {
+        if (touchSize != code.size())
+        {
+            std::unordered_map<int64_t, std::vector<int64_t>> back;
+            touch.clear();
+            for (const Ins* insp : order)
+            {
+                const Ins& ins = *insp;
+                int64_t k = key(ins.chunk, ins.addr);
+                const std::string& n = ins.name;
+                if (isBankStore(ins)) touch.insert(k);
+                if (oneOf(n, {"rts", "rti", "brk"}) || (n == "jmp" && ins.mode != ABS)) continue;
+                if (n == "jsr" || n == "jmp")
+                {
+                    int d = rom.resolve(ins.chunk, ins.addr, ins.operand);
+                    if (d != NONE) back[key(d, ins.operand)].push_back(k);
+                    if (n == "jmp") continue;
+                }
+                if (isBranch(n)) back[key(ins.chunk, ins.branchTarget())].push_back(k);
+                back[key(ins.chunk, ins.next())].push_back(k);
+            }
+            std::vector<int64_t> pending(touch.begin(), touch.end());
+            while (!pending.empty())
+            {
+                int64_t k = pending.back();
+                pending.pop_back();
+                auto it = back.find(k);
+                if (it == back.end()) continue;
+                for (int64_t src : it->second)
+                    if (touch.insert(src).second) pending.push_back(src);
+            }
+            touchSize = code.size();
+        }
+        return touch.count(key(chunk, addr)) != 0;
+    }
+
+    // The state after calling (chunk, addr): a short routine with no
+    // branches is run through instruction by instruction (bank switching
+    // helpers); for others, what can't be known is dropped
+    BankState callEffect(int chunk, int addr, const BankState& st, int depth = 0)
+    {
+        if (depth < 4)
+        {
+            BankState sim = st;
+            int c = chunk, a = addr;
+            for (int n = 0; n < 48; n++)
+            {
+                const Ins* ins = at(c, a);
+                if (!ins || isBranch(ins->name) || oneOf(ins->name, {"rti", "brk"}) ||
+                    (ins->name == "jmp" && ins->mode != ABS))
+                    break;
+                if (ins->name == "rts") return sim;
+                if (ins->name == "jsr" || ins->name == "jmp")
+                {
+                    int d = rom.resolve(ins->chunk, ins->addr, ins->operand);
+                    if (d == NONE) break;
+                    if (ins->name == "jsr")
+                    {
+                        sim = callEffect(d, ins->operand, sim, depth + 1);
+                        c = ins->chunk;
+                        a = ins->next();
+                    }
+                    else
+                    {
+                        c = d;
+                        a = ins->operand;
+                    }
+                    continue;
+                }
+                bankStep(*ins, sim);
+                c = ins->chunk;
+                a = ins->next();
+            }
+        }
+        if (touchesBanks(chunk, addr)) return BankState();
+        return keepBanks(st);
+    }
+
+    // MMC3: follow the values the code puts in its bank registers (lda #bank
+    // / sta $0720 / jsr SetBank / jsr $A070, say) through the code found so
+    // far, and follow calls into a switchable window whose bank is then known
+    void findBanks()
+    {
+        if (!rom.mmc3 || rom.mmc3Mode == NONE) return;
+        std::unordered_map<int64_t, BankState> state;   // merged by keeping what agrees
+        std::vector<int64_t> pending;
+        auto flow = [&](int c, int a, const BankState& st) {
+            int64_t k = key(c, a);
+            if (!at(c, a)) return;
+            auto it = state.find(k);
+            if (it == state.end())
+            {
+                state.emplace(k, st);
+                pending.push_back(k);
+                return;
+            }
+            BankState merged;
+            for (auto& kv : it->second)
+            {
+                auto o = st.find(kv.first);
+                if (o != st.end() && o->second == kv.second) merged.insert(kv);
+            }
+            if (merged.size() != it->second.size())
+            {
+                it->second = merged;
+                pending.push_back(k);
+            }
+        };
+        // Every entry starts with nothing known, except the points calls
+        // return to (entries too, for the dispatcher): they get the state
+        // from the call before them
+        std::unordered_set<int64_t> returns;
+        for (const Ins* ins : order)
+            if (ins->name == "jsr") returns.insert(key(ins->chunk, ins->next()));
+        for (int c = 0; c < rom.chunks; c++)
+        {
+            auto e = entries.find(c);
+            if (e == entries.end()) continue;
+            for (int a : e->second)
+                if (!returns.count(key(c, a))) flow(c, a, BankState());
+        }
+        for (int64_t k : sureEntries) flow((int)(k >> 24), (int)(k & 0xffffff), BankState());
+        while (!pending.empty())
+        {
+            int64_t k = pending.back();
+            pending.pop_back();
+            const Ins& ins = *at((int)(k >> 24), (int)(k & 0xffffff));
+            BankState st = state[k];
+            const std::string& n = ins.name;
+            if (n == "jsr" || (n == "jmp" && ins.mode == ABS))
+            {
+                int d = rom.resolve(ins.chunk, ins.addr, ins.operand);
+                if (d == NONE)
+                {
+                    int reg = mmc3WindowReg(ins.operand);
+                    auto it = reg ? st.find(reg) : st.end();
+                    if (it != st.end()) d = it->second;
+                }
+                if (n == "jmp")
+                {
+                    if (d != NONE) flow(d, ins.operand, st);
+                    continue;
+                }
+                BankState after;
+                if (d != NONE)
+                {
+                    flow(d, ins.operand, st);
+                    after = callEffect(d, ins.operand, st);
+                }
+                else
+                    after = keepBanks(st);
+                flow(ins.chunk, ins.next(), after);
+                continue;
+            }
+            if (oneOf(n, {"rts", "rti", "brk", "jmp"})) continue;
+            bankStep(ins, st);
+            if (isBranch(n)) flow(ins.chunk, ins.branchTarget(), st);
+            flow(ins.chunk, ins.next(), st);
+        }
+        // The calls whose bank is known once the states have settled
+        std::vector<int64_t> keys;
+        for (auto& kv : state) keys.push_back(kv.first);
+        std::sort(keys.begin(), keys.end());
+        for (int64_t k : keys)
+        {
+            const Ins& ins = *at((int)(k >> 24), (int)(k & 0xffffff));
+            if (!(ins.name == "jsr" || (ins.name == "jmp" && ins.mode == ABS))) continue;
+            if (rom.resolve(ins.chunk, ins.addr, ins.operand) != NONE) continue;
+            int reg = mmc3WindowReg(ins.operand);
+            const BankState& st = state[k];
+            auto it = reg ? st.find(reg) : st.end();
+            if (it == st.end()) continue;
+            int bank = it->second, target = ins.operand;
+            if (!rom.addrOk(bank, target) || !isOpcode(rom.byte(bank, target))) continue;
+            if (!entries[bank].count(target))
+            {
+                entries[bank].insert(target);
+                seed(bank, target);
+            }
+        }
+    }
+
+    // Do the bytes at (chunk, addr) read as code? Every opcode valid (no
+    // BRK), staying in its window, until an RTS/RTI/JMP or count of them
+    bool looksLikeCode(int chunk, int addr, int count = 24)
+    {
+        int zero = -1;              // the Z flag, when an immediate load set it
+        for (int n = 0; n < count; n++)
+        {
+            if (!rom.addrOk(chunk, addr) || !isOpcode(rom.byte(chunk, addr))) return false;
+            Ins ins(rom, chunk, addr);
+            if (ins.name == "brk" || !rom.sameWindow(addr, ins.next() - 1)) return false;
+            if (isBranch(ins.name) && !rom.sameWindow(addr, ins.branchTarget())) return false;
+            if ((ins.name == "beq" || ins.name == "bne") && zero >= 0)
+            {
+                // ldx #0 / beq: always taken (or never)
+                addr = (zero == 1) == (ins.name == "beq") ? ins.branchTarget() : ins.next();
+                zero = -1;
+                continue;
+            }
+            zero = oneOf(ins.name, {"lda", "ldx", "ldy"}) && ins.mode == IMM ? (ins.lo == 0 ? 1 : 0) : -1;
+            if (oneOf(ins.name, {"rts", "rti", "jmp"})) return true;
+            if (ins.name == "jsr")
+            {
+                int dest = rom.resolve(chunk, ins.addr, ins.operand);
+                if (dest != NONE && isJumpEngine(dest, ins.operand)) return true;   // a pointer table follows
+            }
+            addr = ins.next();
+        }
+        return true;
+    }
+
+    // MMC3, last resort: a call into a switchable window whose bank isn't
+    // known where it is made (an interrupt handler, a bank kept in a RAM
+    // variable): take every bank whose bytes there read as code. A guess
+    // that's wrong is never run: the game picks the translation by the bank
+    // really there.
+    void guessBanks()
+    {
+        if (!rom.mmc3 || rom.mmc3Mode == NONE) return;
+        std::vector<int> targetList;
+        for (auto& u : unresolved) targetList.push_back(u.first);
+        for (int target : targetList)
+        {
+            if (!mmc3WindowReg(target)) continue;
+            for (int bank = 0; bank < rom.chunks - 2; bank++)
+            {
+                if (entries[bank].count(target)) continue;
+                if (at(bank, target) || looksLikeCode(bank, target))
+                {
+                    entries[bank].insert(target);
+                    seed(bank, target);
+                }
+            }
+        }
+        auto tables = farTables;
+        for (auto& t : tables)
+        {
+            const Ins* ins = at(std::get<0>(t), std::get<1>(t));
+            if (!ins) continue;
+            for (int bank = 0; bank < rom.chunks - 2; bank++)
+                tableEntries(*ins, std::get<2>(t), std::get<3>(t), std::get<4>(t), std::get<5>(t), bank);
+        }
+    }
+
+    // MMC3: the PRG mode is bit 6 of the bank select ($8000) writes. When
+    // every write of a constant found so far agrees, the second-to-last bank
+    // has a fixed window, and calls into it that waited for a bank known only
+    // at run time can be followed.
+    void findMmc3Mode()
+    {
+        if (!rom.mmc3 || rom.mmc3Mode != NONE) return;
+        std::set<int> modes;
+        for (const Ins* ins : order)
+        {
+            const char* loader = ins->name == "sta" ? "lda" : ins->name == "stx" ? "ldx" : ins->name == "sty" ? "ldy" : nullptr;
+            if (!loader || ins->mode != ABS || ins->operand < 0x8000 || ins->operand > 0x9fff || (ins->operand & 1))
+                continue;
+            for (const Ins* prev : window(*ins, 8))
+            {
+                if (prev->name == loader)
+                {
+                    if (prev->mode == IMM) modes.insert((prev->lo >> 6) & 1);
+                    break;
+                }
+                if (oneOf(prev->name, {"pla", "txa", "tya", "tax", "tay", "inx", "iny", "dex", "dey",
+                                       "adc", "sbc", "and", "ora", "eor", "asl", "lsr", "rol", "ror"}))
+                    break;
+            }
+        }
+        if (modes.size() != 1) return;
+        rom.mmc3Mode = *modes.begin();
+        // Calls waiting for a run-time bank that now land in the fixed one
+        auto pendingCalls = unresolved;
+        for (auto& u : pendingCalls)
+            for (auto& caller : u.second)
+            {
+                int dest = rom.resolve(caller.first, caller.second, u.first);
+                if (dest == NONE) continue;
+                if (dest == caller.first) targets[dest].insert(u.first);
+                else entries[dest].insert(u.first);
+                seed(dest, u.first);
+            }
     }
 
     std::vector<const Ins*> window(const Ins& ins, int count = 16) const
@@ -628,23 +1052,74 @@ struct Disassembler
         return nullptr;
     }
 
-    void tableEntries(const Ins& ins, int loBase, int hiBase, int adjust = 0)
+    // How much the index register (Y for abs,y) went up between the loads
+    // of lo and hi (before: nearest first)
+    static int indexSteps(const std::vector<const Ins*>& before, const Ins* lo, const Ins* hi)
+    {
+        const char* up = lo->mode == ABY ? "iny" : "inx";
+        const char* down = lo->mode == ABY ? "dey" : "dex";
+        size_t a = std::find(before.begin(), before.end(), lo) - before.begin();
+        size_t b = std::find(before.begin(), before.end(), hi) - before.begin();
+        if (a > b) std::swap(a, b);
+        int n = 0;
+        for (size_t k = a + 1; k < b; k++) n += (before[k]->name == up) - (before[k]->name == down);
+        return n;
+    }
+
+    // The table's size in bytes when the index is masked first (and #$7f /
+    // tay): the mask + 1; 0 when it isn't seen
+    static int indexLimit(const std::vector<const Ins*>& before, const Ins* load)
+    {
+        const char* reg = load->mode == ABY ? "tay" : "tax";
+        size_t k = std::find(before.begin(), before.end(), load) - before.begin();
+        for (size_t i = k + 1; i < before.size(); i++)
+        {
+            if (before[i]->name != reg) continue;
+            // the and that set A (stores and the like in between leave A alone)
+            for (size_t j = i + 1; j < before.size(); j++)
+            {
+                const Ins* prev = before[j];
+                if (prev->name == "and" && prev->mode == IMM) return prev->lo + 1;
+                if (!oneOf(prev->name, {"sta", "stx", "sty", "ldx", "ldy", "clc", "sec", "cld", "php"})) return 0;
+            }
+            return 0;
+        }
+        return 0;
+    }
+
+    // limit: the table's size in bytes, when the code shows it (0: not known)
+    // bank: a guess at the bank of a table in a switchable window (MMC3);
+    // returns whether the table's first pointer led to code there
+    bool tableEntries(const Ins& ins, int loBase, int hiBase, int adjust = 0, int size = 0, int bank = NONE)
     {
         int chunk = ins.chunk;
-        int loChunk = rom.resolve(chunk, ins.addr, loBase);
-        int hiChunk = rom.resolve(chunk, ins.addr, hiBase);
-        if (loChunk == NONE || hiChunk == NONE) return;
+        int loChunk = bank, hiChunk = bank;
+        if (bank == NONE)
+        {
+            loChunk = rom.resolve(chunk, ins.addr, loBase);
+            hiChunk = rom.resolve(chunk, ins.addr, hiBase);
+        }
+        if (loChunk == NONE || hiChunk == NONE)
+        {
+            if (rom.mmc3 && loChunk == NONE && hiChunk == NONE && rom.sameWindow(loBase, hiBase) &&
+                mmc3WindowReg(loBase))
+                farTables.insert(std::make_tuple(ins.chunk, ins.addr, loBase, hiBase, adjust, size));   // guess later
+            return false;
+        }
         int step, limit;
         if (hiBase == loBase + 1) { step = 2; limit = 128; }
         else if (hiBase - loBase > 0 && hiBase - loBase <= 128) { step = 1; limit = hiBase - loBase; }
         else if (loBase - hiBase > 0 && loBase - hiBase <= 128) { step = 1; limit = loBase - hiBase; }
         else { step = 1; limit = 64; }
+        if (size) limit = std::min(limit, std::max(1, size / step));
         for (int k = 0; k < limit; k++)
         {
             int la = loBase + k * step, ha = hiBase + k * step;
             if (!(rom.addrOk(loChunk, la) && rom.addrOk(hiChunk, ha))) break;
             int ptr = (rom.byte(loChunk, la) | (rom.byte(hiChunk, ha) << 8)) + adjust;
             int dest = rom.resolve(chunk, ins.addr, ptr);
+            if (dest == NONE && bank != NONE && rom.sameWindow(ptr, loBase)) dest = bank;   // handlers kept with their table
+            if (bank != NONE && k == 0 && (dest == NONE || !looksLikeCode(dest, ptr))) return false;
             if (dest == NONE)
             {
                 for (int c : std::set<int>(tracedChunks(ptr))) addEntry(c, ptr);
@@ -657,6 +1132,7 @@ struct Disassembler
             }
             addEntry(dest, ptr);
         }
+        return true;
     }
 
     void constantPointerTargets(const Ins& jmp)
@@ -717,7 +1193,13 @@ struct Disassembler
                     const Ins* hi = loaderOf(stores[ins.operand + 1], before, k);
                     if (lo && hi && lo->mode == hi->mode && (lo->mode == ABX || lo->mode == ABY) &&
                         lo->operand >= 0x8000 && hi->operand >= 0x8000)
-                        tableEntries(ins, lo->operand, hi->operand);
+                    {
+                        int loBase = lo->operand, hiBase = hi->operand;
+                        // lda table,y / sta ptr / iny / lda table,y / sta ptr+1:
+                        // one interleaved table, the index stepped between
+                        if (lo != hi && loBase == hiBase) hiBase += indexSteps(before, lo, hi);
+                        tableEntries(ins, loBase, hiBase, 0, indexLimit(before, lo));
+                    }
                 }
                 constantPointerTargets(ins);
             }
@@ -824,7 +1306,16 @@ struct Disassembler
             int atAddr = addr + 2 * k;
             if (isTraced(chunk, atAddr) || !rom.addrOk(chunk, atAddr + 1)) break;
             int ptr = rom.byte(chunk, atAddr) | (rom.byte(chunk, atAddr + 1) << 8);
+            if (ptr == 0) continue;     // an unused slot
             int dest = rom.resolve(chunk, addr, ptr);
+            if (dest == NONE && rom.mmc3 && mmc3WindowReg(ptr))
+            {
+                // A handler in a switchable window whose bank isn't known
+                // here: an unresolved call, for bank tracking and guessing
+                unresolved[ptr].insert({chunk, addr - 3});
+                for (int c : std::set<int>(tracedChunks(ptr))) addEntry(c, ptr);
+                continue;
+            }
             if (dest == NONE || !rom.addrOk(dest, ptr) || !isOpcode(rom.byte(dest, ptr))) break;
             entries[dest].insert(ptr);
             seed(dest, ptr);

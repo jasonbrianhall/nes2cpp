@@ -116,6 +116,9 @@ class Rom:
         # MMC3: 8 KB banks; the last is always at $E000, the second-to-last at
         # $C000 or $8000 (PRG mode), the rest switch
         self.prg_switchable = self.mapper in (1, 2, 5, 7, 9) or self.mmc3 or self.ext
+        # MMC3 PRG mode (bit 6 of the $8000 writes), when the code shows one:
+        # 0 = second-to-last bank fixed at $C000, 1 = at $8000. None: not known
+        self.mmc3_mode = None
 
     def same_window(self, a, b):
         """Can code run on from address a to address b without changing bank?"""
@@ -172,10 +175,15 @@ class Rom:
         if target < 0x8000:
             return None
         if self.mmc3:
-            # Only $E000 is fixed in both PRG modes ($C000 holds R6 in mode 1)
+            # $E000 is fixed in both PRG modes; the second-to-last bank is
+            # fixed at $C000 (mode 0) or $8000 (mode 1)
             if target >= 0xe000:
                 return self.chunks - 1
-            return src_chunk if ((src_addr ^ target) & 0xe000) == 0 else None
+            if ((src_addr ^ target) & 0xe000) == 0:
+                return src_chunk
+            if self.mmc3_mode is not None and (target & 0xe000) == (0x8000 if self.mmc3_mode else 0xc000):
+                return self.chunks - 2
+            return None
         if self.mapper == 5 or self.ext:
             return src_chunk if self.same_window(src_addr, target) else None
         if self.uxrom_like or self.mapper == 9:
@@ -305,8 +313,8 @@ class Disassembler:
         rom = self.rom
         chunks = range(rom.chunks) if rom.mapper == 7 else [rom.power_on_chunk()]
         for c in chunks:
-            # IRQ too where the mapper makes them (MMC5, the Mappers.cpp boards)
-            for vec in (0xfffa, 0xfffc, 0xfffe) if rom.mapper == 5 or rom.ext else (0xfffa, 0xfffc):
+            # IRQ too where the mapper makes them (MMC3, MMC5, the Mappers.cpp boards)
+            for vec in (0xfffa, 0xfffc, 0xfffe) if rom.mapper == 5 or rom.ext or rom.mmc3 else (0xfffa, 0xfffc):
                 addr = rom.byte(c, vec) | (rom.byte(c, vec + 1) << 8)
                 if rom.addr_ok(c, addr):
                     self.sure_entries.add((c, addr))
@@ -351,9 +359,326 @@ class Disassembler:
             self.run()
             before = len(self.code)
             self.find_tables()
+            self.find_mmc3_mode()
+            self.find_banks()
             self.run()
             if len(self.code) == before:
+                self.guess_banks()
+                self.run()
+            if len(self.code) == before:
                 return
+
+    # ---------------------------------------------------------------- MMC3 banks
+    BANK_LOADS = {'lda': 'A', 'ldx': 'X', 'ldy': 'Y'}
+    BANK_STORES = {'sta': 'A', 'stx': 'X', 'sty': 'Y'}
+
+    def mmc3_window_reg(self, target):
+        """The MMC3 bank register (6 or 7) that maps the window target is in,
+        or None (a fixed window)."""
+        w = target & 0xe000
+        if w == 0xa000:
+            return 7
+        if self.rom.mmc3_mode == 1 and w == 0xc000:
+            return 6
+        if self.rom.mmc3_mode == 0 and w == 0x8000:
+            return 6
+        return None
+
+    def bank_step(self, ins, st):
+        """One instruction's effect on the tracked values (registers A X Y,
+        RAM cells, and the MMC3 bank select / R6 / R7). st is changed."""
+        n, m = ins.name, ins.mode
+        if n in self.BANK_LOADS:
+            r = self.BANK_LOADS[n]
+            if m == 'imm':
+                st[r] = ins.lo
+            elif m in ('zp', 'abs') and ins.operand < 0x800 and ('m', ins.operand) in st:
+                st[r] = st[('m', ins.operand)]
+            else:
+                st.pop(r, None)
+            return
+        if n in self.BANK_STORES:
+            v = st.get(self.BANK_STORES[n])
+            if m in ('zp', 'abs') and ins.operand < 0x800:
+                if v is None:
+                    st.pop(('m', ins.operand), None)
+                else:
+                    st[('m', ins.operand)] = v
+            elif m == 'abs' and 0x8000 <= ins.operand <= 0x9fff:
+                if ins.operand & 1 == 0:                       # bank select
+                    if v is None:
+                        st.pop('sel', None)
+                    else:
+                        st['sel'] = v & 7
+                else:                                          # bank data
+                    sel = st.get('sel')
+                    if sel is None:
+                        st.pop(6, None)
+                        st.pop(7, None)
+                    elif sel in (6, 7):
+                        if v is None:
+                            st.pop(sel, None)
+                        else:
+                            st[sel] = v % self.rom.chunks
+            elif m in ('zpx', 'zpy', 'abx', 'aby', 'izx', 'izy'):
+                # an indexed store: which cell is unknown
+                for k in [k for k in st if isinstance(k, tuple)]:
+                    del st[k]
+            return
+        if n in ('tax', 'tay', 'txa', 'tya'):
+            src, dst = {'tax': ('A', 'X'), 'tay': ('A', 'Y'), 'txa': ('X', 'A'), 'tya': ('Y', 'A')}[n]
+            if src in st:
+                st[dst] = st[src]
+            else:
+                st.pop(dst, None)
+            return
+        if n in ('inc', 'dec', 'asl', 'lsr', 'rol', 'ror') and m != 'acc':
+            if m in ('zp', 'abs'):
+                st.pop(('m', ins.operand), None)
+            else:
+                for k in [k for k in st if isinstance(k, tuple)]:
+                    del st[k]
+            return
+        for r, ops in (('A', ('adc', 'sbc', 'and', 'ora', 'eor', 'asl', 'lsr', 'rol', 'ror', 'pla')),
+                       ('X', ('inx', 'dex', 'tsx')), ('Y', ('iny', 'dey'))):
+            if n in ops:
+                st.pop(r, None)
+
+    def touches_banks(self, chunk, addr):
+        """Can code from (chunk, addr) on, or a routine it calls, write the
+        MMC3 bank registers before it returns? (What's known of it: unknown
+        calls count as no.) Worked out once for all the code found: walk
+        back from every bank store."""
+        touch = self.__dict__.get('_touch')
+        if touch is None or self.__dict__.get('_touch_size') != len(self.code):
+            back = {}
+            def edge(src, dst):
+                back.setdefault(dst, []).append(src)
+            touch = set()
+            for k, ins in self.code.items():
+                n = ins.name
+                if n in self.BANK_STORES and ins.mode == 'abs' and 0x8000 <= ins.operand <= 0x9fff:
+                    touch.add(k)
+                if n in ('rts', 'rti', 'brk') or (n == 'jmp' and ins.mode != 'abs'):
+                    continue
+                if n in ('jsr', 'jmp'):
+                    d = self.rom.resolve(ins.chunk, ins.addr, ins.operand)
+                    if d is not None:
+                        edge(k, (d, ins.operand))
+                    if n == 'jmp':
+                        continue
+                if n in BRANCHES:
+                    edge(k, (ins.chunk, ins.branch_target))
+                edge(k, (ins.chunk, ins.next))
+            work = list(touch)
+            while work:
+                for src in back.get(work.pop(), ()):
+                    if src not in touch:
+                        touch.add(src)
+                        work.append(src)
+            self._touch, self._touch_size = touch, len(self.code)
+        return (chunk, addr) in touch
+
+    def call_effect(self, chunk, addr, st, depth=0):
+        """The state after calling (chunk, addr): a short routine with no
+        branches is run through instruction by instruction (bank switching
+        helpers); for others, what can't be known is dropped."""
+        if depth < 4:
+            sim = dict(st)
+            k = (chunk, addr)
+            for _ in range(48):
+                ins = self.code.get(k)
+                if ins is None or ins.name in BRANCHES or ins.name in ('rti', 'brk') or \
+                        (ins.name == 'jmp' and ins.mode != 'abs'):
+                    break
+                if ins.name == 'rts':
+                    return sim
+                if ins.name == 'jsr':
+                    d = self.rom.resolve(ins.chunk, ins.addr, ins.operand)
+                    if d is None:
+                        break
+                    sim = self.call_effect(d, ins.operand, sim, depth + 1)
+                    k = (ins.chunk, ins.next)
+                    continue
+                if ins.name == 'jmp':
+                    d = self.rom.resolve(ins.chunk, ins.addr, ins.operand)
+                    if d is None:
+                        break
+                    k = (d, ins.operand)
+                    continue
+                self.bank_step(ins, sim)
+                k = (ins.chunk, ins.next)
+        out = {k: v for k, v in st.items() if k in (6, 7, 'sel')}
+        if self.touches_banks(chunk, addr):
+            out = {}
+        return out
+
+    def find_banks(self):
+        """MMC3: follow the values the code puts in its bank registers
+        (lda #bank / sta $0720 / jsr SetBank / jsr $A070, say) through the
+        code found so far, and follow calls into a switchable window whose
+        bank is then known."""
+        rom = self.rom
+        if not rom.mmc3 or rom.mmc3_mode is None:
+            return
+        state = {}                       # (chunk, addr) -> {key: value}, merged by keeping what agrees
+        work = []
+
+        def flow(k, st):
+            if k not in self.code:
+                return
+            old = state.get(k)
+            if old is None:
+                state[k] = dict(st)
+                work.append(k)
+                return
+            merged = {kk: v for kk, v in old.items() if st.get(kk) == v}
+            if len(merged) != len(old):
+                state[k] = merged
+                work.append(k)
+
+        # Every entry starts with nothing known, except the points calls
+        # return to (entries too, for the dispatcher): they get the state
+        # from the call before them
+        returns = {(i.chunk, i.next) for i in self.code.values() if i.name == 'jsr'}
+        for c in range(rom.chunks):
+            for a in self.entries.get(c, ()):
+                if (c, a) not in returns:
+                    flow((c, a), {})
+        for k in self.sure_entries:
+            flow(k, {})
+        while work:
+            k = work.pop()
+            ins = self.code[k]
+            st = dict(state[k])
+            n = ins.name
+            if n == 'jsr' or (n == 'jmp' and ins.mode == 'abs'):
+                d = rom.resolve(ins.chunk, ins.addr, ins.operand)
+                if d is None:
+                    reg = self.mmc3_window_reg(ins.operand)
+                    if reg is not None and reg in st:
+                        d = st[reg]
+                if n == 'jmp':
+                    if d is not None:
+                        flow((d, ins.operand), st)
+                    continue
+                if d is not None:
+                    flow((d, ins.operand), st)
+                    after = self.call_effect(d, ins.operand, st)
+                else:
+                    after = {kk: v for kk, v in st.items() if kk in (6, 7, 'sel')}
+                flow((ins.chunk, ins.next), after)
+                continue
+            if n in ('rts', 'rti', 'brk', 'jmp'):
+                continue
+            self.bank_step(ins, st)
+            if n in BRANCHES:
+                flow((ins.chunk, ins.branch_target), st)
+            flow((ins.chunk, ins.next), st)
+        # The calls whose bank is known once the states have settled
+        for k in sorted(state):
+            ins, st = self.code[k], state[k]
+            if not (ins.name == 'jsr' or (ins.name == 'jmp' and ins.mode == 'abs')):
+                continue
+            if rom.resolve(ins.chunk, ins.addr, ins.operand) is not None:
+                continue
+            bank = st.get(self.mmc3_window_reg(ins.operand) or -1)
+            target = ins.operand
+            if bank is None or not rom.addr_ok(bank, target) or rom.byte(bank, target) not in OPCODES:
+                continue
+            if target not in self.entries[bank]:
+                self.entries[bank].add(target)
+                self.seed(bank, target, 'bank')
+
+    def looks_like_code(self, chunk, addr, count=24):
+        """Do the bytes at (chunk, addr) read as code? Every opcode valid (no
+        BRK), staying in its window, until an RTS/RTI/JMP or count of them."""
+        rom = self.rom
+        zero = None             # the Z flag, when an immediate load set it
+        for _ in range(count):
+            if not rom.addr_ok(chunk, addr) or rom.byte(chunk, addr) not in OPCODES:
+                return False
+            ins = Instruction(rom, chunk, addr)
+            if ins.name == 'brk' or not rom.same_window(addr, ins.next - 1):
+                return False
+            if ins.name in BRANCHES and not rom.same_window(addr, ins.branch_target):
+                return False
+            if ins.name in ('beq', 'bne') and zero is not None:
+                # ldx #0 / beq: always taken (or never)
+                addr = ins.branch_target if zero == (ins.name == 'beq') else ins.next
+                zero = None
+                continue
+            zero = (ins.lo == 0) if ins.name in ('lda', 'ldx', 'ldy') and ins.mode == 'imm' else None
+            if ins.name in ('rts', 'rti', 'jmp'):
+                return True
+            if ins.name == 'jsr':
+                dest = rom.resolve(chunk, ins.addr, ins.operand)
+                if dest is not None and self.is_jump_engine(dest, ins.operand):
+                    return True     # a pointer table follows
+            addr = ins.next
+        return True
+
+    def guess_banks(self):
+        """MMC3, last resort: a call into a switchable window whose bank
+        isn't known where it is made (an interrupt handler, a bank kept in a
+        RAM variable): take every bank whose bytes there read as code. A
+        guess that's wrong is never run: the game picks the translation by
+        the bank really there."""
+        rom = self.rom
+        if not rom.mmc3 or rom.mmc3_mode is None:
+            return
+        for target in list(self.unresolved):
+            if self.mmc3_window_reg(target) is None:
+                continue
+            for bank in range(rom.chunks - 2):
+                if target in self.entries[bank]:
+                    continue
+                if (bank, target) in self.code or self.looks_like_code(bank, target):
+                    self.entries[bank].add(target)
+                    self.seed(bank, target, 'guess')
+        for chunk, addr, lo_base, hi_base, adjust, limit in sorted(self.__dict__.get('_far_tables', ())):
+            ins = self.code.get((chunk, addr))
+            if ins is None:
+                continue
+            for bank in range(rom.chunks - 2):
+                self.table_entries(ins, lo_base, hi_base, adjust, limit, bank=bank)
+
+    def find_mmc3_mode(self):
+        """MMC3: the PRG mode is bit 6 of the bank select ($8000) writes. When
+        every write of a constant found so far agrees, the second-to-last bank
+        has a fixed window, and calls into it that waited for a bank known
+        only at run time can be followed."""
+        rom = self.rom
+        if not rom.mmc3 or rom.mmc3_mode is not None:
+            return
+        loaders = {'sta': 'lda', 'stx': 'ldx', 'sty': 'ldy'}
+        modes = set()
+        for ins in self.code.values():
+            if ins.name not in loaders or ins.mode != 'abs' or not (0x8000 <= ins.operand <= 0x9fff) \
+                    or ins.operand & 1:
+                continue
+            for prev in self.window(ins, 8):
+                if prev.name == loaders[ins.name]:
+                    if prev.mode == 'imm':
+                        modes.add((prev.lo >> 6) & 1)
+                    break
+                if prev.name in ('pla', 'txa', 'tya', 'tax', 'tay', 'inx', 'iny', 'dex', 'dey') or \
+                        prev.name in ('adc', 'sbc', 'and', 'ora', 'eor', 'asl', 'lsr', 'rol', 'ror'):
+                    break
+        if len(modes) != 1:
+            return
+        rom.mmc3_mode = modes.pop()
+        # Calls waiting for a run-time bank that now land in the fixed one
+        for target, callers in list(self.unresolved.items()):
+            for (c, a) in callers:
+                dest = rom.resolve(c, a, target)
+                if dest is None:
+                    continue
+                if dest == c:
+                    self.targets[dest].add(target)
+                else:
+                    self.entries[dest].add(target)
+                self.seed(dest, target, 'jump')
 
     def window(self, ins, count=16):
         """Up to count instructions that run straight before ins (same block)."""
@@ -383,13 +708,51 @@ class Disassembler:
                     return None
         return None
 
-    def table_entries(self, ins, lo_base, hi_base, adjust=0):
-        """Enumerate code pointers from a lo/hi (split or interleaved) table."""
+    @staticmethod
+    def index_steps(before, lo, hi):
+        """How much the index register (Y for abs,y) went up between the
+        loads of lo and hi (before: nearest first, so hi comes first)."""
+        up, down = ('iny', 'dey') if lo.mode == 'aby' else ('inx', 'dex')
+        a, b = sorted((before.index(lo), before.index(hi)))
+        return sum((x.name == up) - (x.name == down) for x in before[a + 1:b])
+
+    @staticmethod
+    def index_limit(before, load):
+        """The table's size in bytes when the index is masked first
+        (and #$7f / tay): the mask + 1; None when it isn't seen."""
+        reg = 'tay' if load.mode == 'aby' else 'tax'
+        k = before.index(load)
+        for i in range(k + 1, len(before)):
+            if before[i].name == reg:
+                # the and that set A (stores and the like in between leave A alone)
+                for prev in before[i + 1:]:
+                    if prev.name == 'and' and prev.mode == 'imm':
+                        return prev.lo + 1
+                    if prev.name not in ('sta', 'stx', 'sty', 'ldx', 'ldy', 'clc', 'sec', 'cld', 'php'):
+                        return None
+                return None
+        return None
+
+    def table_entries(self, ins, lo_base, hi_base, adjust=0, limit=None, bank=None):
+        """Enumerate code pointers from a lo/hi (split or interleaved) table.
+        limit: the table's size in bytes, when the code shows it.
+        bank: a guess at the bank of a table in a switchable window (MMC3);
+        returns whether the table's first pointer led to code there."""
         rom, chunk = self.rom, ins.chunk
-        lo_chunk = rom.resolve(chunk, ins.addr, lo_base)
-        hi_chunk = rom.resolve(chunk, ins.addr, hi_base)
+        if bank is None:
+            lo_chunk = rom.resolve(chunk, ins.addr, lo_base)
+            hi_chunk = rom.resolve(chunk, ins.addr, hi_base)
+        else:
+            lo_chunk = hi_chunk = bank
         if lo_chunk is None or hi_chunk is None:
-            return
+            if (rom.mmc3 and lo_chunk is None and hi_chunk is None
+                    and rom.same_window(lo_base, hi_base)
+                    and self.mmc3_window_reg(lo_base) is not None):
+                # The table's bank isn't known here: guess it later
+                self.__dict__.setdefault('_far_tables', set()).add(
+                    (ins.chunk, ins.addr, lo_base, hi_base, adjust, limit or 0))
+            return False
+        size = limit
         if hi_base == lo_base + 1:
             step, limit = 2, 128
         elif 0 < hi_base - lo_base <= 128:
@@ -398,12 +761,19 @@ class Disassembler:
             step, limit = 1, lo_base - hi_base
         else:
             step, limit = 1, 64
+        if size:
+            limit = min(limit, max(1, size // step))
         for k in range(limit):
             la, ha = lo_base + k * step, hi_base + k * step
             if not (rom.addr_ok(lo_chunk, la) and rom.addr_ok(hi_chunk, ha)):
                 break
             ptr = (rom.byte(lo_chunk, la) | (rom.byte(hi_chunk, ha) << 8)) + adjust
             dest = rom.resolve(chunk, ins.addr, ptr)
+            if dest is None and bank is not None and rom.same_window(ptr, lo_base):
+                dest = bank         # handlers kept with their table
+            if bank is not None and k == 0:
+                if dest is None or not self.looks_like_code(dest, ptr):
+                    return False
             if dest is None:
                 for c in self.traced_entries.get(ptr, ()):
                     self.add_entry(c, ptr, 'table')
@@ -413,6 +783,7 @@ class Disassembler:
                     break
                 continue
             self.add_entry(dest, ptr, 'table')
+        return True
 
     def constant_pointer_targets(self, jmp):
         """jmp (ptr) where the program stores constants into ptr and ptr+1
@@ -461,7 +832,12 @@ class Disassembler:
                     hi = self.loader_of(stores[ins.operand + 1], before[k:])
                     if lo and hi and lo.mode == hi.mode and lo.mode in ('abx', 'aby') \
                             and lo.operand >= 0x8000 and hi.operand >= 0x8000:
-                        self.table_entries(ins, lo.operand, hi.operand)
+                        lo_base, hi_base = lo.operand, hi.operand
+                        if lo is not hi and lo_base == hi_base:
+                            # lda table,y / sta ptr / iny / lda table,y / sta ptr+1:
+                            # one interleaved table, the index stepped between
+                            hi_base += self.index_steps(before, lo, hi)
+                        self.table_entries(ins, lo_base, hi_base, limit=self.index_limit(before, lo))
                 self.constant_pointer_targets(ins)
             elif ins.name == 'pha':
                 # lda #>target-1 / pha / lda #<target-1 / pha  (... rts or jmp later)
@@ -556,7 +932,16 @@ class Disassembler:
             if (chunk, at) in self.traced or not rom.addr_ok(chunk, at + 1):
                 break
             ptr = rom.byte(chunk, at) | (rom.byte(chunk, at + 1) << 8)
+            if ptr == 0:
+                continue        # an unused slot
             dest = rom.resolve(chunk, addr, ptr)
+            if dest is None and rom.mmc3 and self.mmc3_window_reg(ptr) is not None:
+                # A handler in a switchable window whose bank isn't known
+                # here: an unresolved call, for bank tracking and guessing
+                self.unresolved[ptr].add((chunk, addr - 3))
+                for c in self.traced_entries.get(ptr, ()):
+                    self.add_entry(c, ptr, 'trace')
+                continue
             if dest is None or not rom.addr_ok(dest, ptr) or rom.byte(dest, ptr) not in OPCODES:
                 break
             self.entries[dest].add(ptr)
