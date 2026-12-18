@@ -50,6 +50,13 @@ cp build/builder-windows/nes2cpp-builder.exe build/builder-windows/nes2cpp.exe "
 mkdir -p "$dist/runtime"
 cp runtime/*.cpp runtime/*.hpp runtime/*.inc runtime/*.h "$dist/runtime/"
 cp -r examples/hello "$dist/examples/"
+# The builder's Tools: the code recorder (compiled there) and, with Python 3,
+# fuzz.py and trace2asm.py (which uses the converter's 6502 tables)
+mkdir -p "$dist/tools/tracer/stub" "$dist/converter"
+cp tools/tracer/Recorder.cpp "$dist/tools/tracer/"
+cp tools/tracer/stub/*.hpp "$dist/tools/tracer/stub/"
+cp tools/fuzz.py tools/playtraces.py tools/trace2asm.py "$dist/tools/"
+cp converter/*.py "$dist/converter/"
 cp -r "$sdl/include" "$dist/toolchain/SDL2/"
 cp "$sdl/lib/libSDL2.a" "$sdl/lib/libSDL2main.a" "$dist/toolchain/SDL2/lib/"
 unzip -q "$zipfile" -d "$dist/toolchain"

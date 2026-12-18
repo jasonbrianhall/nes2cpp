@@ -240,6 +240,24 @@ e.g. a record a friend made by playing. After you play, the builder sees the new
 code in the record and offers to build again. Settings are kept per ROM, by
 its SHA-1, in `builder.ini` in the settings folder.
 
+The **Tools** box (and menu) does what `make trace`, `make fuzz` and `make asm`
+do, without make:
+
+- **Record code...** builds the code recorder (with this computer's compiler,
+  whichever target is chosen) and runs it: play, then Alt+X. Everything it ran
+  goes into `game.trace` next to the ROM, which the next build uses.
+- **Fuzz** runs `tools/fuzz.py` with that recorder for the minutes and jobs set
+  beside it, aiming at what the last build's `convert.log` lists as missing. Its
+  progress shows under Details; **Stop fuzzing** lets the running runs finish
+  and saves. What it reached (`<name>.fuzz.trace`) appears in the record list
+  and the next build translates it.
+- **Export assembly...** runs `tools/trace2asm.py` with the records in the
+  list (and `game.ini` / `game.tbl` next to the ROM, if there): ca65 source,
+  with a `.cfg` (and `.chr`) beside it to rebuild the ROM with ld65.
+
+Fuzz and Export assembly need Python 3 (on Windows, from python.org with
+"Add python.exe to PATH"); the builder says so and leaves them off without it.
+
 For Windows users, `tools/package-windows.sh` puts everything in one folder
 and a zip (about 140 MB): `nes2cpp-builder.exe` and `nes2cpp.exe` (static, no
 DLLs), `runtime/`, MinGW-w64 (WinLibs GCC, trimmed to what compiling C++

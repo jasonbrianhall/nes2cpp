@@ -81,6 +81,16 @@ struct RomInfo
 // Looks for a compiler, SDL2 and the nes2cpp sources for this target
 bool findToolchain(Target target, const std::string& exeDir, Toolchain& tc, std::string& error);
 BuildResult buildGame(const BuildOptions& options, const Toolchain& tc, const BuildCallbacks& callbacks);
+// The code recorder (make trace's program, tools/tracer/Recorder.cpp): the ROM on
+// the runtime with everything interpreted and logged. Written to recorderPath();
+// uses the ROM, name and target of options. Also what tools/fuzz.py runs.
+BuildResult buildRecorder(const BuildOptions& options, const Toolchain& tc, const BuildCallbacks& callbacks);
+// Where a build keeps its generated files and convert.log (options.workDir if set)
+std::string workDirectory(const BuildOptions& options);
+std::string recorderPath(const BuildOptions& options, Target target);
+// Python 3 for tools/fuzz.py and tools/trace2asm.py: the command (python3,
+// python or py -3) and its version, or false if there is none
+bool findPython(std::vector<std::string>& command, std::string& version);
 
 RomInfo readRomInfo(const std::string& rom);
 std::string romHash(const std::string& rom);           // SHA-1 after the iNES header ("" if unreadable)
@@ -89,6 +99,7 @@ std::string binName(const std::string& name);          // file-safe name, as the
 // (same rule as dataDirectory() in runtime/main.cpp)
 std::string dataDirectory();
 std::string playTracePath(const std::string& name);    // <data dir>/<bin name>.trace (may not exist)
+std::string fuzzTracePath(const std::string& name);    // <data dir>/<bin name>.fuzz.trace (tools/fuzz.py)
 // game.trace next to the ROM and the played record, those that exist
 std::vector<std::string> autoFoundTraces(const std::string& rom, const std::string& name);
 std::vector<std::string> readTraceList(const std::string& listFile);  // tools/playtraces.py format

@@ -436,6 +436,8 @@ class Fuzzer:
                 running.add(ex.submit(self.seed_job, path, pads, battery, work))
             while True:
                 done_targets = self.targets and len(self.found) == len(self.targets) and not a.keep_going
+                if a.stop_file and os.path.exists(a.stop_file):
+                    deadline = 0       # asked to stop: let the running runs finish, then save
                 while len(running) < a.jobs and time.time() < deadline and not done_targets:
                     running.add(ex.submit(self.job, self.pick(), self.rng.getrandbits(32)))
                 if not running:
@@ -475,6 +477,7 @@ def main():
     ap.add_argument('--verify', action='store_true',
                     help='replay every run that found something from power-on before keeping it')
     ap.add_argument('--keep-going', action='store_true', help="don't stop when every target is reached")
+    ap.add_argument('--stop-file', help='stop (and save) once this file exists (the builder\'s Stop button)')
     args = ap.parse_args()
     if not os.path.isfile(args.recorder):
         sys.exit("fuzz: no recorder at %s (make trace builds it)" % args.recorder)

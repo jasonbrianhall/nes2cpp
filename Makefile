@@ -6,7 +6,8 @@
 #   make windows ROM=game.nes         Windows, one .exe with no DLLs (MinGW-w64, static SDL2)
 #                                     -> build/game/windows/game.exe; ICON=game.ico adds an icon
 #   make builder                      the builder (GUI, wxWidgets) and nes2cpp (command line):
-#                                     build/builder/; make builder-windows: static .exe files
+#                                     build/builder/; make builder-windows: static .exe files.
+#                                     Its Tools box does make trace / fuzz / asm too
 #   make ROM=game.nes LTO=0           quick rebuilds (also make windows): no link-time
 #                                     optimization; each file is compiled on its own and kept in
 #                                     build/.objcache, so the runtime is compiled once for all

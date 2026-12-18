@@ -13,10 +13,13 @@
 #include <wx/fileconf.h>
 #include <wx/filename.h>
 #include <wx/listctrl.h>
+#include <wx/process.h>
+#include <wx/spinctrl.h>
 #include <wx/statline.h>
 #include <wx/thread.h>
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -130,7 +133,13 @@ enum
     ID_TIMER,
     ID_TARGET,
     ID_RECENT_CLEAR,
+    ID_TRACE,
+    ID_FUZZ,
+    ID_ASM,
+    ID_POLL,
 };
+
+enum class Tool { None, Trace, Fuzz, Asm };
 
 class BuilderFrame;
 
@@ -144,6 +153,15 @@ private:
     BuilderFrame* frame;
 };
 
+// A tool the builder started (the code recorder, tools/fuzz.py, tools/trace2asm.py)
+class ToolProcess : public wxProcess
+{
+public:
+    explicit ToolProcess(BuilderFrame* f) : wxProcess(wxPROCESS_DEFAULT), frame(f) {}
+    void OnTerminate(int pid, int status) override;
+    BuilderFrame* frame;    // null once the window is gone
+};
+
 class BuilderFrame : public wxFrame
 {
 public:
@@ -152,6 +170,8 @@ public:
     void openRom(const std::string& path);
     void addRecord(const std::string& path);
     void setIcon(const std::string& path);
+    void toolEnded(ToolProcess* p, int status);
+    void drainTool(bool all);
 
 private:
     std::string exeDir;
@@ -176,6 +196,23 @@ private:
     bool toolchainOk = false;
     std::string toolchainError;
     Target target;
+    std::function<void(const BuildResult&)> workerDone;   // what a finished worker job leads to
+
+    // tools: the code recorder (make trace), fuzzing (make fuzz), assembly (make asm).
+    // The recorder runs here, so it's built with this computer's compiler.
+    Target hostTarget;
+    Toolchain hostToolchain;
+    bool hostToolchainOk = false;
+    std::string hostToolchainError;
+    std::vector<std::string> python;              // empty: no Python 3
+    std::string pythonVersion;
+    ToolProcess* toolProcess = nullptr;
+    long toolPid = 0;
+    Tool runningTool = Tool::None;
+    std::string toolOutput;                       // a line not yet complete
+    std::string fuzzStopFile, asmOutput, traceFile;
+    bool fuzzStopping = false, closeWhenToolEnds = false;
+    wxTimer pollTimer;
 
     // controls
     wxTextCtrl *romText, *nameText, *titleText, *iconText, *outputText, *logText;
@@ -185,6 +222,10 @@ private:
     wxRadioBox *buildType, *targetBox = nullptr;
     wxCheckBox* standaloneBox;
     wxCheckBox* recordSessionsBox;
+    wxButton *traceButton, *fuzzButton, *asmButton;
+    wxSpinCtrl *fuzzMinutes, *fuzzJobs;
+    wxCheckBox* fuzzVerify;
+    wxStaticText* toolsNote;
     wxButton *buildButton, *playButton, *openOutputButton, *addRecordButton, *removeRecordButton;
     wxGauge* gauge;
     wxCollapsiblePane* details;
@@ -222,7 +263,28 @@ private:
     void onAbout(wxCommandEvent&);
     void onClose(wxCloseEvent&);
     void buildFinished(const BuildResult& r);
+
+    void startWorker(const wxString& status, std::function<BuildResult(const BuildCallbacks&)> job,
+                     std::function<void(const BuildResult&)> done);
+    void workerFinished(const BuildResult& r);
+    BuildOptions toolOptions() const;
+    std::string programName() const;
+    std::string repoFile(const std::string& rel) const;
+    bool startTool(Tool tool, const std::vector<std::string>& args, const std::map<std::string, std::string>& env,
+                   bool redirect);
+    void showDetails();
+    void onTrace(wxCommandEvent&);
+    void onFuzz(wxCommandEvent&);
+    void onAsm(wxCommandEvent&);
+    void launchTrace(const std::string& recorder);
+    void launchFuzz(const std::string& recorder);
 };
+
+void ToolProcess::OnTerminate(int, int status)
+{
+    if (frame) frame->toolEnded(this, status);
+    delete this;
+}
 
 bool DropTarget::OnDropFiles(wxCoord, wxCoord, const wxArrayString& files)
 {
@@ -241,11 +303,13 @@ bool DropTarget::OnDropFiles(wxCoord, wxCoord, const wxArrayString& files)
 BuilderFrame::BuilderFrame(const std::string& dir, const wxString& startRom)
     : wxFrame(nullptr, wxID_ANY, "nes2cpp Builder"), exeDir(dir), history(9), timer(this, ID_TIMER)
 {
+    pollTimer.SetOwner(this, ID_POLL);
 #ifdef _WIN32
     target = Target::Windows;
 #else
     target = Target::Native;
 #endif
+    hostTarget = target;
     std::string cfgDir = dataDirectory();
     if (cfgDir.empty()) cfgDir = userCacheDir();
     makeDirs(cfgDir);
@@ -267,6 +331,12 @@ BuilderFrame::BuilderFrame(const std::string& dir, const wxString& startRom)
     }
 #endif
     detectToolchain();
+    hostToolchainOk = findToolchain(hostTarget, exeDir, hostToolchain, hostToolchainError);
+    if (!findPython(python, pythonVersion)) python.clear();
+    fuzzMinutes->SetValue(config->ReadLong("/fuzz/minutes", 10));
+    fuzzJobs->SetValue(config->ReadLong("/fuzz/jobs", fuzzJobs->GetValue()));
+    fuzzVerify->SetValue(config->ReadBool("/fuzz/verify", false));
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) { drainTool(false); }, ID_POLL);
     Bind(wxEVT_CLOSE_WINDOW, &BuilderFrame::onClose, this);
     timer.Start(2000);
     updateState();
@@ -278,6 +348,11 @@ BuilderFrame::BuilderFrame(const std::string& dir, const wxString& startRom)
 
 BuilderFrame::~BuilderFrame()
 {
+    if (toolProcess)
+    {
+        toolProcess->frame = nullptr;    // it deletes itself when it ends
+        toolProcess->Detach();
+    }
     cancel = true;
     if (worker.joinable()) worker.join();
 }
@@ -405,6 +480,59 @@ void BuilderFrame::makeControls()
     outBox->Add(recordSessionsBox, 0, wxLEFT | wxRIGHT | wxBOTTOM, gap);
     top->Add(outBox, 0, wxEXPAND | wxALL, gap);
 
+    // --- tools (make trace / make fuzz / make asm)
+    wxStaticBoxSizer* toolBox = new wxStaticBoxSizer(wxVERTICAL, panel, "Tools");
+    wxWindow* tb = toolBox->GetStaticBox();
+    wxFlexGridSizer* tools = new wxFlexGridSizer(2, gap, gap);
+    tools->AddGrowableCol(1);
+    traceButton = new wxButton(tb, ID_TRACE, "Record code...");
+    traceButton->SetToolTip(
+        "Play the game in the code recorder (make trace): every instruction it runs is recorded to "
+        "game.trace next to the ROM, which the next build translates. Quit with Alt+X or by closing "
+        "its window. Save states (F5-F8) work, so you can go back and take another path.");
+    tools->Add(traceButton, 0, wxEXPAND);
+    wxStaticText* traceHelp = new wxStaticText(tb, wxID_ANY, "Play everything once in the recorder: saved next to the ROM.");
+    traceHelp->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+    tools->Add(traceHelp, 0, wxALIGN_CENTER_VERTICAL);
+
+    fuzzButton = new wxButton(tb, ID_FUZZ, "Fuzz");
+    fuzzButton->SetToolTip(
+        "Play the game with generated controller input, many runs at once (make fuzz), to reach code "
+        "the records haven't, aiming at what the last build couldn't translate. It goes on from your "
+        "recorded sessions (tick \"Record every session\" and play the built game first). What it "
+        "reaches is used by the next build.");
+    tools->Add(fuzzButton, 0, wxEXPAND);
+    wxBoxSizer* fuzzRow = new wxBoxSizer(wxHORIZONTAL);
+    fuzzRow->Add(new wxStaticText(tb, wxID_ANY, "Minutes:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap);
+    fuzzMinutes = new wxSpinCtrl(tb, wxID_ANY, "", wxDefaultPosition, FromDIP(wxSize(120, -1)), wxSP_ARROW_KEYS, 1,
+                                 1440, 10);
+    fuzzRow->Add(fuzzMinutes, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 2 * gap);
+    fuzzRow->Add(new wxStaticText(tb, wxID_ANY, "Jobs:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap);
+    int cpus = std::max(1, (int)std::thread::hardware_concurrency());
+    fuzzJobs = new wxSpinCtrl(tb, wxID_ANY, "", wxDefaultPosition, FromDIP(wxSize(110, -1)), wxSP_ARROW_KEYS, 1, 256,
+                              cpus);
+    fuzzJobs->SetToolTip("Runs at the same time (default: one per CPU).");
+    fuzzRow->Add(fuzzJobs, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 2 * gap);
+    fuzzVerify = new wxCheckBox(tb, wxID_ANY, "Verify");
+    fuzzVerify->SetToolTip("Replay every run that found something from power-on before keeping it (slower).");
+    fuzzRow->Add(fuzzVerify, 0, wxALIGN_CENTER_VERTICAL);
+    tools->Add(fuzzRow, 0, wxEXPAND);
+
+    asmButton = new wxButton(tb, ID_ASM, "Export assembly...");
+    asmButton->SetToolTip(
+        "Write ca65 source for the ROM (make asm), laid out by what the code records show the game "
+        "used each byte for, with a .cfg (and .chr) to rebuild it with ld65. A game.tbl next to the "
+        "ROM is used for text.");
+    tools->Add(asmButton, 0, wxEXPAND);
+    wxStaticText* asmHelp = new wxStaticText(tb, wxID_ANY, "ca65 source from the ROM and the records above.");
+    asmHelp->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+    tools->Add(asmHelp, 0, wxALIGN_CENTER_VERTICAL);
+    toolBox->Add(tools, 0, wxEXPAND | wxALL, gap);
+    toolsNote = new wxStaticText(tb, wxID_ANY, "");
+    toolsNote->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+    toolBox->Add(toolsNote, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, gap);
+    top->Add(toolBox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, gap);
+
     // --- actions
     wxBoxSizer* actions = new wxBoxSizer(wxHORIZONTAL);
     buildButton = new wxButton(panel, ID_BUILD, "Build");
@@ -452,6 +580,9 @@ void BuilderFrame::makeControls()
     Bind(wxEVT_BUTTON, &BuilderFrame::onBuild, this, ID_BUILD);
     Bind(wxEVT_BUTTON, &BuilderFrame::onPlay, this, ID_PLAY);
     Bind(wxEVT_BUTTON, &BuilderFrame::onOpenOutput, this, ID_OPEN_OUTPUT);
+    Bind(wxEVT_BUTTON, &BuilderFrame::onTrace, this, ID_TRACE);
+    Bind(wxEVT_BUTTON, &BuilderFrame::onFuzz, this, ID_FUZZ);
+    Bind(wxEVT_BUTTON, &BuilderFrame::onAsm, this, ID_ASM);
     Bind(wxEVT_TIMER, &BuilderFrame::onTimer, this, ID_TIMER);
     Bind(wxEVT_RADIOBOX, &BuilderFrame::onTargetChanged, this, ID_TARGET);
     nameText->Bind(wxEVT_TEXT, &BuilderFrame::onNameChanged, this);
@@ -481,6 +612,11 @@ void BuilderFrame::makeMenus()
     build->Append(ID_PLAY, "&Play\tF5");
     build->Append(ID_OPEN_OUTPUT, "Show &Output Folder");
     bar->Append(build, "&Build");
+    wxMenu* toolsMenu = new wxMenu;
+    toolsMenu->Append(ID_TRACE, "&Record Code...\tCtrl+R");
+    toolsMenu->Append(ID_FUZZ, "&Fuzz\tCtrl+U");
+    toolsMenu->Append(ID_ASM, "Export &Assembly...\tCtrl+E");
+    bar->Append(toolsMenu, "&Tools");
     wxMenu* help = new wxMenu;
     help->Append(wxID_ABOUT, "&About");
     bar->Append(help, "&Help");
@@ -489,6 +625,9 @@ void BuilderFrame::makeMenus()
     Bind(wxEVT_MENU, &BuilderFrame::onBuild, this, ID_BUILD);
     Bind(wxEVT_MENU, &BuilderFrame::onPlay, this, ID_PLAY);
     Bind(wxEVT_MENU, &BuilderFrame::onOpenOutput, this, ID_OPEN_OUTPUT);
+    Bind(wxEVT_MENU, &BuilderFrame::onTrace, this, ID_TRACE);
+    Bind(wxEVT_MENU, &BuilderFrame::onFuzz, this, ID_FUZZ);
+    Bind(wxEVT_MENU, &BuilderFrame::onAsm, this, ID_ASM);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { Close(); }, wxID_EXIT);
     Bind(wxEVT_MENU, &BuilderFrame::onAbout, this, wxID_ABOUT);
     Bind(wxEVT_MENU, &BuilderFrame::onRecent, this, wxID_FILE1, wxID_FILE9);
@@ -527,7 +666,7 @@ void BuilderFrame::appendLog(const wxString& text) { logText->AppendText(text); 
 // ------------------------------------------------------------------ the ROM and its settings
 void BuilderFrame::openRom(const std::string& path)
 {
-    if (building) return;
+    if (building || runningTool != Tool::None) return;
     RomInfo ri = readRomInfo(path);
     if (!ri.ok)
     {
@@ -637,6 +776,9 @@ void BuilderFrame::refreshRecords()
         std::string played = playTracePath(programFileName(name.empty() ? stem(rom) : name));
         if (!played.empty() && fileExists(played) && !hiddenRecords.count(played))
             rows.push_back({played, "played (found automatically)"});
+        std::string fuzzed = fuzzTracePath(programFileName(name.empty() ? stem(rom) : name));
+        if (!fuzzed.empty() && fileExists(fuzzed) && !hiddenRecords.count(fuzzed))
+            rows.push_back({fuzzed, "fuzzed (found automatically)"});
         for (auto& e : extraRecords)
             if (std::find_if(rows.begin(), rows.end(), [&](auto& r) { return r.first == e; }) == rows.end())
                 rows.push_back({e, fileExists(e) ? "added" : "added (missing)"});
@@ -725,6 +867,47 @@ void BuilderFrame::updateState()
     standaloneBox->Enable(!building && !rom.empty());
     recordSessionsBox->Enable(!building && !rom.empty());
     if (targetBox) targetBox->Enable(!building);
+
+    // tools
+    bool idle = !building && runningTool == Tool::None && haveRom;
+    bool recorderOk = hostToolchainOk && fileExists(repoFile("tools/tracer/Recorder.cpp"));
+    bool fuzzOk = recorderOk && !python.empty() && fileExists(repoFile("tools/fuzz.py"));
+    bool asmOk = !python.empty() && fileExists(repoFile("tools/trace2asm.py"));
+    traceButton->Enable(idle && recorderOk);
+    traceButton->SetLabel(runningTool == Tool::Trace ? "Recording..." : "Record code...");
+    if (runningTool == Tool::Fuzz)
+    {
+        fuzzButton->Enable(true);
+        fuzzButton->SetLabel(fuzzStopping ? "Stop now" : "Stop fuzzing");
+    }
+    else
+    {
+        fuzzButton->Enable(idle && fuzzOk);
+        fuzzButton->SetLabel("Fuzz");
+    }
+    asmButton->Enable(idle && asmOk);
+    fuzzMinutes->Enable(runningTool != Tool::Fuzz);
+    fuzzJobs->Enable(runningTool != Tool::Fuzz);
+    fuzzVerify->Enable(runningTool != Tool::Fuzz);
+    if (wxMenuBar* bar = GetMenuBar())
+    {
+        bar->Enable(ID_TRACE, traceButton->IsEnabled());
+        bar->Enable(ID_FUZZ, fuzzButton->IsEnabled());
+        bar->SetLabel(ID_FUZZ, runningTool == Tool::Fuzz ? "Stop &Fuzzing\tCtrl+U" : "&Fuzz\tCtrl+U");
+        bar->Enable(ID_ASM, asmButton->IsEnabled());
+    }
+    wxString note;
+    if (!hostToolchainOk)
+        note = "Recording and fuzzing need a compiler for this computer: " + W(hostToolchainError);
+    else if (!fileExists(repoFile("tools/tracer/Recorder.cpp")))
+        note = "The code recorder's sources (tools/tracer) aren't next to this program.";
+    if (python.empty())
+        note += wxString(note.empty() ? "" : "\n") +
+                "Fuzzing and exporting assembly need Python 3, which wasn't found (python.org; on Windows, "
+                "tick \"Add python.exe to PATH\").";
+    else if (note.empty())
+        note = W(pythonVersion) + " runs the fuzzer and the assembly export.";
+    if (toolsNote->GetLabel() != note) toolsNote->SetLabel(note);
 }
 
 // ------------------------------------------------------------------ events
@@ -856,33 +1039,11 @@ void BuilderFrame::onBuild(wxCommandEvent&)
     long recorded = stats.total;
 
     logText->Clear();
-    gauge->SetValue(0);
-    setStatus("Building...");
-    building = true;
-    cancel = false;
-    updateState();
-    if (worker.joinable()) worker.join();
-    Toolchain tc = toolchain;
-    worker = std::thread([this, o, tc, recorded]() {
-        BuildCallbacks cb;
-        cb.log = [this](const std::string& s) {
-            wxString text = W(s);
-            CallAfter([this, text]() { appendLog(text); });
-        };
-        cb.progress = [this](int done, int total, const std::string& what) {
-            wxString label = W(what);
-            CallAfter([this, done, total, label]() {
-                gauge->SetValue(total ? done * 100 / total : 0);
-                setStatus(label + "...");
-            });
-        };
-        cb.cancelled = [this]() { return cancel.load(); };
-        BuildResult r = buildGame(o, tc, cb);
-        CallAfter([this, r, recorded]() {
-            if (r.ok) builtWith = recorded;
-            buildFinished(r);
-        });
-    });
+    startWorker("Building...", [o, tc = toolchain](const BuildCallbacks& cb) { return buildGame(o, tc, cb); },
+                [this, recorded](const BuildResult& r) {
+                    if (r.ok) builtWith = recorded;
+                    buildFinished(r);
+                });
 }
 
 void BuilderFrame::buildFinished(const BuildResult& r)
@@ -920,6 +1081,316 @@ void BuilderFrame::buildFinished(const BuildResult& r)
     updateState();
 }
 
+// ------------------------------------------------------------------ the worker thread
+void BuilderFrame::startWorker(const wxString& status, std::function<BuildResult(const BuildCallbacks&)> job,
+                               std::function<void(const BuildResult&)> done)
+{
+    gauge->SetValue(0);
+    setStatus(status);
+    building = true;
+    cancel = false;
+    workerDone = done;
+    updateState();
+    if (worker.joinable()) worker.join();
+    worker = std::thread([this, job]() {
+        BuildCallbacks cb;
+        cb.log = [this](const std::string& s) {
+            wxString text = W(s);
+            CallAfter([this, text]() { appendLog(text); });
+        };
+        cb.progress = [this](int done, int total, const std::string& what) {
+            wxString label = W(what);
+            CallAfter([this, done, total, label]() {
+                gauge->SetValue(total ? done * 100 / total : 0);
+                setStatus(label + "...");
+            });
+        };
+        cb.cancelled = [this]() { return cancel.load(); };
+        BuildResult r = job(cb);
+        CallAfter([this, r]() { workerFinished(r); });
+    });
+}
+
+void BuilderFrame::workerFinished(const BuildResult& r)
+{
+    building = false;
+    if (worker.joinable()) worker.join();
+    auto done = std::move(workerDone);
+    workerDone = nullptr;
+    if (done) done(r);
+    updateState();
+}
+
+// ------------------------------------------------------------------ tools
+std::string BuilderFrame::programName() const
+{
+    std::string name = U(nameText->GetValue());
+    return programFileName(name.empty() ? stem(rom) : name);
+}
+
+std::string BuilderFrame::repoFile(const std::string& rel) const
+{
+    const std::string& repo = !hostToolchain.repo.empty() ? hostToolchain.repo : toolchain.repo;
+    return repo.empty() ? std::string() : joinPath(repo, rel);
+}
+
+BuildOptions BuilderFrame::toolOptions() const
+{
+    BuildOptions o;
+    o.rom = rom;
+    o.name = U(nameText->GetValue());
+    if (o.name.empty()) o.name = stem(rom);
+    o.title = U(titleText->GetValue());
+    o.target = hostTarget;
+    return o;
+}
+
+void BuilderFrame::showDetails()
+{
+    if (details->IsExpanded()) return;
+    details->Expand();
+    GetChildren().front()->Layout();
+    Fit();
+}
+
+bool BuilderFrame::startTool(Tool tool, const std::vector<std::string>& args,
+                             const std::map<std::string, std::string>& env, bool redirect)
+{
+    wxExecuteEnv ee;
+    wxGetEnvMap(&ee.env);
+    for (auto& kv : env) ee.env[W(kv.first)] = W(kv.second);
+    ee.cwd = W(dirName(rom));
+    std::vector<wxString> wargs;
+    for (auto& a : args) wargs.push_back(W(a));
+    std::vector<const wchar_t*> argv;
+    for (auto& a : wargs) argv.push_back(a.wc_str());
+    argv.push_back(nullptr);
+    ToolProcess* p = new ToolProcess(this);
+    if (redirect) p->Redirect();
+    int flags = wxEXEC_ASYNC | wxEXEC_MAKE_GROUP_LEADER | (redirect ? wxEXEC_HIDE_CONSOLE : 0);
+    long pid = wxExecute(argv.data(), flags, p, &ee);
+    if (pid <= 0)
+    {
+        delete p;
+        setStatus("Couldn't start " + W(args[0]), *wxRED);
+        return false;
+    }
+    toolProcess = p;
+    toolPid = pid;
+    runningTool = tool;
+    toolOutput.clear();
+    if (redirect) pollTimer.Start(250);
+    updateState();
+    return true;
+}
+
+// Moves what the tool printed into the log; "fuzz: ..." lines also go to the status line
+void BuilderFrame::drainTool(bool all)
+{
+    if (!toolProcess || !toolProcess->IsRedirected()) return;
+    char buf[4096];
+    for (wxInputStream* in : {toolProcess->GetInputStream(), toolProcess->GetErrorStream()})
+        while (in && in->CanRead())
+        {
+            in->Read(buf, sizeof(buf));
+            size_t n = in->LastRead();
+            if (n == 0) break;
+            toolOutput.append(buf, n);
+        }
+    size_t end = all ? toolOutput.size() : toolOutput.rfind('\n');
+    if (end == std::string::npos || end == 0) return;
+    if (!all) end++;
+    std::string text = toolOutput.substr(0, end);
+    toolOutput.erase(0, end);
+    if (!text.empty() && text.back() != '\n') text += '\n';
+    appendLog(W(text));
+    if (runningTool == Tool::Fuzz && !fuzzStopping)
+    {
+        size_t at = text.rfind("\nfuzz: ", text.size() - 1);
+        size_t from = at == std::string::npos ? (text.compare(0, 6, "fuzz: ") == 0 ? 0 : std::string::npos) : at + 1;
+        if (from != std::string::npos)
+        {
+            std::string line = text.substr(from, text.find('\n', from) - from);
+            setStatus(W(line));
+        }
+    }
+}
+
+void BuilderFrame::toolEnded(ToolProcess* p, int status)
+{
+    if (p != toolProcess) return;
+    drainTool(true);
+    pollTimer.Stop();
+    Tool tool = runningTool;
+    toolProcess = nullptr;
+    toolPid = 0;
+    runningTool = Tool::None;
+    bool stopped = fuzzStopping;
+    fuzzStopping = false;
+    if (tool == Tool::Trace)
+    {
+        refreshRecords();
+        if (fileExists(traceFile))
+            setStatus(W("Recorded to " + traceFile + ". Build again to translate what it found."),
+                      wxColour(0, 110, 0));
+        else
+            setStatus(W("The recorder wrote no record (" + traceFile + "): is the ROM's folder writable?"),
+                      *wxRED);
+    }
+    else if (tool == Tool::Fuzz)
+    {
+        std::error_code ec;
+        fs::remove(toPath(fuzzStopFile), ec);
+        refreshRecords();
+        if (status == 0 || stopped)
+            setStatus(stopped ? "Fuzzing stopped; what it reached is saved. Build again to translate it."
+                              : "Fuzzing finished. Build again to translate what it reached.",
+                      wxColour(0, 110, 0));
+        else
+        {
+            setStatus(wxString::Format("Fuzzing failed (exit code %d): see Details.", status), *wxRED);
+            showDetails();
+        }
+    }
+    else if (tool == Tool::Asm)
+    {
+        if (status == 0 && fileExists(asmOutput))
+        {
+            std::string dir = dirName(asmOutput), base = stem(asmOutput);
+            appendLog(W("rebuild it: cd \"" + dir + "\" && ca65 " + base + ".s -o " + base + ".o && ld65 -C " + base +
+                        ".cfg " + base + ".o -o rebuilt.nes\n"));
+            setStatus(W("Wrote " + asmOutput + " (and its .cfg for ld65 beside it)."), wxColour(0, 110, 0));
+        }
+        else
+        {
+            setStatus(wxString::Format("Exporting the assembly failed (exit code %d): see Details.", status),
+                      *wxRED);
+            showDetails();
+        }
+    }
+    updateState();
+    if (closeWhenToolEnds) Close();
+}
+
+void BuilderFrame::onTrace(wxCommandEvent&)
+{
+    if (rom.empty() || building || runningTool != Tool::None || !hostToolchainOk) return;
+    saveRomSettings();
+    BuildOptions o = toolOptions();
+    logText->Clear();
+    startWorker("Building the code recorder...",
+                [o, tc = hostToolchain](const BuildCallbacks& cb) { return buildRecorder(o, tc, cb); },
+                [this](const BuildResult& r) {
+                    if (!r.ok) buildFinished(r);
+                    else launchTrace(r.output);
+                });
+}
+
+void BuilderFrame::launchTrace(const std::string& recorder)
+{
+    gauge->SetValue(100);
+    traceFile = withoutExtension(rom) + ".trace";
+    hiddenRecords.erase(traceFile);
+    saveRomSettings();
+    appendLog(W("Recording to " + traceFile + "\n"));
+    if (startTool(Tool::Trace, {recorder},
+                  {{"NES2CPP_TRACE", traceFile}, {"NES2CPP_STATE_NAME", programName() + "-trace"}}, false))
+        setStatus(W("Recording: play the game, and everything it runs goes into " + baseName(traceFile) +
+                    ". Alt+X or close its window when done."));
+}
+
+void BuilderFrame::onFuzz(wxCommandEvent&)
+{
+    if (runningTool == Tool::Fuzz)
+    {
+        if (!fuzzStopping)
+        {
+            // fuzz.py stops starting runs, lets the running ones finish and saves
+            fuzzStopping = true;
+            writeFile(fuzzStopFile, "stop\n");
+            setStatus("Stopping: the runs going now finish, then what was reached is saved...");
+        }
+        else
+            wxProcess::Kill(toolPid, wxSIGTERM, wxKILL_CHILDREN);   // (it saves every 30 seconds)
+        updateState();
+        return;
+    }
+    if (rom.empty() || building || runningTool != Tool::None || !hostToolchainOk || python.empty()) return;
+    saveRomSettings();
+    config->Write("/fuzz/minutes", fuzzMinutes->GetValue());
+    config->Write("/fuzz/jobs", fuzzJobs->GetValue());
+    config->Write("/fuzz/verify", fuzzVerify->GetValue());
+    config->Flush();
+    BuildOptions o = toolOptions();
+    logText->Clear();
+    showDetails();
+    startWorker("Building the code recorder...",
+                [o, tc = hostToolchain](const BuildCallbacks& cb) { return buildRecorder(o, tc, cb); },
+                [this](const BuildResult& r) {
+                    if (!r.ok) buildFinished(r);
+                    else launchFuzz(r.output);
+                });
+}
+
+void BuilderFrame::launchFuzz(const std::string& recorder)
+{
+    gauge->SetValue(100);
+    std::string work = workDirectory(toolOptions());
+    fuzzStopFile = joinPath(work, "fuzz.stop");
+    std::error_code ec;
+    fs::remove(toPath(fuzzStopFile), ec);
+    std::vector<std::string> args = python;
+    args.insert(args.end(), {repoFile("tools/fuzz.py"), "--recorder", recorder, "--name", programName(),
+                             "--minutes", std::to_string(fuzzMinutes->GetValue()), "--jobs",
+                             std::to_string(fuzzJobs->GetValue()), "--stop-file", fuzzStopFile});
+    std::string convertLog = joinPath(work, "convert.log");
+    if (fileExists(convertLog))
+    {
+        args.push_back("--convert-log");
+        args.push_back(convertLog);
+    }
+    else
+        appendLog("No build yet, so there are no missing targets to aim for: fuzzing explores freely.\n");
+    if (fuzzVerify->GetValue()) args.push_back("--verify");
+    if (startTool(Tool::Fuzz, args, {{"PYTHONUNBUFFERED", "1"}, {"PYTHONIOENCODING", "utf-8"}}, true))
+        setStatus(wxString::Format("Fuzzing for %d minute(s)...", fuzzMinutes->GetValue()));
+}
+
+void BuilderFrame::onAsm(wxCommandEvent&)
+{
+    if (rom.empty() || building || runningTool != Tool::None || python.empty()) return;
+    wxString group = "/roms/" + W(romKey);
+    wxString last = config->Read(group + "/asm", "");
+    wxString dir = last.empty() ? W(dirName(rom)) : wxFileName(last).GetPath();
+    wxString file = last.empty() ? W(stem(rom) + ".s") : wxFileName(last).GetFullName();
+    wxFileDialog dlg(this, "Export assembly (a .cfg and .chr go beside it)", dir, file,
+                     "ca65 source (*.s)|*.s|All files|*", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+    if (dlg.ShowModal() != wxID_OK) return;
+    asmOutput = U(dlg.GetPath());
+    config->Write(group + "/asm", dlg.GetPath());
+    config->Flush();
+    std::vector<std::string> args = python;
+    args.insert(args.end(), {repoFile("tools/trace2asm.py"), rom, asmOutput});
+    int used = 0;
+    for (const std::string& r : records)
+        if (fileExists(r))
+        {
+            args.push_back("--trace");
+            args.push_back(r);
+            used++;
+        }
+    std::string ini = withoutExtension(rom) + ".ini", tbl = withoutExtension(rom) + ".tbl";
+    if (fileExists(ini)) args.insert(args.end(), {"--ini", ini});
+    if (fileExists(tbl)) args.insert(args.end(), {"--tbl", tbl});
+    logText->Clear();
+    if (!used)
+        appendLog("No code records: only code reachable from the vectors is found. Record code first "
+                  "(Tools > Record Code) for a better layout.\n");
+    gauge->SetValue(0);
+    if (startTool(Tool::Asm, args, {{"PYTHONUNBUFFERED", "1"}, {"PYTHONIOENCODING", "utf-8"}}, true))
+        setStatus("Exporting the assembly...");
+}
+
 void BuilderFrame::onPlay(wxCommandEvent&)
 {
     std::string out = outputPath();
@@ -951,6 +1422,24 @@ void BuilderFrame::onAbout(wxCommandEvent&)
 
 void BuilderFrame::onClose(wxCloseEvent& e)
 {
+    if (runningTool == Tool::Fuzz && !closeWhenToolEnds && e.CanVeto())
+    {
+        if (wxMessageBox("Fuzzing is running. Stop it (what it reached is saved) and quit?", "Quit",
+                         wxYES_NO | wxICON_QUESTION, this) != wxYES)
+        {
+            e.Veto();
+            return;
+        }
+        closeWhenToolEnds = true;          // quits when fuzz.py has saved
+        if (!fuzzStopping)
+        {
+            wxCommandEvent stop;
+            onFuzz(stop);
+        }
+        e.Veto();
+        return;
+    }
+    if (runningTool == Tool::Asm && toolPid) wxProcess::Kill(toolPid, wxSIGTERM, wxKILL_CHILDREN);
     if (building)
     {
         if (e.CanVeto() &&
