@@ -302,8 +302,8 @@ session you play (`<program>-sessions/`, and `make trace`'s
 `<program>-trace-sessions/`), and the fuzzer starts from a save state every
 10 seconds along each one, so it explores around every point you reached.
 DOS builds don't record unless you run them with `--record FILE` (no disk
-writes you didn't ask for). Once a session's starting points are in the fuzzer's pool, the session file
-is deleted; sessions that are never fuzzed are deleted after 30 days.
+writes you didn't ask for). The fuzzer never deletes session files (it remembers which it has used, so
+each is replayed once); the game deletes them after 30 days, or you can.
 `FUZZFLAGS="--seed-movie run.fm2"` adds any other movie from power-on, a
 TASVideos run for example.
 

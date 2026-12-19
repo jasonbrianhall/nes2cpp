@@ -242,8 +242,8 @@ static std::string sessionMoviePath(const std::string& dir, const std::string& n
     std::time_t now = std::time(nullptr), monthAgo = now - 30 * 24 * 3600;
     std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
     std::strftime(old, sizeof(old), "%Y%m%d-%H%M%S", std::localtime(&monthAgo));
-    // Sessions are kept until make fuzz has used them (it deletes them then),
-    // or for 30 days: the names are their start times, so older ones go
+    // Sessions are kept for 30 days (make fuzz uses them but leaves them):
+    // the names are their start times, so older ones go
     if (DIR* d = opendir(folder.c_str()))
     {
         std::vector<std::string> expired;

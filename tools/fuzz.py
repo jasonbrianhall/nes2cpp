@@ -31,8 +31,8 @@ where <dir> is the data directory (~/.config/nes2cpp). Your own recorded
 sessions are the starting points that matter most: every make build (and a
 builder build with "Record every session" / --record-sessions) records each
 one (<dir>/<name>-sessions/, make trace's <name>-trace-sessions/), and a save
-state every 10 seconds along each joins the pool, and the session file is
-deleted then (the game deletes unused ones after 30 days). Without them, runs start at
+state every 10 seconds along each joins the pool. Session files are never
+deleted here: the game deletes them after 30 days. Without them, runs start at
 power-on and get about as far as generated input can (the first level or two).
 """
 import argparse
@@ -248,14 +248,8 @@ class Fuzzer:
         with open(os.path.join(self.dir, 'pool.json.tmp'), 'w') as f:
             json.dump(index, f)
         os.replace(os.path.join(self.dir, 'pool.json.tmp'), os.path.join(self.dir, 'pool.json'))
-        # Your sessions that have been used: their starting points (save states
-        # and the input to each) are in the saved pool, so they aren't needed
-        for path in self.sessions:
-            if path in self.seeded and os.path.isfile(path):
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
+        # (Your sessions are left alone: "seeded" keeps them from being replayed
+        # again, and the game deletes them after 30 days, or you do.)
         if self.dirty:
             with open(self.trace_path + '.tmp', 'w') as f:
                 f.write("# nes2cpp code record (tools/fuzz.py): what generated controller input reached\n")
@@ -406,7 +400,7 @@ class Fuzzer:
             print("fuzz: %s: %d starting points along it" % (r['seed'], len(self.seeding[r['seed_dir']]['taken'])),
                   flush=True)
             del self.seeding[r['seed_dir']]
-            self.dirty = True             # (save() then deletes the session)
+            self.dirty = True             # (save() records it as seeded)
             shutil.rmtree(r['seed_dir'], ignore_errors=True)
         new = r['code'] - self.covered
         if not r['ok']:
