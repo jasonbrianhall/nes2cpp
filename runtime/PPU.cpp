@@ -784,11 +784,12 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
     // Sprites on each line: the first 8 in OAM order whose rows cover it
     // (OAM doesn't change while a frame is drawn). Remade if the sprite
     // height changes in the middle of the frame.
-    uint8_t lineSprites[240][8];
+    uint8_t lineSprites[240][64];
     uint8_t lineCount[240];
     int listHeight = 0;
     auto makeSpriteLists = [&](int height) {
         std::memset(lineCount, 0, sizeof(lineCount));
+        const int perLine = spriteLimit ? 8 : 64;
         for (int i = 0; i < 64; i++)
         {
             int y = oam[i * 4] + 1;
@@ -796,7 +797,7 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
             {
                 int l = y + r;
                 if (l >= 240) break;
-                if (lineCount[l] < 8) lineSprites[l][lineCount[l]++] = (uint8_t)i;
+                if (lineCount[l] < perLine) lineSprites[l][lineCount[l]++] = (uint8_t)i;
             }
         }
         listHeight = height;

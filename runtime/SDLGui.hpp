@@ -84,6 +84,9 @@ public:
     // (MS-DOS); cycle: next choice
     virtual const char* videoOption(int) { return nullptr; }
     virtual void cycleVideoOption(int) {}
+    // The 8-sprites-per-line limit (off: no flicker, all sprites drawn)
+    virtual bool spriteLimit() { return true; }
+    virtual void setSpriteLimit(bool) {}
 
     // Sound: volume 0-100 % (of the game's own level), and mute
     virtual int volume() { return 100; }

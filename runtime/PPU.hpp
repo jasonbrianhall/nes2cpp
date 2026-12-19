@@ -79,6 +79,12 @@ public:
     void mmc5Fill(uint8_t tile, uint8_t attribute);
     void mmc5ExramShown(bool shown) { if (exramShown != shown) { exramShown = shown; sprite0Dirty(); } }
     void mmc5ExramWritten() { sprite0Dirty(); }
+    // The 8-sprites-per-line limit (on: as the console, sprites past the
+    // 8th on a line aren't drawn, so they flicker in games that rotate
+    // them; off: all are drawn). Only the picture changes: the game sees
+    // the same thing either way (sprite overflow isn't emulated).
+    void setSpriteLimit(bool on) { if (spriteLimit != on) { spriteLimit = on; drawn.valid = false; } }
+    bool spriteLimitOn() const { return spriteLimit; }
     // Extended attributes ($5104 mode 1): each background tile takes its 4 KB
     // CHR bank (bits 0-5, with $5130 bits 0-1 above them) and palette (bits
     // 6-7) from the ExRAM byte at the tile's nametable offset.
@@ -273,6 +279,7 @@ private:
         uint8_t latchAfter[2] = {0, 0};   // MMC2 latches where drawing left them
     };
     Drawn drawn;
+    bool spriteLimit = true;
     bool sameAsDrawn(const uint32_t* fb, const uint16_t* fb565) const;
     void rememberDrawn(uint32_t* fb, uint16_t* fb565);
     static bool sameState(const ScrollState& a, const ScrollState& b);

@@ -225,6 +225,7 @@ public:
     }
 
     int mapperNumber() const { return mapper; }
+    void setSpriteLimit(bool on) { ppu->setSpriteLimit(on); }   // see PPU::setSpriteLimit
 
     // Battery-backed cartridge RAM ($6000-$7FFF; MMC5 banks up to 64 KB of
     // it) when the ROM header says there is a battery; the front end keeps

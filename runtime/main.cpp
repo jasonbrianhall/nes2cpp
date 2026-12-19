@@ -561,6 +561,7 @@ public:
     bool lightGunGame = false;
     int volumePercent = 100;              // [sound] volume, 0-100
     bool soundMuted = false;              // [sound] mute
+    bool spriteLimitOn = true;            // [video] sprite_limit: 8 sprites per line
     int cursorShown = -1;                 // what SDL_ShowCursor was last set to
     int mouseX = -1, mouseY = -1;         // picture coordinates, -1 = none yet
     // Keys pressed with Ctrl (shortcuts such as Ctrl+M): kept from the game until
@@ -625,6 +626,8 @@ public:
         ffSpeed = settings.getInt("general", "fast_forward_speed", 3);
         if (ffSpeed != 0 && (ffSpeed < 2 || ffSpeed > 4)) ffSpeed = 3;
         ffJoyButton = settings.getInt("input", "fast_forward_joy", -1);
+        spriteLimitOn = settings.getInt("video", "sprite_limit", 1) != 0;
+        engine.setSpriteLimit(spriteLimitOn);
 #ifndef __DJGPP__
         gui.setSoftwareCursor(false);     // the system pointer shows
 #endif
@@ -653,6 +656,14 @@ public:
     {
         autoResumeOn = on;
         settings.setInt("general", "auto_resume", on ? 1 : 0);
+        save();
+    }
+    bool spriteLimit() override { return spriteLimitOn; }
+    void setSpriteLimit(bool on) override
+    {
+        spriteLimitOn = on;
+        engine.setSpriteLimit(on);
+        settings.setInt("video", "sprite_limit", on ? 1 : 0);
         save();
     }
     bool paused() override { return isPaused; }
@@ -1603,11 +1614,13 @@ int main(int argc, char** argv)
     const char* wavFile = nullptr;
     const char* movieFile = nullptr;
     const char* recordFile = nullptr;
+    bool noSpriteLimit = false;           // --no-sprite-limit: draw every sprite on a line
     for (int k = 1; k < argc; k++)
     {
         std::string arg = argv[k];
         if (arg == "--scale" && k + 1 < argc) { scale = std::atoi(argv[++k]); scaleGiven = true; }
         else if (arg == "--mute") mute = true;
+        else if (arg == "--no-sprite-limit") noSpriteLimit = true;
         else if (arg == "--headless" && k + 2 < argc) { headlessFrames = std::strtoull(argv[++k], nullptr, 10); headlessOut = argv[++k]; }
         else if (arg == "--save-every" && k + 1 < argc) saveEvery = std::strtoull(argv[++k], nullptr, 10);
         else if (arg == "--save-state" && k + 1 < argc)
@@ -1630,7 +1643,7 @@ int main(int argc, char** argv)
         }
         else if (arg == "--help" || arg == "-h")
         {
-            std::printf("%s [--scale N] [--mute]\n"
+            std::printf("%s [--scale N] [--mute] [--no-sprite-limit]\n"
                         "%s --headless FRAMES out.ppm [--press F1-F2:START+A ...]\n"
                         "    [--save-state FRAME:file [--save-every N]] [--load-state file] [--wav sound.wav]\n"
                         "--movie run.fm2: play an FCEUX movie (with --headless, FRAMES 0 = its length);\n"
@@ -1691,6 +1704,7 @@ int main(int argc, char** argv)
 
     if (headlessOut)
     {
+        if (noSpriteLimit) engine.setSpriteLimit(false);
         int result = runHeadless(engine, headlessFrames, headlessOut, presses, saveAt, saveEvery,
                                  saveFile.empty() ? nullptr : saveFile.c_str(), loadFile, wavFile, movie.get());
 #ifndef NES2CPP_STANDALONE   // (no interpreter: nothing ran interpreted)
@@ -1716,6 +1730,7 @@ int main(int argc, char** argv)
                                                  oldConfigPath(argv[0]), dataDir, name));
     FrontEnd& fe = *fePtr;
     fe.movieMode = movie != nullptr;   // a movie starts from power-on: no resuming
+    if (noSpriteLimit) fe.setSpriteLimit(false);   // (and remembered, like the menu)
 
 #ifdef __DJGPP__
     (void)scale;
