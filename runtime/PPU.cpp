@@ -161,6 +161,15 @@ void PPU::mmc5NametableMap(uint8_t map, int cycle)
     events.push_back({cycle, 0x5105, map});
 }
 
+void PPU::mmc5ExGrafix(bool on, uint8_t upper, int cycle)
+{
+    uint8_t ex = (uint8_t)((on ? 1 : 0) | ((upper & 3) << 1));
+    if (mmc5.ex == ex) return;
+    mmc5.ex = ex;
+    sprite0Dirty();
+    events.push_back({cycle, 0x5104, ex});
+}
+
 void PPU::mmc5Fill(uint8_t tile, uint8_t attribute)
 {
     uint8_t a = (uint8_t)((attribute & 3) * 0x55);
@@ -317,7 +326,9 @@ int PPU::computeSprite0Hit() const
         int coarseX = (px >> 3) & 31, coarseY = (st.v >> 5) & 31, fineY = (st.v >> 12) & 7;
         uint8_t t = *ntPtr((uint16_t)(0x2000 + nt * 0x400 + coarseY * 32 + coarseX), st);
         uint16_t a = (uint16_t)(((st.ctrl & 0x10) ? 0x1000 : 0) + t * 16 + fineY);
-        const uint8_t* p = chrPaged ? pagePtr(st.mmc5, st.ctrl, false, a)
+        uint32_t palUnused;
+        const uint8_t* p = exOn(st.mmc5) ? exPattern(st.mmc5, coarseY * 32 + coarseX, t, fineY, palUnused)
+                         : chrPaged ? pagePtr(st.mmc5, st.ctrl, false, a)
                          : chrRom ? chrHalf(st.mmc2, a >> 12) + (a & 0x0fff) : &chr[a];
         int bit = 7 - (px & 7);
         return (((p[0] | p[8]) >> bit) & 1) != 0;
@@ -512,6 +523,9 @@ void PPU::applyEvent(ScrollState& s, const Event& e)
     case 0x5105:                                         // MMC5 nametable slots
         s.mmc5.nt = (uint8_t)e.value;
         break;
+    case 0x5104:                                         // MMC5 extended attributes
+        s.mmc5.ex = (uint8_t)e.value;
+        break;
     case 0x5100:                                         // MMC5: set written last
         s.mmc5.lastB = e.value != 0;
         break;
@@ -593,7 +607,7 @@ bool PPU::sameState(const ScrollState& a, const ScrollState& b)
         && std::memcmp(&a.mmc2, &b.mmc2, sizeof(Mmc2)) == 0
         && std::memcmp(a.mmc5.a, b.mmc5.a, sizeof(a.mmc5.a)) == 0
         && std::memcmp(a.mmc5.b, b.mmc5.b, sizeof(a.mmc5.b)) == 0
-        && a.mmc5.lastB == b.mmc5.lastB && a.mmc5.nt == b.mmc5.nt && a.mirroring == b.mirroring
+        && a.mmc5.lastB == b.mmc5.lastB && a.mmc5.nt == b.mmc5.nt && a.mmc5.ex == b.mmc5.ex && a.mirroring == b.mirroring
         && std::memcmp(a.ntPage, b.ntPage, sizeof(a.ntPage)) == 0;
 }
 
@@ -894,17 +908,23 @@ void PPU::renderLines(RenderCursor& cur, int endLine, uint32_t* fb, uint16_t* fb
                                             nametable[nt ^ 1] + 0x3c0 + ((coarseY >> 2) << 3)};
                 int shiftY = (coarseY & 2) << 1;
                 int which = 0;
+                const bool ex = exOn(s.mmc5);   // MMC5 extended attributes
                 for (int tileIndex = 0; tileIndex < 33; tileIndex++)
                 {
                     uint8_t tile = rowOf[which][coarseX];
-                    const uint8_t* pattern = page[tile >> 6] + (tile & 63) * 16 + fineY;
+                    uint32_t palBase;
+                    const uint8_t* pattern;
+                    if (ex) pattern = exPattern(s.mmc5, (coarseY << 5) | coarseX, tile, fineY, palBase);
+                    else
+                    {
+                        pattern = page[tile >> 6] + (tile & 63) * 16 + fineY;
+                        palBase = ((attrOf[which][coarseX >> 2] >> (shiftY | (coarseX & 2))) & 3) << 2;
+                    }
                     uint8_t p0 = pattern[0], p1 = pattern[8];
                     if (!tileUse.empty())
-                        markTile(pattern, 1, ((attrOf[which][coarseX >> 2] >> (shiftY | (coarseX & 2))) & 3) << 2, cur.pal);
+                        markTile(pattern, 1, palBase, cur.pal);
                     if (p0 | p1)
                     {
-                        uint8_t attr = attrOf[which][coarseX >> 2];
-                        uint32_t palBase = ((attr >> (shiftY | (coarseX & 2))) & 3) << 2;
                         store4(out, fourPixels(p0 >> 4, p1 >> 4, palBase));
                         store4(out + 4, fourPixels(p0 & 15, p1 & 15, palBase));
                     }

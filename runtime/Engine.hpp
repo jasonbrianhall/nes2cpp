@@ -240,6 +240,16 @@ private:
     uint8_t& wramByte(uint16_t address) { return prgRam[wramOffset + (address & 0x1fff)]; }
     std::vector<uint8_t> prgRom, chrRom;
     uint32_t prgMap[4] = {0, 0, 0, 0};            // PRG offset of $8000/$A000/$C000/$E000
+    // MMC5 can put PRG-RAM in the windows at $8000-$DFFF: bit w set = window w
+    // is RAM, at prgMap[w] into prgRam (not prgRom). Code there has no
+    // translation (chunkFor() gives -1) and runs in the interpreter.
+    uint8_t prgRamWindows = 0;
+    bool prgIsRam(uint16_t address) const { return (prgRamWindows >> ((address >> 13) & 3)) & 1; }
+    void mapPrgRam(int window8k, uint32_t offset)
+    {
+        prgMap[window8k] = offset % prgRam.size();
+        prgRamWindows |= (uint8_t)(1 << window8k);
+    }
     int mapper = 0;
     // Which of the Engine's own boards: the mapper number, 4 for the MMC3
     // variants (118 TxSROM, 119 TQROM), -1 for one in Mappers.cpp (ext)
@@ -307,9 +317,22 @@ private:
     int irqRaisedAt = -1;                         // cycle the line went up in the current tick()
     void irq();
     static constexpr int IRQ_LATENCY = 2 + 7;     // cycles from the IRQ line going up to the handler's first instruction
-    void mapPrg(int window8k, uint32_t offset) { prgMap[window8k] = offset % prgRom.size(); }
+    void mapPrg(int window8k, uint32_t offset)
+    {
+        prgMap[window8k] = offset % prgRom.size();
+        prgRamWindows &= (uint8_t)~(1 << window8k);
+    }
     void mapperWrite(uint16_t address, uint8_t value);
-    uint8_t prgByte(uint16_t address) const { return prgRom[prgMap[(address >> 13) & 3] + (address & 0x1fff)]; }
+    uint8_t& prgCell(uint16_t address)
+    {
+        uint32_t at = prgMap[(address >> 13) & 3] + (address & 0x1fff);
+        return prgIsRam(address) ? prgRam[at] : prgRom[at];
+    }
+    uint8_t prgByte(uint16_t address) const
+    {
+        uint32_t at = prgMap[(address >> 13) & 3] + (address & 0x1fff);
+        return prgIsRam(address) ? prgRam[at] : prgRom[at];
+    }
     std::unique_ptr<PPU> ppu;
     APU apu;
     uint32_t frame[256 * 240] = {0};

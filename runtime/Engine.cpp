@@ -321,6 +321,7 @@ int Engine::chunkFor(uint16_t address) const
     // MMC2: the fixed 24 KB at $A000-$FFFF is one chunk (code runs on
     // across the 8 KB banks), numbered after the switchable banks
     if (mapper == 9 && address >= 0xa000) return (int)(prgRom.size() / 0x2000) - 3;
+    if (prgIsRam(address)) return -1;   // MMC5 PRG-RAM: interpreted, like code in RAM
     return (int)(prgMap[(address >> 13) & 3] / chunkSize);
 }
 
@@ -508,37 +509,31 @@ void Engine::mapperWrite(uint16_t address, uint8_t value)
 }
 
 // ---------------------------------------------------------------- MMC5
-// PRG windows from $5100 (mode) and $5114-$5117 (8 KB bank numbers). Only
-// ROM is mapped at $8000-$FFFF (bit 7 set); RAM there isn't supported.
+// PRG windows from $5100 (mode) and $5114-$5117 (bank numbers). $5114-$5116
+// can map PRG-RAM instead of ROM (bit 7 clear); $5117 is always ROM.
 void Engine::mmc5ApplyPrg()
 {
     if (!boardIs(5)) return;
     const uint8_t* r = mmc5.prgReg;   // r[1..4] = $5114-$5117
     auto bank = [&](uint8_t v) { return (uint32_t)(v & 0x7f) * 0x2000u; };
-    static bool warned = false;
-    for (int k = 1; k <= 3; k++)
-        if (!(r[k] & 0x80) && mmc5.prgMode == 3 && !warned)
-        {
-            warned = true;
-            std::fprintf(stderr, "MMC5: PRG-RAM mapped at $8000-$DFFF isn't supported (ROM used)\n");
-        }
+    // One 8 KB window from a register: ROM (bit 7 set) or RAM (bits 0-2: 8 KB RAM bank)
+    auto map8 = [&](int w, uint8_t v, uint8_t mask, int sub) {
+        if (v & 0x80) mapPrg(w, bank(v & mask) + sub * 0x2000u);
+        else mapPrgRam(w, (uint32_t)((v & mask & 7) + sub) * 0x2000u);
+    };
     switch (mmc5.prgMode)
     {
     case 0: { uint32_t o = bank(r[4] & 0x7c); for (int w = 0; w < 4; w++) mapPrg(w, o + w * 0x2000); break; }
     case 1:
-    {
-        uint32_t lo = bank(r[2] & 0x7e), hi = bank(r[4] & 0x7e);
-        mapPrg(0, lo); mapPrg(1, lo + 0x2000); mapPrg(2, hi); mapPrg(3, hi + 0x2000);
+        map8(0, r[2], 0xfe, 0); map8(1, r[2], 0xfe, 1);
+        mapPrg(2, bank(r[4] & 0x7e)); mapPrg(3, bank(r[4] & 0x7e) + 0x2000);
         break;
-    }
     case 2:
-    {
-        uint32_t lo = bank(r[2] & 0x7e);
-        mapPrg(0, lo); mapPrg(1, lo + 0x2000); mapPrg(2, bank(r[3])); mapPrg(3, bank(r[4]));
+        map8(0, r[2], 0xfe, 0); map8(1, r[2], 0xfe, 1);
+        map8(2, r[3], 0xff, 0); mapPrg(3, bank(r[4]));
         break;
-    }
     default:
-        mapPrg(0, bank(r[1])); mapPrg(1, bank(r[2])); mapPrg(2, bank(r[3])); mapPrg(3, bank(r[4]));
+        map8(0, r[1], 0xff, 0); map8(1, r[2], 0xff, 0); map8(2, r[3], 0xff, 0); mapPrg(3, bank(r[4]));
         break;
     }
 }
@@ -582,15 +577,7 @@ void Engine::mmc5Write(uint16_t address, uint8_t value)
     case 0x5104:
         mmc5.exramMode = value & 3;
         ppu->mmc5ExramShown(mmc5.exramMode < 2);
-        if (mmc5.exramMode == 1)
-        {
-            static bool warned = false;
-            if (!warned)
-            {
-                warned = true;
-                std::fprintf(stderr, "MMC5: extended attributes ($5104 mode 1) aren't supported\n");
-            }
-        }
+        ppu->mmc5ExGrafix(mmc5.exramMode == 1, mmc5.chrUpper, cycle);
         break;
     case 0x5105:
         // Nametable slots, 2 bits each: 0 = CIRAM A, 1 = CIRAM B, 2 = ExRAM, 3 = fill
@@ -608,7 +595,10 @@ void Engine::mmc5Write(uint16_t address, uint8_t value)
         mmc5ApplyPrg();
         break;
     case 0x5011: apu.pcmWrite(value, cycle); break;   // PCM (write mode)
-    case 0x5130: mmc5.chrUpper = value & 3; break;
+    case 0x5130:
+        mmc5.chrUpper = value & 3;
+        ppu->mmc5ExGrafix(mmc5.exramMode == 1, mmc5.chrUpper, cycle);
+        break;
     case 0x5203:
         // The chip compares every line with this value, so a new target
         // further down the picture still fires this frame (CV3 and others
@@ -877,7 +867,7 @@ void Engine::bit(uint8_t value)
 MemoryAccess Engine::getMemory(uint16_t address)
 {
     if (address < 0x2000) return MemoryAccess(*this, &ram[address & 0x7ff]);
-    if (address >= 0x8000) return MemoryAccess(*this, &prgRom[prgMap[(address >> 13) & 3] + (address & 0x1fff)]);
+    if (address >= 0x8000) return MemoryAccess(*this, &prgCell(address));
     if (address >= 0x6000) return MemoryAccess(*this, &wramByte(address));
     return MemoryAccess(*this, readData(address));
 }
@@ -935,7 +925,11 @@ void Engine::writeData(uint16_t address, uint8_t value)
     }
     else if (address < 0x4018) apu.write(address, value);
     else if (ext) { if (address >= 0x4020) extWrite(address, value); }
-    else if (address >= 0x8000) mapperWrite(address, value);
+    else if (address >= 0x8000)
+    {
+        if (prgIsRam(address)) prgCell(address) = value;   // MMC5 PRG-RAM at $8000-$DFFF
+        else mapperWrite(address, value);
+    }
     else if (address >= 0x6000) wramByte(address) = value;
     else if (boardIs(5) && address >= 0x5000) mmc5Write(address, value);
 }
@@ -947,7 +941,7 @@ void Engine::writeData(uint16_t address, const uint8_t* data, std::size_t length
     for (std::size_t k = 0; k < length && address + k <= 0xffff; k++)
     {
         uint16_t at = (uint16_t)(address + k);
-        if (at >= 0x8000) prgRom[prgMap[(at >> 13) & 3] + (at & 0x1fff)] = data[k];
+        if (at >= 0x8000 && !prgIsRam(at)) prgRom[prgMap[(at >> 13) & 3] + (at & 0x1fff)] = data[k];
     }
 }
 
@@ -1008,8 +1002,8 @@ void Engine::continueAsMain(int pc)
 namespace
 {
 const char STATE_MAGIC[8] = {'N', '2', 'C', 'S', 'T', 'A', 'T', 'E'};
-const uint32_t STATE_VERSION = 10;  // 6: integer APU phases, 7: APU output high-pass, 8: MMC5 nametables, 9: mirroring per line,
-                                    // 10: Mappers.cpp boards, nametable pages
+const uint32_t STATE_VERSION = 11;  // 6: integer APU phases, 7: APU output high-pass, 8: MMC5 nametables, 9: mirroring per line,
+                                    // 10: Mappers.cpp boards, nametable pages, 11: MMC5 extended attributes
 }
 
 void Engine::checkpoint(int pc)
@@ -1148,6 +1142,7 @@ bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string
     r.pod(wramOffset);
     if (wramOffset + 0x2000 > prgRam.size()) wramOffset = 0;
     r.bytes(prgMap, sizeof(prgMap));
+    prgRamWindows = 0;
     for (uint32_t& m : prgMap) m %= prgRom.size();
     r.pod(cycle);
     r.pod(frames);
@@ -1177,6 +1172,7 @@ bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string
     r.bytes(chrRom.data() + chrRamFrom, chrRamLen);
     if (mapper == 5)
     {
+        mmc5ApplyPrg();   // the PRG-RAM windows aren't in the state: from the registers
         ppu->mmc5Fill(mmc5.fillTile, mmc5.fillAttr);
         ppu->mmc5ExramShown(mmc5.exramMode < 2);
     }

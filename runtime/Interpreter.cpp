@@ -469,7 +469,7 @@ void Engine::trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t
     // Controller reads get a source of their own (chunk $FFFF: not ROM)
     const uint32_t JOY = 0xffff0000u;
     auto srcOf = [&](uint16_t at) -> uint32_t {
-        if (at >= 0x8000) return romKey(at);
+        if (at >= 0x8000) return chunkFor(at) >= 0 ? romKey(at) : 0;
         if (at == 0x4016 || at == 0x4017) return JOY | at;
         // controller bits only count until they are first stored: values worked
         // out from them later (a player's speed) aren't controller variables
@@ -516,7 +516,7 @@ void Engine::trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t
     // Data read from ROM (not an instruction fetch): who reads it
     bool reads = memOperand && ((mn >= LDA && mn <= LDY) || (mn >= ADC && mn <= BIT) || (mn >= INC && mn <= DEC) ||
                                 (mn >= ASL && mn <= ROR));
-    if (reads && ea >= 0x8000)
+    if (reads && ea >= 0x8000 && chunkFor(ea) >= 0 && chunkFor(pc) >= 0)
     {
         char d[16];
         std::snprintf(d, sizeof d, "%u:%04X", (unsigned)chunkFor(pc), pc);
@@ -680,7 +680,7 @@ void Engine::trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t
     case JSR:
         f.ram[0x100 | registerS] = 0;
         f.ram[0x100 | (uint8_t)(registerS - 1)] = 0;
-        if (pc >= 0x8000 && abs >= 0x8000)
+        if (pc >= 0x8000 && abs >= 0x8000 && chunkFor(pc) >= 0 && chunkFor(abs) >= 0)
             codeLog->call(chunkFor(pc), pc, chunkFor(abs), abs, inIrq ? "irq" : inNmi ? "nmi" : "main");
         break;
     case RTS:

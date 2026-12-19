@@ -79,6 +79,11 @@ public:
     void mmc5Fill(uint8_t tile, uint8_t attribute);
     void mmc5ExramShown(bool shown) { if (exramShown != shown) { exramShown = shown; sprite0Dirty(); } }
     void mmc5ExramWritten() { sprite0Dirty(); }
+    // Extended attributes ($5104 mode 1): each background tile takes its 4 KB
+    // CHR bank (bits 0-5, with $5130 bits 0-1 above them) and palette (bits
+    // 6-7) from the ExRAM byte at the tile's nametable offset.
+    // on: mode 1; upper: $5130
+    void mmc5ExGrafix(bool on, uint8_t upper, int cycle);
     // Other mappers (Mappers.cpp, MMC3 boards): each of the four nametables
     // shows a 1 KB page, 0-3 of the PPU's 4 KB of nametable RAM or
     // NT_ROM + n for 1 KB page n of the CHR ROM (Namco 163, Sunsoft-4).
@@ -120,7 +125,7 @@ private:
     // MMC2 CHR banks: bank[half * 2 + latch], latch 0 = $FD, 1 = $FE
     struct Mmc2 { uint8_t bank[4]; uint8_t latch[2]; };
     // MMC5 CHR pages (1 KB units into the CHR ROM)
-    struct Mmc5 { uint16_t a[8], b[8]; bool lastB; uint8_t nt; };   // nt: $5105
+    struct Mmc5 { uint16_t a[8], b[8]; bool lastB; uint8_t nt; uint8_t ex; };   // nt: $5105; ex: see mmc5ExGrafix
     struct ScrollState { uint16_t v, t; uint8_t x; bool w; uint8_t ctrl, mask; Mmc2 mmc2; Mmc5 mmc5; Mirroring mirroring; uint16_t ntPage[4]; };
     static constexpr uint16_t MIRRORING_EVENT = 0x4020;   // Event.reg for a mirroring change
     static constexpr uint16_t NT_PAGE_EVENT = 0x4021;     // ... nametable page (+ table 0-3)
@@ -185,6 +190,16 @@ private:
         uint16_t page = (useB ? m.b : m.a)[(address >> 10) & 7];
         return chrRom + ((size_t)page * 0x400) % chrRomSize + (address & 0x3ff);
     }
+    // ExGrafix tile: pattern row and palette base for the tile at nametable
+    // offset ntOffset (0-$3BF)
+    const uint8_t* exPattern(const Mmc5& m, int ntOffset, uint8_t tile, int fineY, uint32_t& palBase) const
+    {
+        uint8_t e = exram[ntOffset & 0x3ff];
+        size_t bank = (size_t)(e & 0x3f) | ((size_t)((m.ex >> 1) & 3) << 6);
+        palBase = (uint32_t)(e >> 6) << 2;
+        return chrRom + (bank * 0x1000) % chrRomSize + tile * 16 + fineY;
+    }
+    bool exOn(const Mmc5& m) const { return (m.ex & 1) && chrPaged && exram; }
     Mmc2 mmc2{};                         // MMC2 now (CPU side; latches as of the last frame drawn)
     // The 4 KB of CHR that pattern table `half` (0: $0000, 1: $1000) shows
     const uint8_t* chrHalf(const Mmc2& m, int half) const
