@@ -30,6 +30,13 @@ Where the code is:
   * everything reachable from those by following branches, jumps and calls.
 Any address that is jumped to at run time but wasn't found stops the program
 with a message naming the chunk and address.
+
+Code the game copies into RAM is in the code record as "R" lines: the entry
+point, the hash the game knows it by, and the bytes of its footprint (see
+runtime/RamCode.cpp). Pieces of RAM code that agree where they overlap are
+translated together, one function per group (GameRam<N>.cpp,
+Engine::ramGroup<N>(pc)); Game.cpp lists every entry point with its footprint
+and hash, and the game runs the translation whose hash matches what is in RAM.
 """
 
 import argparse
@@ -62,6 +69,123 @@ EXT_LOW_PRG = {79: (0x4100, 0x5fff), 113: (0x4100, 0x5fff), 86: (0x6000, 0x6fff)
                159: (0x6000, 0x7fff), 80: (0x7ef0, 0x7eff), 82: (0x7ef0, 0x7eff),
                207: (0x7ef0, 0x7eff)}
 SUPPORTED = frozenset((0, 1, 2, 3, 4, 5, 7, 9, 118, 119)) | EXT_MAPPERS
+
+
+# ---------------------------------------------------------------- code in RAM
+# Must match runtime/RamCode.cpp (Engine::ramFootprint, Engine::ramHash).
+FNV_OFFSET, FNV_PRIME, MASK64 = 0xcbf29ce484222325, 0x100000001b3, (1 << 64) - 1
+
+
+def is_ram(a):
+    return a < 0x2000 or 0x6000 <= a < 0x8000
+
+
+def ram_norm(a):
+    """Where a RAM address's byte is: internal RAM repeats every 2 KB."""
+    return a & 0x7ff if a < 0x2000 else a
+
+
+def ram_footprint(mem, pc):
+    """The code reachable from pc in RAM (branches, JMP abs, JSR into RAM and
+    on after it; not through RTS, RTI, BRK, JMP (ind) or an undocumented
+    opcode): (its instruction addresses, the runs (start, length) of bytes it
+    is made of). None when nothing runs at pc or mem hasn't got a byte it needs."""
+    if not is_ram(pc):
+        return None
+    foot, seen, instrs = set(), set(), []
+    work = [pc]
+    while work:
+        at = work.pop()
+        while is_ram(at) and at not in seen:
+            seen.add(at)
+            if at not in mem:
+                return None
+            foot.add(at)
+            op = mem[at]
+            n = LENGTHS[op]
+            if n == 0 or not is_ram(at + n - 1):
+                break
+            for k in range(1, n):
+                if at + k not in mem:
+                    return None
+                foot.add(at + k)
+            instrs.append(at)
+            operand = (mem[at + 1] | ((mem[at + 2] << 8) if n > 2 else 0)) if n > 1 else 0
+            nxt = at + n
+            if op & 0x1f == 0x10:                               # branches
+                work.append((nxt + ((operand & 0xff) ^ 0x80) - 0x80) & 0xffff)
+            elif op == 0x4c:                                    # JMP abs
+                nxt = operand
+            elif op == 0x20:                                    # JSR (and on after it)
+                work.append(operand)
+            elif op in (0x6c, 0x60, 0x40, 0x00):                # JMP (), RTS, RTI, BRK
+                break
+            at = nxt
+    if pc not in instrs:
+        return None
+    runs = []
+    for a in sorted(foot):
+        if runs and runs[-1][0] + runs[-1][1] == a:
+            runs[-1][1] += 1
+        else:
+            runs.append([a, 1])
+    return sorted(instrs), [tuple(r) for r in runs]
+
+
+def ram_hash(pc, runs, mem):
+    """FNV-1a (64 bits) of pc, then each run's start, length and bytes."""
+    h = FNV_OFFSET
+
+    def mix(b):
+        nonlocal h
+        h = ((h ^ b) * FNV_PRIME) & MASK64
+
+    mix(pc & 0xff)
+    mix(pc >> 8)
+    for start, length in runs:
+        mix(start & 0xff)
+        mix(start >> 8)
+        mix(length & 0xff)
+        mix(length >> 8)
+        for a in range(start, start + length):
+            mix(mem[a])
+    return h
+
+
+RAM_WRITES = frozenset(('sta', 'stx', 'sty', 'inc', 'dec', 'asl', 'lsr', 'rol', 'ror'))
+
+
+def ram_store_check(ins, group):
+    """Can this instruction change the group's own code (a store into its
+    bytes) or what's at $6000-$7FFF (a mapper register: another WRAM bank)?
+    Then the translation looks at Engine::ramCodeGen after it. None: it can't."""
+    if ins.name not in RAM_WRITES or ins.mode in ('acc', 'imp'):
+        return None
+    watch = group['watch']
+    m, base = ins.mode, ins.operand
+    if m in ('izx', 'izy'):
+        return True
+    if m in ('zp', 'abs'):
+        span = [base]
+    elif m in ('zpx', 'zpy'):
+        span = range(0, 0x100)
+    else:
+        span = [(base + k) & 0xffff for k in range(0x100)]
+    for a in span:
+        if is_ram(a):
+            if ram_norm(a) in watch:
+                return True
+        elif a >= 0x4020:
+            return True
+    return None
+
+
+class _RamBytes:
+    """Instruction's view of a group of code in RAM (as Rom.byte)."""
+    mem = {}
+
+    def byte(self, chunk, addr):
+        return self.mem.get(addr & 0xffff, 0)
 
 
 class Rom:
@@ -248,12 +372,17 @@ class Disassembler:
         self.data_uses = defaultdict(set)      # (chunk, addr) -> what the recorder saw the byte used as
         self.tile_uses = defaultdict(int)      # CHR tile -> 1 background, 2 sprite
         self.sure_entries = set()              # (chunk, addr): vectors, [code] entries, the code record's
+        self.ram_images = {}                   # (pc, hash) -> {address: byte}: code in RAM ("R" lines)
+        self.ram_groups = []                   # see prepare_ram
 
     # ---------------------------------------------------------------- inputs
     def load_trace(self, path):
         n = 0
         for line in open(path):
             f = line.split()
+            if len(f) >= 3 and f[0] == 'R':
+                self.load_ram_line(f)
+                continue
             if len(f) >= 4 and f[0] in ('D', 'T'):
                 # (only standalone builds use these: GameRom.cpp's comments)
                 try:
@@ -281,6 +410,28 @@ class Disassembler:
             self.seed(chunk, addr, 'trace')
         print(f"code record {path}: {len(self.traced)} instructions, "
               f"{sum(len(v) for v in self.traced_entries.values())} entry points")
+
+    def load_ram_line(self, f):
+        """R pc hash start:bytes ...: code the game ran in RAM. Kept when its
+        bytes give the same footprint and hash here as in the game."""
+        try:
+            pc, h = int(f[1], 16), int(f[2], 16)
+            mem = {}
+            for run in f[3:]:
+                at, _, data = run.partition(':')
+                at = int(at, 16)
+                for k in range(0, len(data) - 1, 2):
+                    b = int(data[k:k + 2], 16)
+                    if 0 <= at + k // 2 < 0x10000:
+                        mem[at + k // 2] = b
+        except ValueError:
+            return
+        walk = ram_footprint(mem, pc)
+        if walk is None or ram_hash(pc, walk[1], mem) != h:
+            self.notes.append(f"code in RAM at ${pc:04X} (hash {h:016X}): its bytes in the code "
+                              f"record don't give that hash; left out")
+            return
+        self.ram_images[(pc, h)] = mem
 
     def load_ini(self, path):
         section = None
@@ -319,6 +470,90 @@ class Disassembler:
                 if rom.addr_ok(c, addr):
                     self.sure_entries.add((c, addr))
                     self.add_entry(c, addr, 'vector')
+
+    # ---------------------------------------------------------------- code in RAM
+    def prepare_ram(self):
+        """Groups the pieces of code in RAM (images that agree on every byte
+        they share are translated together), works out each group's entry
+        points (where the code was entered, where calls return, every label
+        a save state can stop at) with their footprints and hashes, and
+        queues the ROM code they call or jump to."""
+        groups = []
+        for key in sorted(self.ram_images):
+            mem = self.ram_images[key]
+            for g in groups:
+                if all(g['mem'].get(a, v) == v for a, v in mem.items()):
+                    g['mem'].update(mem)
+                    g['images'].append(key)
+                    break
+            else:
+                groups.append({'mem': dict(mem), 'images': [key]})
+        fake = _RamBytes()
+        for g in groups:
+            mem = g['mem']
+            fake.mem = mem
+            addrs = set()
+            for pc, _ in g['images']:
+                addrs.update(ram_footprint(mem, pc)[0])
+            code = {a: Instruction(fake, -1, a) for a in sorted(addrs)}
+            g['code'] = code
+            g['watch'] = {ram_norm(a) for pc, _ in g['images']
+                          for start, length in ram_footprint(mem, pc)[1] for a in range(start, start + length)}
+            # Where the dispatcher may enter: where the game did, where calls
+            # come back, and every place the code jumps or falls to that isn't
+            # the next instruction (save states stop there)
+            cands = {pc for pc, _ in g['images']}
+            for ins in code.values():
+                if ins.name == 'jsr':
+                    cands.add(ins.next)
+                if ins.name in BRANCHES:
+                    cands.add(ins.branch_target)
+                elif ins.name in ('jmp', 'jsr') and ins.mode == 'abs':
+                    cands.add(ins.operand)
+                if ram_store_check(ins, g) is not None:
+                    cands.add(ins.next)
+            entries = []
+            for pc in sorted(a for a in cands if a in code):
+                walk = ram_footprint(mem, pc)
+                if walk is not None:
+                    entries.append((pc, walk[1], ram_hash(pc, walk[1], mem)))
+            g['entries'] = entries
+            # ROM code it calls or jumps to
+            for ins in code.values():
+                if ins.name in BRANCHES:
+                    target = ins.branch_target
+                elif ins.name in ('jmp', 'jsr') and ins.mode == 'abs':
+                    target = ins.operand
+                else:
+                    continue
+                if target >= 0x8000:
+                    self.ram_rom_target(ins.addr, target)
+        self.ram_groups = groups
+
+    def ram_rom_chunks(self, target):
+        """The chunks a ROM address seen from code in RAM can be in, or None
+        when that depends on the banks selected at run time."""
+        rom = self.rom
+        if not rom.prg_switchable:
+            return [0] if rom.addr_ok(0, target) else []
+        if rom.uxrom_like and target >= 0xc000:
+            return [rom.fixed]
+        if rom.mapper == 9 and target >= 0xa000:
+            return [rom.fixed]
+        if rom.mmc3 and target >= 0xe000:
+            return [rom.chunks - 1]
+        return None
+
+    def ram_rom_target(self, src, target):
+        chunks = self.ram_rom_chunks(target)
+        if chunks is None:
+            # Bank chosen at run time: the banks the code record saw it entered in
+            self.unresolved[target].add((-1, src))
+            chunks = sorted(self.traced_entries.get(target, ()))
+        for c in chunks:
+            if self.rom.addr_ok(c, target) and self.rom.byte(c, target) in OPCODES:
+                self.sure_entries.add((c, target))
+                self.add_entry(c, target, 'ram')
 
     # ---------------------------------------------------------------- tracing
     def add_entry(self, chunk, addr, why):
@@ -1136,11 +1371,32 @@ class Emitter:
             return [f"tick({pending + 7});", f"return {BRK_RESULT};"], False
         raise ValueError(n)
 
+    def ram_tables(self):
+        """Game.cpp: every entry point into code in RAM, sorted by address,
+        with the runs of bytes its code is made of and their hash."""
+        runs, entries = [], []
+        for g, group in enumerate(self.dis.ram_groups):
+            for pc, foot, h in group['entries']:
+                entries.append((pc, g, len(runs), len(foot), h))
+                runs += foot
+        entries.sort()
+        out = ["", "// Code the game copies into RAM: each entry point, the group whose function",
+               "// translates it, its footprint (runs of bytes) and their hash (runtime/RamCode.cpp)"]
+        if not entries:
+            return out + ["const Engine::RamNative kRam = {nullptr, 0, nullptr};"]
+        out.append("const Engine::RamRun kRamRuns[] = {")
+        for i in range(0, len(runs), 8):
+            out.append("    " + " ".join(f"{{0x{a:04x}, {n}}}," for a, n in runs[i:i + 8]))
+        out += ["};", "const Engine::RamEntry kRamEntries[] = {"]
+        out += [f"    {{0x{pc:04x}, {g}, {first}, {count}, 0x{h:016x}ull}}," for pc, g, first, count, h in entries]
+        out += ["};", f"const Engine::RamNative kRam = {{kRamEntries, {len(entries)}, kRamRuns}};"]
+        return out
+
     # ---------------------------------------------------------------- files
     def write(self, outdir):
         os.makedirs(outdir, exist_ok=True)
         for old in os.listdir(outdir):
-            if re.match(r'GameChunk\d+\.cpp$', old) or old == 'GameRom.cpp':
+            if re.match(r'Game(Chunk|Ram)\d+\.cpp$', old) or old == 'GameRom.cpp':
                 os.remove(os.path.join(outdir, old))
         used = []
         total = 0
@@ -1153,11 +1409,20 @@ class Emitter:
             with open(os.path.join(outdir, f"GameChunk{chunk}.cpp"), 'w') as f:
                 f.write("// This is an automatically generated file (converter/banked.py).\n" + src)
 
+        ram = RamEmitter(self.dis)
+        self.ram_total = 0
+        for g, group in enumerate(self.dis.ram_groups):
+            src, count = ram.group_source(g, group)
+            self.ram_total += count
+            with open(os.path.join(outdir, f"GameRam{g}.cpp"), 'w') as f:
+                f.write("// This is an automatically generated file (converter/banked.py).\n" + src)
+
         game = ["// This is an automatically generated file (converter/banked.py).",
                 f"// Mapper {self.rom.mapper}, {self.rom.prg_size // 1024} KB PRG in "
                 f"{self.rom.chunks} chunk(s) of {self.rom.chunk_size // 1024} KB.",
                 "", "#include <cstdio>", "#include <cstdlib>", "", "#include \"Game.hpp\"", ""]
         game += [f"template <> int Engine::chunk<{c}>(int pc);" for c in used]
+        game += [f"template <> int Engine::ramGroup<{g}>(int pc);" for g in range(len(self.dis.ram_groups))]
         # Where native code can be entered (the interpreter runs the rest)
         game += ["", "namespace", "{"]
         for c in used:
@@ -1170,15 +1435,20 @@ class Emitter:
                            for c in range(self.rom.chunks))
         game += [f"const uint16_t* const kNativeTable[{self.rom.chunks}] = {{{tables}}};",
                  f"const int kNativeCount[{self.rom.chunks}] = {{{counts}}};",
-                 f"const Engine::NativeEntries kNative = {{{self.rom.chunks}, kNativeTable, kNativeCount}};",
-                 "}"]
+                 f"const Engine::NativeEntries kNative = {{{self.rom.chunks}, kNativeTable, kNativeCount}};"]
+        game += self.ram_tables()
+        game += ["}"]
         game += ["", "int Engine::runChunk(int chunkIndex, int pc)", "{", f"{TAB}switch (chunkIndex)", f"{TAB}{{"]
         game += [f"{TAB}case {c}: return chunk<{c}>(pc);" for c in used]
         game += [f"{TAB}default: return unknownCode(chunkIndex, pc);", f"{TAB}}}", "}", "",
+                 "int Engine::runRam(int group, int pc)", "{", f"{TAB}switch (group)", f"{TAB}{{"]
+        game += [f"{TAB}case {g}: return ramGroup<{g}>(pc);" for g in range(len(self.dis.ram_groups))]
+        game += [f"{TAB}default: return interpret(pc);", f"{TAB}}}", "}", "",
                  "void Engine::code(int mode)", "{",
                  f"{TAB}interruptUsesStack = true;",
                  f"{TAB}resumable = true;   // mode 2: continue a loaded save state",
                  f"{TAB}native = &kNative;",
+                 f"{TAB}ramNative = &kRam;",
                  f"{TAB}int pc = mode == 2 ? resumePc : readWord(mode == 0 ? 0xfffc : mode == 3 ? 0xfffe : 0xfffa);",
                  f"{TAB}for (;;)", f"{TAB}{{",
                  f"{TAB}{TAB}if (pc == {RTI_RESULT}) return;",
@@ -1186,7 +1456,10 @@ class Emitter:
                  f"{TAB}{TAB}if (mode == 1 && interruptLeft()) continueAsMain(pc);   // NMI returned past its frame",
                  f"{TAB}{TAB}if (jumpCheck) checkpoint(pc);",
                  f"{TAB}{TAB}int chunkIndex = pc >= 0x8000 ? chunkFor((uint16_t)pc) : -1;",
-                 f"{TAB}{TAB}if (chunkIndex < 0 || !hasNative(chunkIndex, pc))",
+                 f"{TAB}{TAB}int group = chunkIndex < 0 ? findRam(pc) : -1;   // code in RAM: the translation of what's there",
+                 f"{TAB}{TAB}if (group >= 0)",
+                 f"{TAB}{TAB}{TAB}pc = runRam(group, pc);",
+                 f"{TAB}{TAB}else if (chunkIndex < 0 || !hasNative(chunkIndex, pc))",
                  f"{TAB}{TAB}{TAB}pc = interpret(pc);   // code in RAM, or not translated (logged for the next build)",
                  f"{TAB}{TAB}else",
                  f"{TAB}{TAB}{TAB}pc = runChunk(chunkIndex, pc);",
@@ -1202,6 +1475,113 @@ class Emitter:
         with open(os.path.join(outdir, "GameConstants.hpp"), 'w') as f:
             f.write("#ifndef GAMECONSTANTS_HPP\n#define GAMECONSTANTS_HPP\n#endif\n")
         return used, total
+
+
+class RamEmitter(Emitter):
+    """One C++ function per group of code in RAM (Engine::ramGroup<N>), with
+    the same instruction bodies as the chunks. Jumps stay in the function
+    when they land on its own code (the entry point's footprint, which the
+    dispatcher checked, holds every place it can get to that way); anything
+    else goes back through the dispatcher."""
+
+    def goto(self, ins, target):
+        if target in self.ram_code:
+            self.resume_points.add(target)
+            return f"JUMP(0x{target:04x}, L_{target:04X});"
+        return f"return 0x{target:04x};"
+
+    def idle_loop(self, ins):
+        if ins.name in BRANCHES:
+            start = ins.branch_target
+        elif ins.name == 'jmp' and ins.mode == 'abs':
+            start = ins.operand
+        else:
+            return False
+        if start > ins.addr or start not in self.ram_code:
+            return False
+        addr = start
+        while addr != ins.addr:
+            body = self.ram_code.get(addr)
+            if body is None:
+                return False
+            if addr != start and addr in self.labels:
+                return False
+            if body.name in BRANCHES:
+                if start <= body.branch_target <= ins.addr:
+                    return False
+            elif body.name not in self.IDLE_BODY:
+                return False
+            elif body.mode == 'abs' and 0x2000 <= body.operand < 0x6000:
+                return False
+            elif body.mode not in ('imm', 'imp', 'zp', 'abs'):
+                return False
+            addr = body.next
+        return ins.addr == start or ins.addr not in self.labels
+
+    def group_source(self, index, group):
+        code = group['code']
+        self.ram_code = code
+        instructions = [code[a] for a in sorted(code)]
+        entries = sorted({pc for pc, _, _ in group['entries']})
+        labels = set(entries)
+        for ins in instructions:
+            if ins.name in BRANCHES:
+                labels.add(ins.branch_target)
+            elif ins.name in ('jmp', 'jsr') and ins.mode == 'abs':
+                labels.add(ins.operand)
+        for k, ins in enumerate(instructions):
+            nxt = instructions[k + 1].addr if k + 1 < len(instructions) else None
+            if ins.next != nxt and ins.next in code:
+                labels.add(ins.next)
+        labels &= set(code)
+        checks = any(ram_store_check(ins, group) for ins in instructions)
+        images = ", ".join(f"${pc:04X}" for pc, _ in group['images'])
+        head = [f"// Code the game copies into RAM, group {index}: {len(instructions)} instructions,",
+                f"// entered at {images} (and {len(entries)} entry points in all)", "",
+                "#include \"Game.hpp\"", "",
+                f"template <> int Engine::ramGroup<{index}>(int pc)", "{"]
+        if checks:
+            head.append(f"{TAB}const uint32_t gen = ramCodeGen;   // stores into this code: back to the dispatcher")
+        head += [f"{TAB}switch (pc)", f"{TAB}{{"]
+        out = []
+        self.resume_points = set()
+        self.labels = labels
+        pending = 0
+
+        def flush(extra=0):
+            nonlocal pending
+            total = pending + extra
+            pending = 0
+            return [f"{TAB}tick({total});"] if total else []
+
+        for k, ins in enumerate(instructions):
+            if ins.addr in labels:
+                out += flush()
+                out.append(f"L_{ins.addr:04X}:")
+            if self.touches_io(ins) and ins.name not in ('jmp', 'jsr'):
+                out += flush()
+            body, falls = self.instruction(ins, pending)
+            out += [f"{TAB}{line}" for line in body[:-1]]
+            out.append(f"{TAB}{body[-1]:<48} // {ins.text()}")
+            if ins.name in BRANCHES:
+                pending += ins.cycles
+            elif ins.name in ('jmp', 'jsr', 'rts', 'rti', 'brk'):
+                pending = 0
+            else:
+                pending += ins.cycles
+            if falls and ram_store_check(ins, group):
+                out += flush()
+                out.append(f"{TAB}if (ramCodeGen != gen) return 0x{ins.next:04x};   // the code here may have changed")
+            if falls:
+                nxt = instructions[k + 1].addr if k + 1 < len(instructions) else None
+                if ins.next != nxt:
+                    out += flush()
+                    out.append(f"{TAB}{self.goto(ins, ins.next)}")
+        out += ["}", ""]
+        for a in entries:
+            head.append(f"{TAB}case 0x{a:04x}: goto L_{a:04X};")
+        head += [f"{TAB}default: return interpret(pc);", f"{TAB}}}", ""]
+        return "\n".join(head + out), len(instructions)
 
 
 # ---------------------------------------------------------------- standalone
@@ -1328,6 +1708,24 @@ def write_standalone(dis, outdir):
             dest = rom.resolve(ins.chunk, ins.addr, a)
             for c in ([dest] if dest is not None else range(rom.chunks)):
                 mark(keep, c, a)
+    # The same for code in RAM: the ROM data it reads (in whichever bank)
+    for group in dis.ram_groups:
+        for ins in group['code'].values():
+            w = ins.operand
+            if w < 0x8000:
+                continue
+            if ins.mode == 'abs' and ins.name in READS:
+                span = [w]
+            elif ins.mode in ('abx', 'aby') and ins.name in READS:
+                span = range(w, min(w + 256, 0x10000))
+            elif ins.mode == 'ind':
+                span = [w, (w & 0xff00) | ((w + 1) & 0xff)]
+            else:
+                continue
+            for a in span:
+                chunks = dis.ram_rom_chunks(a)
+                for c in (chunks if chunks is not None else range(rom.chunks)):
+                    mark(keep, c, a)
     kinds = defaultdict(set)
     for (chunk, addr), uses in dis.data_uses.items():
         if rom.addr_ok(chunk, addr):
@@ -1437,6 +1835,7 @@ def main():
     if args.ini and os.path.exists(args.ini):
         dis.load_ini(args.ini)
     dis.add_vectors()
+    dis.prepare_ram()
     dis.run_to_fixpoint()
 
     used, total = Emitter(dis).write(args.outdir)
@@ -1445,6 +1844,12 @@ def main():
         t = sum(1 for (cc, _) in dis.traced if cc == c)
         print(f"  chunk {c}: {n:6d} instructions ({t} seen in the code record)")
     print(f"wrote {total} instructions in {len(used)} chunk function(s) to {args.outdir}")
+    if dis.ram_groups:
+        images = sum(len(g['images']) for g in dis.ram_groups)
+        entries = sum(len(g['entries']) for g in dis.ram_groups)
+        instructions = sum(len(g['code']) for g in dis.ram_groups)
+        print(f"code in RAM: {images} piece(s) from the code record, {instructions} instructions in "
+              f"{len(dis.ram_groups)} function(s) (GameRam*.cpp), {entries} entry points")
     if args.standalone:
         kept, tiles = write_standalone(dis, args.outdir)
         print(f"standalone: GameRom.cpp has the game's data: {kept} of {rom.prg_size} PRG bytes "

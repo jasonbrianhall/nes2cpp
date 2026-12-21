@@ -11,6 +11,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 class CodeLog
@@ -29,6 +30,13 @@ public:
         if (entries.insert(key(chunk, address)).second) changed = true;
     }
     void ram(int address);                // code running outside ROM (only reported)
+    // Code in RAM entered at pc, known by the hash of its bytes (Engine::logRamEntry):
+    // saved as "R pc hash start:bytes ..." lines, which the converter translates
+    bool hasRamCode(int pc, uint64_t hash) const { return ramImages.count({pc & 0xffff, hash}) != 0; }
+    void ramCode(int pc, uint64_t hash, const std::string& line)
+    {
+        if (ramImages.emplace(std::make_pair(pc & 0xffff, hash), line).second) changed = true;
+    }
     // Data use (recorder only): what a ROM byte read as data ended up as
     // ("pal", "nt", "oam0", "ptrlo" ...), for tools/trace2asm.py. Saved as
     // "D chunk address kind [detail]" lines, which the converter ignores.
@@ -54,7 +62,8 @@ public:
     // it's moved aside to NAME-<its hash>.trace and this record starts empty.
     void setRom(const std::string& sha256);
     bool hasChanges() const { return changed; }
-    size_t added() const { return addedCount; }
+    size_t added() const { return addedCount; }          // new instructions since loading
+    size_t ramAdded() const { return ramAddedCount; }    // new pieces of code in RAM
     bool save();                          // when changed
     const std::string& file() const { return path; }
 
@@ -69,8 +78,9 @@ private:
     struct Tile { uint8_t kind = 0; std::vector<uint32_t> colors; };
     std::map<uint32_t, Tile> tiles;       // "T ..." lines
     std::map<uint32_t, std::pair<uint8_t, uint8_t>> arrays;   // (base << 8 | reg) -> index min, max
-    std::set<int> ramCode;
-    size_t loaded = 0, addedCount = 0;
+    std::set<int> ramSeen;
+    std::map<std::pair<int, uint64_t>, std::string> ramImages;   // "R ..." lines
+    size_t loaded = 0, addedCount = 0, ramLoaded = 0, ramAddedCount = 0;
     bool changed = false;
 };
 

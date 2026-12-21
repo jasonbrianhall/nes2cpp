@@ -37,16 +37,20 @@ from banked import Rom, Instruction  # noqa: E402
 from opcodes6502 import BRANCHES  # noqa: E402
 from trace2asm import Cdl  # noqa: E402
 
-HEADER = "# nes2cpp code record: C = instruction, E = entry point (chunk, address)"
+HEADER = "# nes2cpp code record: C = instruction, E = entry point (chunk, address), R = code in RAM (entry, hash, bytes)"
 
 
 def read_trace(path):
-    code, entries = set(), set()
+    """(instructions, entry points, every other line but the header): code in
+    RAM ("R"), data uses and the rest are kept as they are."""
+    code, entries, other = set(), set(), []
     for line in open(path):
         f = line.split()
         if len(f) == 3 and f[0] in ('C', 'E'):
             (code if f[0] == 'C' else entries).add((int(f[1]), int(f[2], 16)))
-    return code, entries
+        elif f and not line.startswith('#'):
+            other.append(line.rstrip('\n'))
+    return code, entries, other
 
 
 def main():
@@ -83,7 +87,7 @@ def main():
     entries |= cdl.indirect                                 # reached by JMP (ptr)
 
     # Add to an existing record
-    old_code, old_entries = (read_trace(a.out) if os.path.exists(a.out) else (set(), set()))
+    old_code, old_entries, other = (read_trace(a.out) if os.path.exists(a.out) else (set(), set(), []))
     all_code, all_entries = old_code | code, old_entries | entries
     tmp = a.out + "~"
     with open(tmp, 'w') as f:
@@ -95,6 +99,8 @@ def main():
             f.write(f"C {c} {addr:04X}\n")
         for c, addr in sorted(all_entries):
             f.write(f"E {c} {addr:04X}\n")
+        for line in other:
+            f.write(line + "\n")
     os.replace(tmp, a.out)
     print(f"{a.out}: {len(all_code)} instructions ({len(all_code - old_code)} new), "
           f"{len(all_entries)} entry points ({len(all_entries - old_entries)} new)", file=sys.stderr)

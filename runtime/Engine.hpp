@@ -117,6 +117,37 @@ public:
     void trackData(int mnemonic, int mode, uint16_t pc, uint8_t lo, uint16_t abs, uint16_t ea);   // recorder
     // Where interpreted ROM code is logged, so the next build translates it
     CodeLog* codeLog = nullptr;
+
+    // ---- Code the game copies into RAM (RamCode.cpp)
+    // RAM ($0000-$1FFF, $6000-$7FFF) holds no fixed code, so it's known by
+    // what's there: entering RAM at pc, the code reachable from pc (branches,
+    // jumps, calls into RAM, not through RTS or JMP (ind)) is its "footprint",
+    // and a hash of pc, the footprint's runs and their bytes says which code it
+    // is. The interpreter logs each (pc, hash) it runs with the bytes ("R"
+    // lines in the code record); the converter translates those bytes into
+    // GameRam<N>.cpp, and the generated tables list every entry with its
+    // footprint and hash. Entering RAM runs the translation whose hash matches
+    // what is in RAM now (several copies at one address can each have their own).
+    struct RamRun { uint16_t start, length; };
+    struct RamEntry { uint16_t pc; uint16_t group; uint32_t firstRun; uint32_t runCount; uint64_t hash; };
+    struct RamNative { const RamEntry* entries; int count; const RamRun* runs; };
+    const RamNative* ramNative = nullptr;        // set by the generated code(); entries sorted by pc
+    int runRam(int group, int pc);               // generated: Game.cpp
+    template <int N> int ramGroup(int pc);       // generated: GameRam<N>.cpp
+    // The group translated for the code in RAM at pc now, or -1
+    int findRam(int pc);
+    // Bumped by every write that lands on the bytes of translated RAM code (and
+    // whatever else may change them: a WRAM bank switch, a loaded state). A
+    // translation checks it after its own stores: code that rewrote itself goes
+    // back through findRam.
+    uint32_t ramCodeGen = 1;
+    void ramCodeChanged() { if (++ramCodeGen == 0) ramCodeGen = 1; }
+    // The footprint of the code at pc (false: nothing runnable there)
+    bool ramFootprint(uint16_t pc, std::vector<RamRun>& runs);
+    uint64_t ramHash(uint16_t pc, const RamRun* runs, size_t count);
+    // Logs the code in RAM at pc (an "R" line) so the next build translates it;
+    // false when there's no code record or nothing runnable at pc
+    bool logRamEntry(uint16_t pc);
     // Standalone builds (NES2CPP_STANDALONE: no interpreter): interpret()
     // sets this and throws Quit when the game reaches code with no
     // translation; the front end shows it as a warning and exits
@@ -235,6 +266,21 @@ public:
     size_t batteryRamSize() const { return prgRam.size(); }
 
 private:
+    // findRam: per entry, the ramCodeGen its hash last matched at (0: not
+    // checked); entries whose footprint is in the stack page are checked every
+    // time (push/pull write there without writeData). ramWatch: the bytes of
+    // every footprint, $0000-$07FF then $6000-$7FFF.
+    std::vector<uint32_t> ramChecked;
+    std::vector<uint8_t> ramStackPage;
+    std::vector<uint8_t> ramWatch;
+    const RamNative* ramWatchFor = nullptr;
+    void ramWatchSetup();
+    bool ramWatched(uint16_t address) const
+    {
+        if (ramWatch.empty()) return false;
+        if (address < 0x2000) return ramWatch[address & 0x7ff] != 0;
+        return address >= 0x6000 && address < 0x8000 && ramWatch[0x800 + (address & 0x1fff)] != 0;
+    }
     uint8_t ram[0x800] = {0};
     std::vector<uint8_t> prgRam = std::vector<uint8_t>(0x2000);   // cartridge RAM
     uint32_t wramOffset = 0;                      // its 8 KB at $6000-$7FFF

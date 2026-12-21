@@ -20,6 +20,7 @@
 void Engine::loadConstantData() {}
 
 int Engine::runChunk(int, int pc) { return pc; }   // unused by the recorder
+int Engine::runRam(int, int pc) { return pc; }     // (ramNative stays nullptr: RAM code is interpreted and logged)
 
 void Engine::code(int mode)
 {

@@ -163,6 +163,31 @@ build/ducktales/ducktales        # play; untranslated code is interpreted and lo
 make ROM=ducktales.nes           # rebuild: the logged code is now translated too
 ```
 
+### Code the game copies into RAM
+
+Some games copy routines from ROM into RAM and run them there: Zelda copies
+its own at boot to `$6C90-$7FFF`. RAM has no fixed code, so nes2cpp knows
+such code by its bytes. When the game jumps, calls or returns into RAM at an
+address, the code reachable from there (branches, `JMP`, calls into RAM, not
+through `RTS` or `JMP (ind)`) is its footprint, and a 64-bit hash of the
+address and those bytes names it. The interpreter logs each address and hash
+it meets, with the bytes, as an `R` line in the code record:
+
+```
+R 7CCE 6A12F3064E6C9D42 7CCE:A506F0098A48A20E20D4F368AA60
+```
+
+The converter translates those bytes into `gen/GameRam<N>.cpp`, one function
+per group of pieces that agree on every byte they share. It also writes a
+table to `gen/Game.cpp` with every place the code can be entered: where the
+game entered it, where its calls return, and every label a save state can
+stop at, each with its footprint and hash. When the game enters RAM, it hashes
+what's there now and runs the translation with that hash. Different code
+copied to the same address gets its own hash and its own translation. Code
+that rewrote itself while it ran goes back through that check right after
+the store. Code whose hash isn't in the table runs interpreted and is logged
+for the next build. A standalone build stops there (below).
+
 ## Fully converted games (standalone)
 
 Once a game is completely translated (Donkey Kong, for example, is after the
@@ -190,10 +215,13 @@ in. So does code found only through a guessed jump table, since the guess may
 have landed in data.
 
 **If a standalone game reaches an instruction it doesn't know, it exits with a
-warning.** That's code that wasn't translated, or code the game copies into
-RAM. On Linux, macOS and DOS the warning is printed in the terminal once the
-game has closed; on Windows it's a message box. Code in RAM can only run in
-a normal build.
+warning.** That's code that wasn't translated, or code in RAM whose bytes
+weren't in the code record (see [Code the game copies into RAM](#code-the-game-copies-into-ram)).
+On Linux, macOS and DOS the warning is printed in the terminal once the
+game has closed; on Windows it's a message box. Code in RAM that the game
+stopped at is logged in the code record right away, with its bytes, so the
+next build translates it. Code in RAM in the `$8000-$FFFF` window (MMC5
+PRG-RAM) can only run in a normal build.
 
 Every session is recorded as a movie (DOS builds, and builder builds without
 "Record every session" / `--record-sessions`: only with `--record`)

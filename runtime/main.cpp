@@ -1711,8 +1711,8 @@ int main(int argc, char** argv)
         if (codeLog && movie && !std::getenv("NES2CPP_TRACE"))
         {
             if (codeLog->hasChanges()) codeLog->save();
-            std::printf("%zu instructions ran interpreted; logged in %s for the next build\n", codeLog->added(),
-                        codeLog->file().c_str());
+            std::printf("%zu instructions and %zu pieces of code in RAM ran interpreted; logged in %s for the next build\n",
+                        codeLog->added(), codeLog->ramAdded(), codeLog->file().c_str());
         }
 #endif
         return result;
@@ -1937,9 +1937,10 @@ int main(int argc, char** argv)
 #endif
     fe.saveTrace(true);
 #ifndef NES2CPP_STANDALONE   // (no interpreter: the warning below says what was logged)
-    if (engine.codeLog && !std::getenv("NES2CPP_TRACE") && engine.codeLog->added())
-        std::printf("%zu instructions ran interpreted (not translated yet); logged in %s for the next build\n",
-                    engine.codeLog->added(), engine.codeLog->file().c_str());
+    if (engine.codeLog && !std::getenv("NES2CPP_TRACE") && (engine.codeLog->added() || engine.codeLog->ramAdded()))
+        std::printf("%zu instructions and %zu pieces of code in RAM ran interpreted (not translated yet); "
+                    "logged in %s for the next build\n",
+                    engine.codeLog->added(), engine.codeLog->ramAdded(), engine.codeLog->file().c_str());
 #endif
 
     fe.inputConfig.closeJoysticks();

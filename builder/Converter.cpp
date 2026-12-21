@@ -304,6 +304,20 @@ struct Ins
         hi = size > 2 ? rom.byte(c, (a + 2) & 0xffff) : 0;
         operand = lo | (hi << 8);
     }
+    // An instruction of code in RAM (chunk -1): mem[address] is its byte, -1 none (read as 0)
+    Ins(const std::vector<int>& mem, int a) : chunk(-1), addr(a)
+    {
+        auto byteAt = [&](int x) { return mem[x & 0xffff] < 0 ? 0 : mem[x & 0xffff]; };
+        opcode = byteAt(a);
+        const OpInfo& op = opcodes()[opcode];
+        name = op.name;
+        mode = op.mode;
+        cycles = op.cycles;
+        size = 1 + kOperandSize[mode];
+        lo = size > 1 ? byteAt(a + 1) : 0;
+        hi = size > 2 ? byteAt(a + 2) : 0;
+        operand = lo | (hi << 8);
+    }
     int next() const { return addr + size; }
     int branchTarget() const { return (addr + 2 + (lo >= 128 ? lo - 256 : lo)) & 0xffff; }
 
@@ -352,6 +366,124 @@ bool modeIn(Mode m, std::initializer_list<Mode> modes)
     return false;
 }
 
+// ------------------------------------------------------------------ code in RAM
+// (see banked.py's ram_footprint, ram_hash and ram_store_check; must match
+// runtime/RamCode.cpp)
+bool isRam(int a) { return a >= 0 && (a < 0x2000 || (a >= 0x6000 && a < 0x8000)); }
+int ramNorm(int a) { return a < 0x2000 ? a & 0x7ff : a; }
+
+// mem: 64 KB, -1 where the byte isn't known. False: nothing runs at pc, or a
+// byte it needs isn't known. instrs come out sorted.
+bool ramFootprint(const std::vector<int>& mem, int pc, std::vector<int>& instrs,
+                  std::vector<std::pair<int, int>>& runs)
+{
+    instrs.clear();
+    runs.clear();
+    if (!isRam(pc)) return false;
+    std::vector<uint8_t> foot(0x10000, 0), seen(0x10000, 0);
+    std::vector<int> work{pc};
+    bool any = false;
+    while (!work.empty())
+    {
+        int at = work.back();
+        work.pop_back();
+        while (isRam(at) && !seen[at])
+        {
+            seen[at] = 1;
+            if (mem[at] < 0) return false;
+            foot[at] = 1;
+            int op = mem[at];
+            const OpInfo& info = opcodes()[op];
+            int n = info.valid ? 1 + kOperandSize[info.mode] : 0;
+            if (n == 0 || !isRam(at + n - 1)) break;
+            for (int k = 1; k < n; k++)
+            {
+                if (mem[at + k] < 0) return false;
+                foot[at + k] = 1;
+            }
+            instrs.push_back(at);
+            if (at == pc) any = true;
+            int operand = n > 1 ? (mem[at + 1] | (n > 2 ? mem[at + 2] << 8 : 0)) : 0;
+            int nxt = at + n;
+            if ((op & 0x1f) == 0x10)
+                work.push_back((nxt + ((operand & 0xff) ^ 0x80) - 0x80) & 0xffff);
+            else if (op == 0x4c)
+                nxt = operand;
+            else if (op == 0x20)
+                work.push_back(operand);
+            else if (op == 0x6c || op == 0x60 || op == 0x40 || op == 0x00)
+                break;
+            at = nxt;
+        }
+    }
+    if (!any) return false;
+    std::sort(instrs.begin(), instrs.end());
+    for (int a = 0; a < 0x10000; a++)
+    {
+        if (!foot[a]) continue;
+        if (!runs.empty() && runs.back().first + runs.back().second == a)
+            runs.back().second++;
+        else
+            runs.push_back({a, 1});
+    }
+    return true;
+}
+
+uint64_t ramHash(int pc, const std::vector<std::pair<int, int>>& runs, const std::vector<int>& mem)
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+    auto mix = [&](int b) { h = (h ^ (uint64_t)(b & 0xff)) * 0x100000001b3ull; };
+    mix(pc & 0xff);
+    mix(pc >> 8);
+    for (auto& r : runs)
+    {
+        mix(r.first & 0xff);
+        mix(r.first >> 8);
+        mix(r.second & 0xff);
+        mix(r.second >> 8);
+        for (int a = r.first; a < r.first + r.second; a++) mix(mem[a]);
+    }
+    return h;
+}
+
+// A group of code in RAM: pieces that agree on every byte they share
+struct RamGroup
+{
+    std::vector<int> mem = std::vector<int>(0x10000, -1);
+    std::vector<std::pair<int, uint64_t>> images;     // (pc, hash) from the code record
+    std::deque<Ins> store;
+    std::map<int, const Ins*> code;                    // address -> instruction
+    std::set<int> watch;                               // its bytes (ramNorm)
+    struct Entry { int pc; std::vector<std::pair<int, int>> runs; uint64_t hash; };
+    std::vector<Entry> entries;
+};
+
+// Can this instruction change the group's own code or switch the WRAM bank?
+bool ramStoreCheck(const Ins& ins, const RamGroup& group)
+{
+    if (!oneOf(ins.name, {"sta", "stx", "sty", "inc", "dec", "asl", "lsr", "rol", "ror"}) || ins.mode == ACC ||
+        ins.mode == IMP)
+        return false;
+    if (ins.mode == IZX || ins.mode == IZY) return true;
+    std::vector<int> span;
+    if (ins.mode == ZP || ins.mode == ABS)
+        span = {ins.operand};
+    else if (ins.mode == ZPX || ins.mode == ZPY)
+        for (int a = 0; a < 0x100; a++) span.push_back(a);
+    else
+        for (int k = 0; k < 0x100; k++) span.push_back((ins.operand + k) & 0xffff);
+    for (int a : span)
+    {
+        if (isRam(a))
+        {
+            if (group.watch.count(ramNorm(a))) return true;
+        }
+        else if (a >= 0x4020)
+            return true;
+    }
+    return false;
+}
+
 // ------------------------------------------------------------------ disassembler
 struct Disassembler
 {
@@ -374,6 +506,8 @@ struct Disassembler
     std::set<int64_t> sureEntries;                        // vectors, [code] entries, the code record's
     std::unordered_set<int64_t> touch;                    // code that can reach a bank register store
     size_t touchSize = (size_t)-1;
+    std::map<std::pair<int, uint64_t>, std::map<int, int>> ramImages;   // code in RAM ("R" lines)
+    std::vector<RamGroup> ramGroups;                                    // see prepareRam
 
     explicit Disassembler(const Rom& r) : rom(r) {}
 
@@ -413,6 +547,11 @@ struct Disassembler
             std::vector<std::string> f;
             std::string w;
             while (ls >> w) f.push_back(w);
+            if (f.size() >= 3 && f[0] == "R")
+            {
+                loadRamLine(f);
+                continue;
+            }
             if (f.size() >= 4 && (f[0] == "D" || f[0] == "T"))
             {
                 // (only standalone builds use these: GameRom.cpp's comments)
@@ -440,6 +579,144 @@ struct Disassembler
         for (auto& e : tracedEntries) entryCount += e.second.size();
         log << "code record " << path << ": " << traced.size() << " instructions, " << entryCount
             << " entry points\n";
+    }
+
+    // R pc hash start:bytes ...: kept when its bytes give the same footprint and hash
+    void loadRamLine(const std::vector<std::string>& f)
+    {
+        long pc;
+        if (!parseInt(f[1], 16, pc)) return;
+        std::string hs = f[2];
+        if (hs.size() > 2 && hs[0] == '0' && (hs[1] == 'x' || hs[1] == 'X')) hs = hs.substr(2);
+        if (hs.empty() || hs.size() > 16) return;
+        char* end = nullptr;
+        uint64_t h = std::strtoull(hs.c_str(), &end, 16);
+        if (!end || *end) return;
+        std::map<int, int> image;
+        for (size_t r = 3; r < f.size(); r++)
+        {
+            size_t colon = f[r].find(':');
+            std::string atText = f[r].substr(0, colon), data = colon == std::string::npos ? "" : f[r].substr(colon + 1);
+            long at;
+            if (!parseInt(atText, 16, at)) return;
+            for (size_t k = 0; k + 1 < data.size(); k += 2)
+            {
+                long b;
+                if (!parseInt(data.substr(k, 2), 16, b)) return;
+                long a = at + (long)(k / 2);
+                if (a >= 0 && a < 0x10000) image[(int)a] = (int)b;
+            }
+        }
+        std::vector<int> mem(0x10000, -1);
+        for (auto& b : image) mem[b.first] = b.second;
+        std::vector<int> instrs;
+        std::vector<std::pair<int, int>> runs;
+        if (!ramFootprint(mem, (int)pc, instrs, runs) || ramHash((int)pc, runs, mem) != h)
+        {
+            notes.push_back(format("code in RAM at $%04lX (hash %016llX): its bytes in the code record don't give "
+                                   "that hash; left out", pc, (unsigned long long)h));
+            return;
+        }
+        ramImages[{(int)pc, h}] = image;
+    }
+
+    // Groups the code in RAM, its entry points, and the ROM code it reaches
+    void prepareRam()
+    {
+        std::vector<RamGroup> groups;
+        for (auto& img : ramImages)
+        {
+            RamGroup* into = nullptr;
+            for (RamGroup& g : groups)
+            {
+                bool agree = true;
+                for (auto& b : img.second)
+                    if (g.mem[b.first] >= 0 && g.mem[b.first] != b.second) { agree = false; break; }
+                if (agree) { into = &g; break; }
+            }
+            if (!into)
+            {
+                groups.emplace_back();
+                into = &groups.back();
+            }
+            for (auto& b : img.second) into->mem[b.first] = b.second;
+            into->images.push_back(img.first);
+        }
+        for (RamGroup& g : groups)
+        {
+            std::set<int> addrs;
+            std::vector<int> instrs;
+            std::vector<std::pair<int, int>> runs;
+            for (auto& im : g.images)
+            {
+                ramFootprint(g.mem, im.first, instrs, runs);
+                addrs.insert(instrs.begin(), instrs.end());
+                for (auto& r : runs)
+                    for (int a = r.first; a < r.first + r.second; a++) g.watch.insert(ramNorm(a));
+            }
+            for (int a : addrs)
+            {
+                g.store.emplace_back(g.mem, a);
+                g.code[a] = &g.store.back();
+            }
+            std::set<int> cands;
+            for (auto& im : g.images) cands.insert(im.first);
+            for (auto& c : g.code)
+            {
+                const Ins& ins = *c.second;
+                if (ins.name == "jsr") cands.insert(ins.next());
+                if (isBranch(ins.name)) cands.insert(ins.branchTarget());
+                else if ((ins.name == "jmp" || ins.name == "jsr") && ins.mode == ABS) cands.insert(ins.operand);
+                if (ramStoreCheck(ins, g)) cands.insert(ins.next());
+            }
+            for (int pc : cands)
+            {
+                if (!g.code.count(pc)) continue;
+                if (ramFootprint(g.mem, pc, instrs, runs)) g.entries.push_back({pc, runs, ramHash(pc, runs, g.mem)});
+            }
+            for (auto& c : g.code)
+            {
+                const Ins& ins = *c.second;
+                int target;
+                if (isBranch(ins.name)) target = ins.branchTarget();
+                else if ((ins.name == "jmp" || ins.name == "jsr") && ins.mode == ABS) target = ins.operand;
+                else continue;
+                if (target >= 0x8000) ramRomTarget(ins.addr, target);
+            }
+        }
+        ramGroups = std::move(groups);
+    }
+
+    // The chunks a ROM address seen from code in RAM can be in; false: it depends on the banks
+    bool ramRomChunks(int target, std::vector<int>& chunks) const
+    {
+        chunks.clear();
+        if (!rom.prgSwitchable)
+        {
+            if (rom.addrOk(0, target)) chunks.push_back(0);
+            return true;
+        }
+        if (rom.uxromLike && target >= 0xc000) { chunks.push_back(rom.fixed); return true; }
+        if (rom.mapper == 9 && target >= 0xa000) { chunks.push_back(rom.fixed); return true; }
+        if (rom.mmc3 && target >= 0xe000) { chunks.push_back(rom.chunks - 1); return true; }
+        return false;
+    }
+
+    void ramRomTarget(int src, int target)
+    {
+        std::vector<int> chunks;
+        if (!ramRomChunks(target, chunks))
+        {
+            unresolved[target].insert({-1, src});
+            const std::set<int>& t = tracedChunks(target);
+            chunks.assign(t.begin(), t.end());
+        }
+        for (int c : chunks)
+            if (rom.addrOk(c, target) && isOpcode(rom.byte(c, target)))
+            {
+                sureEntries.insert(key(c, target));
+                addEntry(c, target);
+            }
     }
 
     static std::string trim(const std::string& s)
@@ -1271,6 +1548,8 @@ struct Emitter
     std::set<int> resumePoints;
     std::set<int> labels;
     std::map<int, std::vector<int>> nativeEntries;
+    const RamGroup* ram = nullptr;                // writing a group of code in RAM (banked.py's RamEmitter)
+    long ramTotal = 0;
 
     explicit Emitter(Disassembler& d) : dis(d), rom(d.rom)
     {
@@ -1318,11 +1597,19 @@ struct Emitter
         if (isBranch(ins.name)) start = ins.branchTarget();
         else if (ins.name == "jmp" && ins.mode == ABS) start = ins.operand;
         else return false;
-        if (start > ins.addr || rom.resolve(ins.chunk, ins.addr, start) != ins.chunk) return false;
+        if (start > ins.addr) return false;
+        if (ram ? !ram->code.count(start) : rom.resolve(ins.chunk, ins.addr, start) != ins.chunk) return false;
         int addr = start;
         while (addr != ins.addr)
         {
-            const Ins* body = dis.at(ins.chunk, addr);
+            const Ins* body = nullptr;
+            if (ram)
+            {
+                auto it = ram->code.find(addr);
+                if (it != ram->code.end()) body = it->second;
+            }
+            else
+                body = dis.at(ins.chunk, addr);
             if (!body) return false;
             if (addr != start && labels.count(addr)) return false;
             if (isBranch(body->name))
@@ -1348,6 +1635,12 @@ struct Emitter
 
     std::string gotoLine(const Ins& ins, int target)
     {
+        if (ram)
+        {
+            if (!ram->code.count(target)) return format("return 0x%04x;", target);
+            resumePoints.insert(target);
+            return format("JUMP(0x%04x, L_%04X);", target, target);
+        }
         int dest = rom.resolve(ins.chunk, ins.addr, target);
         if (dest == ins.chunk && dis.at(dest, target))
         {
@@ -1532,6 +1825,140 @@ struct Emitter
         return src;
     }
 
+    // One function for a group of code in RAM (Engine::ramGroup<N>)
+    std::string groupSource(int index, const RamGroup& group, int& count)
+    {
+        ram = &group;
+        std::vector<const Ins*> instructions;
+        for (auto& c : group.code) instructions.push_back(c.second);
+        std::set<int> entrySet;
+        for (auto& e : group.entries) entrySet.insert(e.pc);
+        labels = entrySet;
+        for (const Ins* ins : instructions)
+        {
+            if (isBranch(ins->name)) labels.insert(ins->branchTarget());
+            else if ((ins->name == "jmp" || ins->name == "jsr") && ins->mode == ABS) labels.insert(ins->operand);
+        }
+        for (size_t k = 0; k < instructions.size(); k++)
+        {
+            int nxt = k + 1 < instructions.size() ? instructions[k + 1]->addr : -1;
+            if (instructions[k]->next() != nxt && group.code.count(instructions[k]->next()))
+                labels.insert(instructions[k]->next());
+        }
+        for (auto it = labels.begin(); it != labels.end();)
+            it = group.code.count(*it) ? std::next(it) : labels.erase(it);
+        bool checks = false;
+        for (const Ins* ins : instructions)
+            if (ramStoreCheck(*ins, group)) checks = true;
+        std::string images;
+        for (auto& im : group.images) images += (images.empty() ? "" : ", ") + format("$%04X", im.first);
+        std::vector<std::string> head = {
+            format("// Code the game copies into RAM, group %d: %d instructions,", index, (int)instructions.size()),
+            format("// entered at %s (and %d entry points in all)", images.c_str(), (int)entrySet.size()), "",
+            "#include \"Game.hpp\"", "", format("template <> int Engine::ramGroup<%d>(int pc)", index), "{"};
+        if (checks)
+            head.push_back(std::string(TAB) + "const uint32_t gen = ramCodeGen;   // stores into this code: back to the dispatcher");
+        head.push_back(std::string(TAB) + "switch (pc)");
+        head.push_back(std::string(TAB) + "{");
+        std::vector<std::string> out;
+        resumePoints.clear();
+        int pending = 0;
+        auto flush = [&]() {
+            int total = pending;
+            pending = 0;
+            if (total) out.push_back(format("%stick(%d);", TAB, total));
+        };
+        for (size_t k = 0; k < instructions.size(); k++)
+        {
+            const Ins& ins = *instructions[k];
+            if (labels.count(ins.addr))
+            {
+                flush();
+                out.push_back(format("L_%04X:", ins.addr));
+            }
+            if (touchesIo(ins) && ins.name != "jmp" && ins.name != "jsr") flush();
+            bool falls;
+            std::vector<std::string> body = instruction(ins, pending, falls);
+            for (size_t b = 0; b + 1 < body.size(); b++) out.push_back(TAB + body[b]);
+            out.push_back(format("%s%-48s // %s", TAB, body.back().c_str(), ins.text().c_str()));
+            if (isBranch(ins.name)) pending += ins.cycles;
+            else if (oneOf(ins.name, {"jmp", "jsr", "rts", "rti", "brk"})) pending = 0;
+            else pending += ins.cycles;
+            if (falls && ramStoreCheck(ins, group))
+            {
+                flush();
+                out.push_back(format("%sif (ramCodeGen != gen) return 0x%04x;   // the code here may have changed", TAB,
+                                     ins.next()));
+            }
+            if (falls)
+            {
+                int nxt = k + 1 < instructions.size() ? instructions[k + 1]->addr : -1;
+                if (ins.next() != nxt)
+                {
+                    flush();
+                    out.push_back(TAB + gotoLine(ins, ins.next()));
+                }
+            }
+        }
+        out.push_back("}");
+        out.push_back("");
+        for (int a : entrySet) head.push_back(format("%scase 0x%04x: goto L_%04X;", TAB, a, a));
+        head.push_back(std::string(TAB) + "default: return interpret(pc);");
+        head.push_back(std::string(TAB) + "}");
+        head.push_back("");
+        std::string src;
+        std::vector<std::string> all = head;
+        all.insert(all.end(), out.begin(), out.end());
+        for (size_t k = 0; k < all.size(); k++)
+        {
+            if (k) src += '\n';
+            src += all[k];
+        }
+        count = (int)instructions.size();
+        ram = nullptr;
+        return src;
+    }
+
+    // Game.cpp: every entry point into code in RAM, with its footprint and hash
+    std::vector<std::string> ramTables() const
+    {
+        struct Row { int pc, group; size_t first, count; uint64_t hash; };
+        std::vector<std::pair<int, int>> runs;
+        std::vector<Row> rows;
+        for (size_t g = 0; g < dis.ramGroups.size(); g++)
+            for (auto& e : dis.ramGroups[g].entries)
+            {
+                rows.push_back({e.pc, (int)g, runs.size(), e.runs.size(), e.hash});
+                runs.insert(runs.end(), e.runs.begin(), e.runs.end());
+            }
+        std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+            return std::tie(a.pc, a.group, a.first, a.count, a.hash) < std::tie(b.pc, b.group, b.first, b.count, b.hash);
+        });
+        std::vector<std::string> out = {"", "// Code the game copies into RAM: each entry point, the group whose function",
+                                        "// translates it, its footprint (runs of bytes) and their hash (runtime/RamCode.cpp)"};
+        if (rows.empty())
+        {
+            out.push_back("const Engine::RamNative kRam = {nullptr, 0, nullptr};");
+            return out;
+        }
+        out.push_back("const Engine::RamRun kRamRuns[] = {");
+        for (size_t i = 0; i < runs.size(); i += 8)
+        {
+            std::string line = "   ";
+            for (size_t j = i; j < std::min(i + 8, runs.size()); j++)
+                line += format(" {0x%04x, %d},", runs[j].first, runs[j].second);
+            out.push_back(line);
+        }
+        out.push_back("};");
+        out.push_back("const Engine::RamEntry kRamEntries[] = {");
+        for (const Row& r : rows)
+            out.push_back(format("    {0x%04x, %d, %zu, %zu, 0x%016llxull},", r.pc, r.group, r.first, r.count,
+                                 (unsigned long long)r.hash));
+        out.push_back("};");
+        out.push_back(format("const Engine::RamNative kRam = {kRamEntries, %zu, kRamRuns};", rows.size()));
+        return out;
+    }
+
     void writeOut(const std::string& path, const std::string& text)
     {
         if (!writeFile(path, text)) throw ConvertError("can't write " + path);
@@ -1544,9 +1971,12 @@ struct Emitter
         for (auto& e : fs::directory_iterator(toPath(outdir), ec))
         {
             std::string n = fromPath(e.path().filename());
-            if ((n.size() > 13 && n.compare(0, 9, "GameChunk") == 0 && n.compare(n.size() - 4, 4, ".cpp") == 0 &&
-                 std::all_of(n.begin() + 9, n.end() - 4, [](char ch) { return std::isdigit((unsigned char)ch); })) ||
-                n == "GameRom.cpp")
+            auto numbered = [&](const char* prefix) {
+                size_t p = std::strlen(prefix);
+                return n.size() > p + 4 && n.compare(0, p, prefix) == 0 && n.compare(n.size() - 4, 4, ".cpp") == 0 &&
+                       std::all_of(n.begin() + p, n.end() - 4, [](char ch) { return std::isdigit((unsigned char)ch); });
+            };
+            if (numbered("GameChunk") || numbered("GameRam") || n == "GameRom.cpp")
                 fs::remove(e.path(), ec);
         }
         used.clear();
@@ -1561,6 +1991,15 @@ struct Emitter
             writeOut(joinPath(outdir, format("GameChunk%d.cpp", chunk)),
                      "// This is an automatically generated file (converter/banked.py).\n" + src);
         }
+        ramTotal = 0;
+        for (size_t g = 0; g < dis.ramGroups.size(); g++)
+        {
+            int count = 0;
+            std::string src = groupSource((int)g, dis.ramGroups[g], count);
+            ramTotal += count;
+            writeOut(joinPath(outdir, format("GameRam%zu.cpp", g)),
+                     "// This is an automatically generated file (converter/banked.py).\n" + src);
+        }
 
         std::vector<std::string> game = {
             "// This is an automatically generated file (converter/banked.py).",
@@ -1568,6 +2007,8 @@ struct Emitter
                    rom.chunkSize / 1024),
             "", "#include <cstdio>", "#include <cstdlib>", "", "#include \"Game.hpp\"", ""};
         for (int c : used) game.push_back(format("template <> int Engine::chunk<%d>(int pc);", c));
+        for (size_t g = 0; g < dis.ramGroups.size(); g++)
+            game.push_back(format("template <> int Engine::ramGroup<%zu>(int pc);", g));
         game.insert(game.end(), {"", "namespace", "{"});
         auto isUsed = [&](int c) { return std::find(used.begin(), used.end(), c) != used.end(); };
         for (int c : used)
@@ -1592,6 +2033,7 @@ struct Emitter
         game.push_back(format("const uint16_t* const kNativeTable[%d] = {%s};", rom.chunks, tables.c_str()));
         game.push_back(format("const int kNativeCount[%d] = {%s};", rom.chunks, counts.c_str()));
         game.push_back(format("const Engine::NativeEntries kNative = {%d, kNativeTable, kNativeCount};", rom.chunks));
+        for (const std::string& line : ramTables()) game.push_back(line);
         game.push_back("}");
         game.insert(game.end(), {"", "int Engine::runChunk(int chunkIndex, int pc)", "{",
                                  std::string(TAB) + "switch (chunkIndex)", std::string(TAB) + "{"});
@@ -1599,10 +2041,16 @@ struct Emitter
         const std::string T(TAB), T2 = T + T, T3 = T2 + T;
         game.insert(game.end(), {
             T + "default: return unknownCode(chunkIndex, pc);", T + "}", "}", "",
+            "int Engine::runRam(int group, int pc)", "{", T + "switch (group)", T + "{"});
+        for (size_t g = 0; g < dis.ramGroups.size(); g++)
+            game.push_back(format("%scase %zu: return ramGroup<%zu>(pc);", TAB, g, g));
+        game.insert(game.end(), {
+            T + "default: return interpret(pc);", T + "}", "}", "",
             "void Engine::code(int mode)", "{",
             T + "interruptUsesStack = true;",
             T + "resumable = true;   // mode 2: continue a loaded save state",
             T + "native = &kNative;",
+            T + "ramNative = &kRam;",
             T + "int pc = mode == 2 ? resumePc : readWord(mode == 0 ? 0xfffc : mode == 3 ? 0xfffe : 0xfffa);",
             T + "for (;;)", T + "{",
             T2 + format("if (pc == %d) return;", RTI_RESULT),
@@ -1610,7 +2058,10 @@ struct Emitter
             T2 + "if (mode == 1 && interruptLeft()) continueAsMain(pc);   // NMI returned past its frame",
             T2 + "if (jumpCheck) checkpoint(pc);",
             T2 + "int chunkIndex = pc >= 0x8000 ? chunkFor((uint16_t)pc) : -1;",
-            T2 + "if (chunkIndex < 0 || !hasNative(chunkIndex, pc))",
+            T2 + "int group = chunkIndex < 0 ? findRam(pc) : -1;   // code in RAM: the translation of what's there",
+            T2 + "if (group >= 0)",
+            T3 + "pc = runRam(group, pc);",
+            T2 + "else if (chunkIndex < 0 || !hasNative(chunkIndex, pc))",
             T3 + "pc = interpret(pc);   // code in RAM, or not translated (logged for the next build)",
             T2 + "else",
             T3 + "pc = runChunk(chunkIndex, pc);",
@@ -1778,6 +2229,31 @@ void writeStandalone(const Disassembler& dis, const std::string& outdir, long& k
                 for (int c = 0; c < rom.chunks; c++) mark(keep, c, a);
         }
     }
+    // The same for code in RAM: the ROM data it reads (in whichever bank)
+    for (const RamGroup& group : dis.ramGroups)
+        for (auto& c : group.code)
+        {
+            const Ins& ins = *c.second;
+            int w = ins.operand;
+            if (w < 0x8000) continue;
+            std::vector<int> span;
+            if (ins.mode == ABS && readsMemory(ins.name))
+                span = {w};
+            else if ((ins.mode == ABX || ins.mode == ABY) && readsMemory(ins.name))
+                for (int a = w; a < std::min(w + 256, 0x10000); a++) span.push_back(a);
+            else if (ins.mode == IND)
+                span = {w, (w & 0xff00) | ((w + 1) & 0xff)};
+            else
+                continue;
+            for (int a : span)
+            {
+                std::vector<int> chunks;
+                if (dis.ramRomChunks(a, chunks))
+                    for (int ch : chunks) mark(keep, ch, a);
+                else
+                    for (int ch = 0; ch < rom.chunks; ch++) mark(keep, ch, a);
+            }
+        }
     std::map<long, std::set<std::string>> kinds;
     for (auto& d : dis.dataUses)
     {
@@ -1977,6 +2453,7 @@ ConvertResult convertRom(const ConvertOptions& options, std::ostream& log)
         if (fileExists(t)) dis.loadTrace(t, log);
     if (!options.ini.empty() && fileExists(options.ini)) dis.loadIni(options.ini);
     dis.addVectors();
+    dis.prepareRam();
     dis.runToFixpoint();
 
     Emitter emitter(dis);
@@ -1994,6 +2471,18 @@ ConvertResult convertRom(const ConvertOptions& options, std::ostream& log)
     }
     log << "wrote " << total << " instructions in " << used.size() << " chunk function(s) to " << options.outDir
         << "\n";
+    if (!dis.ramGroups.empty())
+    {
+        size_t images = 0, entries = 0, instructions = 0;
+        for (const RamGroup& g : dis.ramGroups)
+        {
+            images += g.images.size();
+            entries += g.entries.size();
+            instructions += g.code.size();
+        }
+        log << "code in RAM: " << images << " piece(s) from the code record, " << instructions << " instructions in "
+            << dis.ramGroups.size() << " function(s) (GameRam*.cpp), " << entries << " entry points\n";
+    }
     long dataBytes = -1;
     int tiles = 0;
     if (options.standalone)

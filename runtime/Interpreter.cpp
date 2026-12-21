@@ -27,11 +27,30 @@ CodeLog::CodeLog(const std::string& p, bool v) : path(p), verbose(v)
 {
     if (FILE* f = std::fopen(path.c_str(), "r"))
     {
-        char line[128], kind;
+        char kind;
         int chunk;
         unsigned address;
-        while (std::fgets(line, sizeof(line), f))
+        std::string text;
+        for (;;)
         {
+            // (lines of any length: "R" lines carry the bytes of code in RAM)
+            text.clear();
+            int ch;
+            while ((ch = std::fgetc(f)) != EOF && ch != '\n') text += (char)ch;
+            if (ch == EOF && text.empty()) break;
+            const char* line = text.c_str();
+            if (line[0] == 'R' && line[1] == ' ')
+            {
+                unsigned pc;
+                unsigned long long hash;
+                if (std::sscanf(line, "R %x %llx", &pc, &hash) == 2)
+                {
+                    std::string r(text);
+                    while (!r.empty() && (r.back() == '\r' || r.back() == ' ')) r.pop_back();
+                    ramImages.emplace(std::make_pair((int)(pc & 0xffff), (uint64_t)hash), r);
+                }
+                continue;
+            }
             char hash[80];
             if (line[0] == '#' && std::sscanf(line, "# rom sha256 %70s", hash) == 1)
             {
@@ -67,6 +86,7 @@ CodeLog::CodeLog(const std::string& p, bool v) : path(p), verbose(v)
         std::fclose(f);
     }
     loaded = code.size();
+    ramLoaded = ramImages.size();
     static bool registered = false;
     if (!registered) { std::atexit(saveActiveLog); registered = true; }
     activeLog = this;
@@ -93,10 +113,12 @@ void CodeLog::setRom(const std::string& sha256)
 #endif
     code.clear();
     entries.clear();
+    ramImages.clear();
     dataUses.clear();
     tiles.clear();
     arrays.clear();
     loaded = 0;
+    ramLoaded = 0;
     changed = false;
     fileRomSha256 = sha256;
 }
@@ -151,7 +173,7 @@ void CodeLog::tile(uint32_t index, uint8_t kind, const uint8_t colors[4])
 
 void CodeLog::ram(int address)
 {
-    if (ramCode.insert(address).second && verbose)
+    if (ramSeen.insert(address).second && verbose)
         std::fprintf(stderr, "recorder: code runs from RAM at $%04X (it's interpreted in the "
                              "converted game)\n", address);
 }
@@ -165,12 +187,13 @@ bool CodeLog::save()
 #endif
     FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) { std::fprintf(stderr, "cannot write %s\n", path.c_str()); return false; }
-    std::fprintf(f, "# nes2cpp code record: C = instruction, E = entry point (chunk, address), "
+    std::fprintf(f, "# nes2cpp code record: C = instruction, E = entry point (chunk, address), R = code in RAM (entry, hash, bytes), "
                     "D = what data was used for, V = what a RAM byte holds, J = a call as it ran, A = RAM array indexes, T = CHR tile drawn (1 background, 2 sprite) and its colors "
                     "(tools/trace2asm.py)\n");
     if (!romSha256.empty()) std::fprintf(f, "# rom sha256 %s\n", romSha256.c_str());
     for (uint32_t k : code) std::fprintf(f, "C %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
     for (uint32_t k : entries) std::fprintf(f, "E %u %04X\n", (unsigned)(k >> 16), (unsigned)(k & 0xffff));
+    for (const auto& r : ramImages) std::fprintf(f, "%s\n", r.second.c_str());
     for (const std::string& d : dataUses) std::fprintf(f, "%s\n", d.c_str());
     for (const auto& a : arrays)
         std::fprintf(f, "A %04X %c %u %u\n", (unsigned)(a.first >> 8), (char)(a.first & 0xff),
@@ -187,15 +210,16 @@ bool CodeLog::save()
     if (!ok) { std::remove(tmp.c_str()); std::fprintf(stderr, "cannot write %s\n", path.c_str()); return false; }
     changed = false;
     addedCount = code.size() - loaded;
+    ramAddedCount = ramImages.size() - ramLoaded;
     if (verbose)
     {
         size_t dataLines = 0, ramLines = 0, calls = 0;
         for (const std::string& d : dataUses) (d[0] == 'V' ? ramLines : d[0] == 'J' ? calls : dataLines)++;
         size_t drawn = 0, palettes = 0;
         for (const auto& t : tiles) { drawn++; palettes += t.second.colors.size(); }
-        std::fprintf(stderr, "recorder: %zu instructions, %zu entry points, %zu calls, %zu data uses, %zu RAM notes, "
+        std::fprintf(stderr, "recorder: %zu instructions, %zu entry points, %zu pieces of code in RAM, %zu calls, %zu data uses, %zu RAM notes, "
                              "%zu arrays, %zu tiles drawn (%zu palettes) in %s\n",
-                     code.size(), entries.size(), calls, dataLines, ramLines, arrays.size(), drawn, palettes, path.c_str());
+                     code.size(), entries.size(), ramImages.size(), calls, dataLines, ramLines, arrays.size(), drawn, palettes, path.c_str());
     }
     return true;
 }
@@ -284,12 +308,26 @@ int Engine::interpret(int startPc)
     int chunkIndex = pc >= 0x8000 ? chunkFor(pc) : -1;
     char text[1024];
     // (in lines that fit an 80-column DOS screen; Windows shows them in a message box)
-    if (chunkIndex < 0)
+    if (chunkIndex < 0 && pc >= 0x8000)
         std::snprintf(text, sizeof(text),
-                      "The game ran code at $%04X, in RAM.\n"
-                      "Code a game copies into RAM can't be translated, and this standalone\n"
-                      "build has no 6502 interpreter to run it, so the game stops here.\n"
-                      "Build it without the standalone option to play it.", pc);
+                      "The game ran code at $%04X, in cartridge RAM mapped at $8000-$FFFF.\n"
+                      "This standalone build has no 6502 interpreter to run it, so the\n"
+                      "game stops here. Build it without the standalone option to play it.", pc);
+    else if (chunkIndex < 0)
+    {
+        // Code copied into RAM: what's there now has no translation. Its bytes
+        // are logged (with the hash they're known by), so the next build has it.
+        bool logged = logRamEntry(pc);
+        if (logged) codeLog->save();
+        std::snprintf(text, sizeof(text),
+                      "The game ran code at $%04X, in RAM, that this build has no\n"
+                      "translation for (the game copied it there, and what's there now\n"
+                      "wasn't in the code record when it was built). This standalone build\n"
+                      "has no 6502 interpreter to run it, so the game stops here.%s%s%s",
+                      pc, logged ? "\nThe code is logged in:\n    " : "",
+                      logged ? codeLog->file().c_str() : "",
+                      logged ? "\nBuild again and it is translated too." : "");
+    }
     else
     {
         if (codeLog)
@@ -329,9 +367,16 @@ int Engine::interpret(int startPc)
         int chunkIndex = pc >= 0x8000 ? chunkFor(pc) : -1;
         if (chunkIndex >= 0 && native && hasNative(chunkIndex, pc))
             return pc;            // back to the translated code
+        bool ramEntered = chunkIndex < 0 && (entered || fromChunk != -1);   // into RAM from elsewhere
+        if (ramEntered && findRam(pc) >= 0)
+            return pc;            // code in RAM that has a translation for what's there now
         if (codeLog)
         {
-            if (chunkIndex < 0) codeLog->ram(pc);
+            if (chunkIndex < 0)
+            {
+                codeLog->ram(pc);
+                if (ramEntered) logRamEntry(pc);   // its bytes, so the next build translates it
+            }
             else
             {
                 codeLog->instruction(chunkIndex, pc);

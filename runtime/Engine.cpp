@@ -589,6 +589,7 @@ void Engine::mmc5Write(uint16_t address, uint8_t value)
     case 0x5113:
         mmc5.prgReg[0] = value;
         wramOffset = (uint32_t)(((value & 7) * 0x2000u) % prgRam.size());
+        ramCodeChanged();   // another WRAM bank: other code at $6000-$7FFF
         break;
     case 0x5114: case 0x5115: case 0x5116: case 0x5117:
         mmc5.prgReg[address - 0x5113] = value;
@@ -909,6 +910,7 @@ uint8_t Engine::readData(uint16_t address)
 
 void Engine::writeData(uint16_t address, uint8_t value)
 {
+    if (ramWatched(address)) ramCodeChanged();   // translated RAM code may have changed
     if (address < 0x2000) ram[address & 0x7ff] = value;
     else if (address < 0x4000) ppu->writeRegister(address, value, cycle);
     else if (address == 0x4014)
@@ -1141,6 +1143,7 @@ bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string
     r.bytes(prgRam.data(), prgRam.size());
     r.pod(wramOffset);
     if (wramOffset + 0x2000 > prgRam.size()) wramOffset = 0;
+    ramCodeChanged();   // RAM is the state's now
     r.bytes(prgMap, sizeof(prgMap));
     prgRamWindows = 0;
     for (uint32_t& m : prgMap) m %= prgRom.size();
