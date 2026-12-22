@@ -710,6 +710,7 @@ struct Disassembler
             unresolved[target].insert({-1, src});
             const std::set<int>& t = tracedChunks(target);
             chunks.assign(t.begin(), t.end());
+            for (int c : copies(target)) addEntry(c, target);
         }
         for (int c : chunks)
             if (rom.addrOk(c, target) && isOpcode(rom.byte(c, target)))
@@ -1424,9 +1425,58 @@ struct Disassembler
         }
         else if (target >= 0x8000)
         {
+            // Bank chosen at run time: the banks the recorder saw, and the banks with the same code there
             unresolved[target].insert({ins.chunk, ins.addr});
             for (int c : std::set<int>(tracedChunks(target))) addEntry(c, target);
+            for (int c : copies(target)) addEntry(c, target);
         }
+    }
+
+    // Other banks with the same routine at target as the first bank the code
+    // record entered it in (see banked.py's copies)
+    std::vector<int> copies(int target) const
+    {
+        const std::set<int>& traced = tracedChunks(target);
+        if (traced.empty()) return {};
+        int k = *traced.begin();
+        auto inside = [&](int a) { return rom.addrOk(k, a) && rom.sameWindow(target, a); };
+        std::set<int> foot, seen;
+        std::vector<int> work{target};
+        while (!work.empty())
+        {
+            int a = work.back();
+            work.pop_back();
+            while (inside(a) && !seen.count(a))
+            {
+                if (seen.size() >= 64 || !isOpcode(rom.byte(k, a))) return {};
+                seen.insert(a);
+                Ins ins(rom, k, a);
+                for (int i = 0; i < ins.size; i++)
+                    if (!inside(a + i)) return {};
+                for (int i = 0; i < ins.size; i++) foot.insert(a + i);
+                if (isBranch(ins.name))
+                    work.push_back(ins.branchTarget());
+                else if (ins.name == "jmp")
+                {
+                    if (ins.mode != ABS) break;
+                    a = ins.operand;
+                    continue;
+                }
+                else if (oneOf(ins.name, {"rts", "rti", "brk"}))
+                    break;
+                a = ins.next();
+            }
+        }
+        std::vector<int> out;
+        for (int c = 0; c < rom.chunks; c++)
+        {
+            if (traced.count(c)) continue;
+            bool same = true;
+            for (int a : foot)
+                if (!rom.addrOk(c, a) || rom.byte(c, a) != rom.byte(k, a)) { same = false; break; }
+            if (same) out.push_back(c);
+        }
+        return out;
     }
 
     bool follow(const Ins& ins)

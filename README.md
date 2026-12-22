@@ -151,7 +151,10 @@ trace`) has them all. Program options: `--scale N`, `--mute`, and for testing
 These skip retrodisasm and go through `converter/banked.py`, which
 disassembles the ROM itself and emits one C++ function per PRG bank
 (`gen/GameChunk<N>.cpp`). It can't always tell which bank a call into the
-switchable window lands in, or where a computed jump goes. Code it didn't
+switchable window lands in, or where a computed jump goes. (A call whose bank
+is only known at run time is translated in every bank the code record saw it
+entered in, and in every other bank that has the same routine at that
+address, such as the bank-switch stub many games keep in each bank.) Code it didn't
 translate still runs: the game has a 6502 interpreter for it (and for code
 the game copies into RAM), slower but correct, and logs that ROM code to
 `~/.config/nes2cpp/<program>.trace` (DOS: `GAME.TRC`). `make` reads that file
@@ -222,6 +225,15 @@ game has closed; on Windows it's a message box. Code in RAM that the game
 stopped at is logged in the code record right away, with its bytes, so the
 next build translates it. Code in RAM in the `$8000-$FFFF` window (MMC5
 PRG-RAM) can only run in a normal build.
+
+When it stops, the game is also saved where it was about a second before
+(the newest rewind point) in slot 0, the one quitting saves to, with the
+session's recording up to there. Once it's built again, the next start goes
+on from just before the stop (with Resume at start on, `[general]
+auto_resume`), so there's no need to play back to that point. Standalone
+builds know their save states by the ROM's SHA-256 rather than a checksum of
+the cartridge data they carry, which changes as more code is translated, so
+states keep loading from one build to the next.
 
 Every session is recorded as a movie (DOS builds, and builder builds without
 "Record every session" / `--record-sessions`: only with `--record`)

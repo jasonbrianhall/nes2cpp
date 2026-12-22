@@ -55,6 +55,11 @@ public:
     // stop at the next one (in the main program, not inside NMI), which is
     // usually within the same frame. Poll takeSavedState() from onFrame.
     bool saveStatesSupported() const { return resumable; }
+    // What save states identify the game by (normally the CRC-32 of PRG + CHR,
+    // worked out from the cartridge). A standalone build sets it from the ROM's
+    // SHA-256: its cartridge leaves out the translated code, which changes from
+    // build to build, and its states should load in the next build.
+    void setGameId(uint32_t id) { romChecksum = id; }
     void requestSaveState() { if (resumable) suspend = jumpCheck = true; }
     bool saveStatePending() const { return suspend; }
     bool takeSavedState(std::vector<uint8_t>& out);

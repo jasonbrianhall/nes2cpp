@@ -550,6 +550,8 @@ class Disassembler:
             # Bank chosen at run time: the banks the code record saw it entered in
             self.unresolved[target].add((-1, src))
             chunks = sorted(self.traced_entries.get(target, ()))
+            for c in self.copies(target):
+                self.add_entry(c, target, 'copy')
         for c in chunks:
             if self.rom.addr_ok(c, target) and self.rom.byte(c, target) in OPCODES:
                 self.sure_entries.add((c, target))
@@ -1027,10 +1029,51 @@ class Disassembler:
                 self.entries[dest].add(target)
             self.seed(dest, target, 'jump')
         elif target >= 0x8000:
-            # Bank chosen at run time: use the banks the recorder saw
+            # Bank chosen at run time: use the banks the recorder saw, and
+            # the banks that have the same code there
             self.unresolved[target].add((ins.chunk, ins.addr))
             for c in self.traced_entries.get(target, ()):
                 self.add_entry(c, target, 'trace')
+            for c in self.copies(target):
+                self.add_entry(c, target, 'copy')
+
+    def copies(self, target):
+        """Other banks with the same routine at target as a bank the code
+        record entered it in (games keep a copy of a stub, like a bank switch,
+        at one address in every bank, and call it with whichever bank is
+        mapped). The routine is what's reachable from target in that bank
+        without leaving its window (paths that leave it stop there): falling
+        through, branches, JMP abs, and on after JSR, up to RTS, RTI or
+        JMP (ind); at most 64 instructions. Its bytes must be the same in
+        the other bank."""
+        traced = sorted(self.traced_entries.get(target, ()))
+        if not traced:
+            return []
+        rom, k = self.rom, traced[0]
+        inside = lambda a: rom.addr_ok(k, a) and rom.same_window(target, a)
+        foot, work, seen = set(), [target], set()
+        while work:
+            a = work.pop()
+            while inside(a) and a not in seen:
+                if len(seen) >= 64 or rom.byte(k, a) not in OPCODES:
+                    return []
+                seen.add(a)
+                ins = Instruction(rom, k, a)
+                if not all(inside(a + i) for i in range(ins.size)):
+                    return []
+                foot.update(range(a, a + ins.size))
+                if ins.name in BRANCHES:
+                    work.append(ins.branch_target)
+                elif ins.name == 'jmp':
+                    if ins.mode != 'abs':
+                        break
+                    a = ins.operand
+                    continue
+                elif ins.name in ('rts', 'rti', 'brk'):
+                    break
+                a = ins.next
+        return [c for c in range(rom.chunks)
+                if c not in traced and all(rom.addr_ok(c, a) and rom.byte(c, a) == rom.byte(k, a) for a in foot)]
 
     def follow(self, ins):
         """Queue successors; return True if execution falls through."""

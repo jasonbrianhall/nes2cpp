@@ -64,6 +64,8 @@ public:
     // Go on from a save state's own recording (the movie saved next to it)
     void continueFrom(const Movie& movie);
     size_t frames() const { return lines.size(); }
+    // Only the first f frames (the recording up to a state made at frame f)
+    void keepFrames(uint64_t f) { if (lines.size() > f) lines.resize((size_t)f); }
 
     // Header: the ROM's name and checksum (empty when unknown) and the
     // battery RAM the run started from (empty: none)

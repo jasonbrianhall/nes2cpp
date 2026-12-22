@@ -1107,7 +1107,8 @@ bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string
     }
     int32_t pc32 = 0;
     r.pod(pc32);
-    if (pc32 < 0x8000 || pc32 > 0xffff) { error = "damaged"; return false; }
+    // (code runs from ROM, and from RAM when the game copied it there)
+    if (pc32 < 0 || pc32 > 0xffff || (pc32 >= 0x2000 && pc32 < 0x6000)) { error = "damaged"; return false; }
     if (!apply)
     {
         // Trial read of the rest: once the game code is left there's no way back

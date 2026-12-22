@@ -1058,6 +1058,35 @@ public:
         loadSlot(0, "Resumed where you left off");   // doesn't return when it works
     }
 
+    // The game stopped (a standalone build reached code it has no translation
+    // for): the newest rewind point, from about a second before, goes to
+    // slot 0 with its recording up to there, so the next start (the build
+    // with that code translated) goes on from just before it. Says what it did.
+    std::string saveStopPoint()
+    {
+        if (movieMode || !engine.saveStatesSupported() || dataDir.empty()) return "";
+        if (!rewind.count())
+            return stateExists(0) ? "\n\nThe point saved before is kept: the next start goes on from there." : "";
+        const RewindHistory::Snapshot& snap = rewind.at(rewind.count() - 1);
+        if (!writeFile(statePath(dataDir, name, 0), snap.state)) return "";
+        RewindHistory::saveThumb(thumbPath(0), snap.thumb);
+        std::string error;
+        if (recorder)
+        {
+            MovieRecorder upTo = *recorder;
+            upTo.keepFrames(snap.frame);
+            if (!upTo.save(stateMoviePath(dataDir, name, 0), error)) std::fprintf(stderr, "%s\n", error.c_str());
+        }
+        else
+            std::remove(stateMoviePath(dataDir, name, 0).c_str());
+        uint64_t frames = engine.frameCount() > snap.frame ? engine.frameCount() - snap.frame : 0;
+        std::string ago = frames < 90 ? "about a second" : "about " + std::to_string((frames + 30) / 60) + " seconds";
+        return "\n\nThe game is saved where it was " + ago + " before this, in:\n    " +
+               statePath(dataDir, name, 0) +
+               (autoResumeOn ? "\nOnce it's built again, the next start goes on from there."
+                             : "\nResume at start is off ([general] auto_resume): turn it on to go on from there.");
+    }
+
     void loadState(int slot) override
     {
         loadSlot(slot, "State " + std::to_string(slot) + " loaded");
@@ -1666,6 +1695,9 @@ int main(int argc, char** argv)
 #ifdef NES2CPP_STANDALONE
     // (the Engine looks for TSX in the NMI handler's code, which isn't here)
     engine.preciseNmi = kCartPreciseNmi;
+    // Save states know the game by the ROM's SHA-256 (the first 32 bits), so
+    // they still load once it's built again with more code translated
+    engine.setGameId((uint32_t)std::strtoul(std::string(kRomSha256).substr(0, 8).c_str(), nullptr, 16));
     if (const char* env = std::getenv("NES2CPP_PRECISE_NMI")) engine.preciseNmi = env[0] == '1';
 #endif
 
@@ -1898,6 +1930,7 @@ int main(int argc, char** argv)
 
     try { engine.run(); } catch (const Engine::Quit&) {}
     fe.saveBattery(true);
+    if (!engine.stopReason.empty()) engine.stopReason += fe.saveStopPoint();
 
     // The recording
     std::string recordNote;
