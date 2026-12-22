@@ -97,7 +97,7 @@ Engine::Engine(const std::vector<uint8_t>& rom)
         crc ^= rom[k];
         for (int b = 0; b < 8; b++) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1)));
     }
-    romChecksum = ~crc;
+    romChecksum = cartridgeCrc = ~crc;
 }
 
 Engine::~Engine() = default;
@@ -1098,7 +1098,7 @@ bool Engine::readState(const std::vector<uint8_t>& data, bool apply, std::string
     if (!r.ok || std::memcmp(magic, STATE_MAGIC, sizeof(magic)) != 0) { error = "not a save state"; return false; }
     if (version != STATE_VERSION) { error = "made by another version"; return false; }
     r.pod(checksum);
-    if (checksum != romChecksum) { error = "from another game"; return false; }
+    if (checksum != romChecksum && checksum != cartridgeCrc) { error = "from another game"; return false; }
     r.pod(sizes);
     if (sizes[0] != sizeof(APU) || sizes[1] != sizeof(void*) || sizes[2] != prgRom.size())
     {

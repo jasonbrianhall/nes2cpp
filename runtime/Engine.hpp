@@ -55,10 +55,13 @@ public:
     // stop at the next one (in the main program, not inside NMI), which is
     // usually within the same frame. Poll takeSavedState() from onFrame.
     bool saveStatesSupported() const { return resumable; }
-    // What save states identify the game by (normally the CRC-32 of PRG + CHR,
-    // worked out from the cartridge). A standalone build sets it from the ROM's
-    // SHA-256: its cartridge leaves out the translated code, which changes from
-    // build to build, and its states should load in the next build.
+    // What save states identify the game by: the first 32 bits of the ROM's
+    // SHA-256 (kRomSha256), the same in normal and standalone builds, so a
+    // state loads in either kind of build and in the next one (a standalone
+    // cartridge leaves out the translated code, which changes from build to
+    // build). States that carry the CRC-32 of PRG + CHR (made before games
+    // had an id, or by tools that don't set one) load too where the
+    // cartridge holds the whole ROM.
     void setGameId(uint32_t id) { romChecksum = id; }
     void requestSaveState() { if (resumable) suspend = jumpCheck = true; }
     bool saveStatePending() const { return suspend; }
@@ -420,6 +423,7 @@ private:
     std::vector<uint8_t> savedState, stateToLoad;
     bool savedStateReady = false;
     uint32_t romChecksum = 0;
+    uint32_t cartridgeCrc = 0;                    // CRC-32 of PRG + CHR (what states carried before)
     void writeState(std::vector<uint8_t>& out, int pc) const;
     bool readState(const std::vector<uint8_t>& data, bool apply, std::string& error);
 };

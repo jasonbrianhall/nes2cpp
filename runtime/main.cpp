@@ -1695,11 +1695,12 @@ int main(int argc, char** argv)
 #ifdef NES2CPP_STANDALONE
     // (the Engine looks for TSX in the NMI handler's code, which isn't here)
     engine.preciseNmi = kCartPreciseNmi;
-    // Save states know the game by the ROM's SHA-256 (the first 32 bits), so
-    // they still load once it's built again with more code translated
-    engine.setGameId((uint32_t)std::strtoul(std::string(kRomSha256).substr(0, 8).c_str(), nullptr, 16));
     if (const char* env = std::getenv("NES2CPP_PRECISE_NMI")) engine.preciseNmi = env[0] == '1';
 #endif
+    // Save states know the game by the ROM's SHA-256 (the first 32 bits): a
+    // state loads in a normal or a standalone build of it, and in the next
+    // build with more code translated
+    engine.setGameId((uint32_t)std::strtoul(std::string(kRomSha256).substr(0, 8).c_str(), nullptr, 16));
 
     std::unique_ptr<Movie> movie;
     if (movieFile)

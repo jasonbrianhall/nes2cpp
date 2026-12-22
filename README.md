@@ -131,7 +131,10 @@ the EXE: `GAME.CFG`, `GAME1.SAV` ... (8.3 names).
 Games with a battery (Final Fantasy, Zelda, ...) keep their cartridge RAM in
 `<program>.sav` (DOS: `GAME.SAV`): the raw RAM (8 KB; MMC5 games up to 64 KB),
 the same file other emulators use. It's read at start and written every few seconds when it changed, and on exit. Save states need the default
-(banked) converter; a state only loads in the same build of the same game.
+(banked) converter. A state loads in any build of the same ROM, normal or
+standalone (states know the game by the ROM's SHA-256): a standalone build
+that hasn't translated the code the state goes on from stops there, and
+logs it, as with any code it doesn't have.
 Game controllers and DOS gameport joysticks work too, and in DOS a Gravis
 GamePad Pro with its switch on GrIP (all ten buttons and the D-pad, read
 digitally; on joystick A or B, one per player). It's found at startup;
@@ -230,10 +233,7 @@ When it stops, the game is also saved where it was about a second before
 (the newest rewind point) in slot 0, the one quitting saves to, with the
 session's recording up to there. Once it's built again, the next start goes
 on from just before the stop (with Resume at start on, `[general]
-auto_resume`), so there's no need to play back to that point. Standalone
-builds know their save states by the ROM's SHA-256 rather than a checksum of
-the cartridge data they carry, which changes as more code is translated, so
-states keep loading from one build to the next.
+auto_resume`), so there's no need to play back to that point.
 
 Every session is recorded as a movie (DOS builds, and builder builds without
 "Record every session" / `--record-sessions`: only with `--record`)
