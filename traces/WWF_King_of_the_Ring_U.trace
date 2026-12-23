@@ -1,0 +1,4 @@
+# nes2cpp code record: C = instruction, E = entry point (chunk, address), R = code in RAM (entry, hash, bytes), D = what data was used for, V = what a RAM byte holds, J = a call as it ran, A = RAM array indexes, T = CHR tile drawn (1 background, 2 sprite) and its colors (tools/trace2asm.py)
+# rom sha256 e5de4656729ffa37f7f6afdccb7c207ca7b867768369cc1a2817626919bff8dc
+C 12 9CF9
+E 12 9CF9
