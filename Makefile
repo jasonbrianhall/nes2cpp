@@ -23,6 +23,8 @@
 #   make run ROM=game.nes
 #   make example / make example-dos   the bundled homebrew demo
 #   make ROM=game.nes ASM=fixed.asm   translate your own disassembly instead
+#   make ROM=game.sfc                 a SNES game (LoROM/HiROM, no extra chips): snes2cpp,
+#                                     see snes/snes.mk (also make run / windows / trace)
 #   game.ini next to game.nes is passed to retrodisasm as -annotations
 #
 # ROMs go through converter/banked.py (mappers 0-5, 7, 9, 118, 119 and the boards in
@@ -78,6 +80,11 @@ $(firstword $(GOALS)):
 	      $(if $(TRACE_GIVEN),,$(if $(ROM_ODD),TRACE_OUT=$(call sq,$(ROM_TRACE)))))
 $(wordlist 2,$(words $(GOALS)),$(GOALS)):
 	@:
+else
+
+ifneq ($(filter %.sfc %.smc %.SFC %.SMC,$(ROM)),)
+# SNES ROMs: snes2cpp's rules (snes/snes.mk)
+include snes/snes.mk
 else
 
 # Disassembler: retrodisasm (formerly nesgodisasm). Uses one already on PATH
@@ -142,7 +149,7 @@ STANDALONE_STAMP := $(OUT)/.standalone
 RUNTIME_SRC := $(filter-out runtime/main.cpp,$(wildcard runtime/*.cpp)) runtime/main.cpp
 RUNTIME_HDR := $(wildcard runtime/*.hpp runtime/*.inc)
 
-.PHONY: all windows builder builder-cli builder-windows dos dos-run run clean distclean example example-dos check-rom tools trace fuzz asm tbl FORCE
+.PHONY: all windows builder builder-cli builder-windows dos dos-run run clean distclean example example-dos example-snes snes-optest check-rom tools trace fuzz asm tbl FORCE
 
 all: check-rom $(BIN)
 
@@ -434,10 +441,19 @@ example:
 example-dos:
 	$(MAKE) dos ROM=examples/hello/hello.nes
 
+# SNES (snes2cpp): the bundled demo, and the check of the converter's code
+# for every 65C816 opcode in every M/X/E state against the interpreter
+example-snes:
+	$(MAKE) ROM=examples/snes_hello/snes_hello.sfc run
+
+snes-optest:
+	$(PYTHON) snes/tools/optest/optest.py
+
 clean:
 	rm -rf $(BUILD)
 
 distclean: clean
 	rm -rf $(TOOLS)
 
+endif   # SNES ROM
 endif   # ROM_ODD
