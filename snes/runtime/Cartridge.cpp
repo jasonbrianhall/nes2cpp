@@ -1,0 +1,138 @@
+#include "Cartridge.hpp"
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+
+// Where offset lands in a ROM that isn't a power of two in size: the part
+// past the largest power of two repeats (e.g. 3 MB = 2 MB + 1 MB mirrored).
+static uint32_t mirror(uint32_t addr, uint32_t size)
+{
+    if (size == 0) return 0;
+    uint32_t base = 0, mask = 1u << 23;
+    while (addr >= size) {
+        while (!(addr & mask)) mask >>= 1;
+        addr -= mask;
+        if (size > mask) { size -= mask; base += mask; }
+        mask >>= 1;
+    }
+    return base + addr;
+}
+
+uint8_t SNESCartridge::romAt(uint32_t offset) const
+{
+    return rom[mirror(offset, (uint32_t)rom.size())];
+}
+
+// How much the bytes at `at` look like a SNES internal header
+int SNESCartridge::scoreHeader(uint32_t at) const
+{
+    if (at + 0x40 > rom.size()) return -100;
+    int score = 0;
+    const uint8_t* h = &rom[at];
+    uint16_t check = h[0x1E] | (h[0x1F] << 8), comp = h[0x1C] | (h[0x1D] << 8);
+    if ((uint16_t)(check + comp) == 0xFFFF) score += 8;
+    uint8_t mode = h[0x15] & ~0x10;
+    if (at == 0x7FC0 && mode == 0x20) score += 4;
+    if (at == 0xFFC0 && mode == 0x21) score += 4;
+    if (at == 0x40FFC0 && mode == 0x25) score += 4;
+    uint16_t reset = h[0x3C] | (h[0x3D] << 8);
+    if (reset >= 0x8000) score += 2; else score -= 4;
+    for (int i = 0; i < 21; i++)
+        if (h[i] < 0x20 || h[i] > 0x7E) { score -= 1; }
+    return score;
+}
+
+bool SNESCartridge::load(const std::string& filename)
+{
+    std::ifstream f(filename, std::ios::binary);
+    if (!f) return false;
+    std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return loadData(data.data(), data.size());
+}
+
+bool SNESCartridge::loadData(const uint8_t* data, size_t size)
+{
+    unload();
+    rom.assign(data, data + size);
+    if (rom.size() % 1024 == 512) rom.erase(rom.begin(), rom.begin() + 512);   // copier header
+    if (rom.size() < 0x8000) { rom.clear(); return false; }
+
+    int lo = scoreHeader(0x7FC0), hi = scoreHeader(0xFFC0), ex = scoreHeader(0x40FFC0);
+    if (ex > lo && ex > hi) { map = EXHIROM; headerAt = 0x40FFC0; }
+    else if (hi > lo)       { map = HIROM;   headerAt = 0xFFC0; }
+    else                    { map = LOROM;   headerAt = 0x7FC0; }
+
+    const uint8_t* h = &rom[headerAt];
+    name.assign((const char*)h, 21);
+    while (!name.empty() && (name.back() == ' ' || name.back() == 0)) name.pop_back();
+    fast = (h[0x15] & 0x10) != 0;
+    isPAL = h[0x19] >= 0x02 && h[0x19] <= 0x0C;
+    uint8_t ramSize = h[0x18];
+    if (ramSize > 0 && ramSize <= 0x07) sram.assign(1024u << ramSize, 0xFF);
+
+    static const char* maps[] = { "LoROM", "HiROM", "ExHiROM" };
+    printf("SNES ROM: \"%s\", %s%s, %u KB ROM, %u KB SRAM, %s\n", name.c_str(),
+           maps[map], fast ? " (FastROM)" : "", (unsigned)(rom.size() / 1024),
+           (unsigned)(sram.size() / 1024), isPAL ? "PAL" : "NTSC");
+    return true;
+}
+
+void SNESCartridge::unload()
+{
+    rom.clear();
+    sram.clear();
+    name.clear();
+}
+
+uint16_t SNESCartridge::resetVector() const
+{
+    return rom.empty() ? 0 : (uint16_t)(rom[headerAt + 0x3C] | (rom[headerAt + 0x3D] << 8));
+}
+
+uint8_t SNESCartridge::read(uint32_t addr, bool& mapped) const
+{
+    mapped = true;
+    uint8_t bank = addr >> 16;
+    uint16_t a = addr & 0xFFFF;
+    switch (map) {
+    case LOROM:
+        // SRAM: banks $70-$7D (and $F0-$FF), $0000-$7FFF
+        if (!sram.empty() && (bank & 0x7F) >= 0x70 && (bank & 0x7F) < 0x7E && a < 0x8000)
+            return sram[(((bank & 0x0F) << 15) | a) % sram.size()];
+        if (a >= 0x8000 || ((bank & 0x7F) >= 0x40 && (bank & 0x7F) < 0x7E) || bank >= 0xC0)
+            return romAt(((bank & 0x7F) << 15) | (a & 0x7FFF));
+        break;
+    case HIROM:
+    case EXHIROM:
+        // SRAM: banks $20-$3F/$A0-$BF, $6000-$7FFF
+        if (!sram.empty() && (bank & 0x7F) >= 0x20 && (bank & 0x7F) < 0x40 && a >= 0x6000 && a < 0x8000)
+            return sram[((((bank & 0x1F) << 13) | (a - 0x6000))) % sram.size()];
+        if (bank >= 0xC0 || ((bank & 0x7F) >= 0x40 && (bank & 0x7F) < 0x7E) || a >= 0x8000) {
+            uint32_t off = ((bank & 0x3F) << 16) | a;
+            if (map == EXHIROM && !(bank & 0x80)) off |= 0x400000;
+            return romAt(off);
+        }
+        break;
+    }
+    mapped = false;
+    return 0;
+}
+
+void SNESCartridge::write(uint32_t addr, uint8_t value)
+{
+    if (sram.empty()) return;
+    uint8_t bank = addr >> 16;
+    uint16_t a = addr & 0xFFFF;
+    if (map == LOROM) {
+        if ((bank & 0x7F) >= 0x70 && (bank & 0x7F) < 0x7E && a < 0x8000)
+            sram[(((bank & 0x0F) << 15) | a) % sram.size()] = value;
+    } else if ((bank & 0x7F) >= 0x20 && (bank & 0x7F) < 0x40 && a >= 0x6000 && a < 0x8000) {
+        sram[((((bank & 0x1F) << 13) | (a - 0x6000))) % sram.size()] = value;
+    }
+}
+
+void SNESCartridge::serialize(StateIO& s)
+{
+    if (!sram.empty()) s.bytes(sram.data(), sram.size());
+}

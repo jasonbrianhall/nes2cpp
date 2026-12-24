@@ -1,0 +1,151 @@
+# snes2cpp: the Makefile's rules for SNES ROMs (.sfc / .smc). The top
+# Makefile includes this instead of its NES rules when ROM is one:
+#
+#   make ROM=game.sfc                 Linux/macOS (SDL2)     -> build/game/game
+#   make run ROM=game.sfc
+#   make windows ROM=game.sfc         Windows, one .exe (MinGW-w64, static SDL2)
+#   make trace ROM=game.sfc           play with every instruction interpreted: all
+#                                     the ROM code it runs goes into the code record
+#   make ROM=game.sfc SNES_OPT=2      optimize the generated code harder (slower build)
+#
+# snes/converter/snes2cpp.py finds the 65C816 code and writes one C++ function per
+# part of each bank (gen/SnesBank*.cpp); the runtime in snes/runtime is WarpSNES's
+# SNES (from WarpNES) running that code. Code the converter didn't find runs on the
+# interpreter and is logged to ~/.config/nes2cpp/<program>.trace, which the next
+# build reads (as for NES games), so playing and building again translates more.
+# Files compile in parallel and are kept in build/.objcache (tools/build.py), so a
+# rebuild only compiles the parts that changed.
+
+GAME     := $(basename $(notdir $(ROM)))
+NAME     ?= $(GAME)
+TITLE    ?= $(NAME)
+BIN_NAME := $(shell printf '%s' $(call sq,$(NAME)) | tr ' ' '_' | tr -cd 'A-Za-z0-9_.-')
+OUT      := $(BUILD)/$(GAME)
+GEN      := $(OUT)/snes-gen
+ROMDATA  := $(OUT)/rom_data_$(BIN_NAME).cpp
+BIN      := $(OUT)/$(BIN_NAME)
+TRACE    ?= $(basename $(ROM)).trace
+PLAY_LIST := $(OUT)/play-traces.txt
+OBJCACHE ?= $(BUILD)/.objcache
+CXX      ?= g++
+# (SNES2CPP_STATS: count translated instructions too, for --stats and the
+# line the program prints when it closes)
+SNES_CXXFLAGS ?= -O2 -std=c++17 -Wall -Wno-unused-label -Wno-unused-variable -DSNES2CPP_STATS
+# GCC optimization level of the generated code (1, 2, s; build: the flags above)
+SNES_OPT ?= 1
+SDL_CFLAGS  := $(shell sdl2-config --cflags 2>/dev/null)
+SDL_LIBS    := $(shell sdl2-config --libs 2>/dev/null)
+SNES_SRC := $(wildcard snes/runtime/*.cpp)
+SNES_HDR := $(wildcard snes/runtime/*.hpp)
+TITLE_STAMP := $(OUT)/.title
+TOOLS    := $(CURDIR)/.tools
+
+.PHONY: all run windows trace check-rom clean distclean FORCE dos dos-run fuzz asm tbl builder builder-cli
+
+all: check-rom $(BIN)
+
+check-rom:
+	@test -n "$(ROM)" || (echo "usage: make ROM=path/to/game.sfc [NAME=name] [TITLE=\"Window title\"]" && exit 1)
+
+FORCE:
+$(TITLE_STAMP): FORCE
+	@mkdir -p $(OUT)
+	@printf '%s' $(call sq,$(TITLE)) | cmp -s - $@ 2>/dev/null || printf '%s' $(call sq,$(TITLE)) > $@
+$(PLAY_LIST): FORCE
+	@$(PYTHON) tools/playtraces.py $(call sq,$(BIN_NAME)) --stamp $@
+OPT_STAMP := $(OUT)/.snes-opt
+$(OPT_STAMP): FORCE
+	@mkdir -p $(OUT)
+	@printf '%s' '$(SNES_OPT)' | cmp -s - $@ 2>/dev/null || printf '%s' '$(SNES_OPT)' > $@
+
+$(GEN)/SnesGame.cpp: $(ROM) $(wildcard $(TRACE)) $(PLAY_LIST) $(OPT_STAMP) $(wildcard snes/converter/*.py)
+	@mkdir -p $(GEN)
+	$(PYTHON) snes/converter/snes2cpp.py $(ROM) $(GEN) $(foreach t,$(wildcard $(TRACE)),--trace $(t)) \
+	    --trace-list $(PLAY_LIST) --opt $(SNES_OPT) > $(OUT)/convert.log || { cat $(OUT)/convert.log; exit 1; }
+	@cat $(OUT)/convert.log
+
+$(ROMDATA): $(ROM) snes/tools/sfc2cpp.py $(TITLE_STAMP)
+	@mkdir -p $(OUT)
+	$(PYTHON) snes/tools/sfc2cpp.py $(ROM) $(call sq,$(TITLE)) $@
+
+$(BIN): $(GEN)/SnesGame.cpp $(ROMDATA) $(SNES_SRC) $(SNES_HDR)
+	@test -n "$(SDL_LIBS)" || (echo "SDL2 not found (sdl2-config). Install libsdl2-dev / brew install sdl2." && exit 1)
+	$(PYTHON) tools/build.py --cxx=$(call sq,$(CXX)) --cxxflags=$(call sq,$(SNES_CXXFLAGS)) \
+	    --cflags=$(call sq,$(SDL_CFLAGS)) -I snes/runtime -I $(GEN) --libs=$(call sq,$(SDL_LIBS) -lpthread) \
+	    --cache $(OBJCACHE) -o $@ $(SNES_SRC) $(GEN)/*.cpp $(ROMDATA)
+	@echo "built $@ (ROM built in; run it directly)"
+
+run: all
+	$(BIN)
+
+# Every instruction interpreted, so every piece of ROM code the game runs is
+# logged (~/.config/nes2cpp/<program>.trace), not only what has no translation
+trace: all
+	$(BIN) --interpret $(ARGS)
+
+# ---------------------------------------------------------------- Windows (MinGW-w64, static)
+# As for NES games (see the Makefile): native under MSYS2, or cross from
+# Linux with SDL2's MinGW release fetched into .tools/.
+ifeq ($(OS),Windows_NT)
+WIN_CXX     ?= g++
+WIN_WINDRES ?= windres
+else
+WIN_CXX     ?= $(firstword $(shell command -v x86_64-w64-mingw32-g++-posix x86_64-w64-mingw32-g++ 2>/dev/null) x86_64-w64-mingw32-g++)
+WIN_WINDRES ?= x86_64-w64-mingw32-windres
+endif
+WIN_SDL2_VERSION ?= 2.30.10
+WIN_SDL2_DIR := $(TOOLS)/SDL2-$(WIN_SDL2_VERSION)/x86_64-w64-mingw32
+WIN_SDL2    ?= $(if $(filter Windows_NT,$(OS)),,$(WIN_SDL2_DIR))
+WIN_SDL_CFLAGS = $(if $(WIN_SDL2),-I$(WIN_SDL2)/include -I$(WIN_SDL2)/include/SDL2 -Dmain=SDL_main,$(shell sdl2-config --cflags))
+WIN_SDL_LIBS   = $(if $(WIN_SDL2),-L$(WIN_SDL2)/lib -lmingw32 -lSDL2main -lSDL2 \
+    -lm -ldinput8 -ldxguid -ldxerr8 -luser32 -lgdi32 -lwinmm -limm32 -lole32 -loleaut32 \
+    -lshell32 -lsetupapi -lversion -luuid,$(filter-out -mwindows,$(shell sdl2-config --static-libs)))
+WIN_LDFLAGS  := -s -static -static-libgcc -static-libstdc++ $(if $(WINCONSOLE),-mconsole,-mwindows) \
+    -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va
+WIN_OUT  := $(OUT)/windows
+WIN_EXE  := $(WIN_OUT)/$(BIN_NAME).exe
+WIN_RC   := $(WIN_OUT)/$(BIN_NAME).rc
+WIN_RES  := $(WIN_OUT)/$(BIN_NAME).res.o
+ICON     ?=
+
+windows: check-rom $(WIN_EXE)
+
+$(WIN_SDL2_DIR)/lib/libSDL2.a:
+	@mkdir -p $(TOOLS)
+	@echo "fetching SDL2 $(WIN_SDL2_VERSION) for MinGW into .tools/ (one time)"
+	curl -sSfL -o $(TOOLS)/SDL2-mingw.tar.gz \
+	    https://github.com/libsdl-org/SDL/releases/download/release-$(WIN_SDL2_VERSION)/SDL2-devel-$(WIN_SDL2_VERSION)-mingw.tar.gz
+	tar xzf $(TOOLS)/SDL2-mingw.tar.gz -C $(TOOLS)
+	rm -f $(TOOLS)/SDL2-mingw.tar.gz
+	@touch $@
+
+$(WIN_RES): $(TITLE_STAMP) tools/winres.py $(ICON)
+	@mkdir -p $(WIN_OUT)
+	$(PYTHON) tools/winres.py $(WIN_RC) $(call sq,$(TITLE)) $(call sq,$(BIN_NAME).exe) $(call sq,$(ICON))
+	$(WIN_WINDRES) $(WIN_RC) -O coff -o $@
+
+$(WIN_EXE): $(GEN)/SnesGame.cpp $(ROMDATA) $(SNES_SRC) $(SNES_HDR) $(WIN_RES) \
+            $(if $(filter $(WIN_SDL2_DIR),$(WIN_SDL2)),$(WIN_SDL2_DIR)/lib/libSDL2.a)
+	@command -v $(firstword $(WIN_CXX)) >/dev/null 2>&1 || { \
+	    echo "MinGW-w64 not found ($(WIN_CXX)). On Linux: apt install g++-mingw-w64-x86-64-posix;"; \
+	    echo "on Windows: MSYS2 with pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2."; exit 1; }
+	@mkdir -p $(WIN_OUT)
+	$(PYTHON) tools/build.py --cxx=$(call sq,$(WIN_CXX)) --cxxflags=$(call sq,$(SNES_CXXFLAGS)) \
+	    --cflags=$(call sq,$(WIN_SDL_CFLAGS)) -I snes/runtime -I $(GEN) --obj $(WIN_RES) \
+	    --ldflags=$(call sq,$(WIN_LDFLAGS)) --libs=$(call sq,$(WIN_SDL_LIBS)) \
+	    --cache $(OBJCACHE) -o $@ $(SNES_SRC) $(GEN)/*.cpp $(ROMDATA)
+	@echo "built $@ (one file: ROM built in, no DLLs needed)"
+
+# ---------------------------------------------------------------- not for SNES games (yet)
+dos dos-run fuzz asm tbl:
+	@echo "make $@ is for NES games only so far; SNES games build with make, make windows and make trace"
+	@exit 1
+
+builder builder-cli:
+	@$(MAKE) --no-print-directory $@ ROM=
+
+clean:
+	rm -rf $(BUILD)
+
+distclean: clean
+	rm -rf $(TOOLS)

@@ -1,0 +1,59 @@
+#ifndef SNES_CARTRIDGE_HPP
+#define SNES_CARTRIDGE_HPP
+
+/*
+ * A SNES cartridge: the ROM image (.sfc/.smc, a 512-byte copier header is
+ * dropped), its internal header, and where ROM and battery RAM (SRAM) sit in
+ * the 24-bit address space.
+ *
+ * Mapping covered so far: LoROM, HiROM and ExHiROM, with SRAM. Coprocessor
+ * boards (DSP-1, SuperFX, SA-1, S-DD1, ...) are not; they get their own
+ * classes later and plug in through read()/write() here.
+ */
+
+#include <cstdint>
+#include <string>
+#include <vector>
+#include "StateIO.hpp"
+
+class SNESCartridge
+{
+public:
+    enum Mapping { LOROM, HIROM, EXHIROM };
+
+    bool load(const std::string& filename);
+    bool loadData(const uint8_t* data, size_t size);   // snes2cpp: the ROM built into the program
+    void unload();
+    bool loaded() const { return !rom.empty(); }
+
+    // Read/write in cartridge space. mapped: false when the address isn't
+    // the cartridge's (the bus then returns open bus).
+    uint8_t read(uint32_t addr, bool& mapped) const;
+    void write(uint32_t addr, uint8_t value);
+
+    const std::string& title() const { return name; }
+    Mapping mapping() const { return map; }
+    bool fastROM() const { return fast; }
+    bool pal() const { return isPAL; }
+    uint32_t romSize() const { return (uint32_t)rom.size(); }
+    uint32_t sramSize() const { return (uint32_t)sram.size(); }
+    uint8_t* sramData() { return sram.empty() ? nullptr : sram.data(); }
+    const std::vector<uint8_t>& romData() const { return rom; }
+    uint16_t resetVector() const;
+
+    void serialize(StateIO& s);
+
+private:
+    std::vector<uint8_t> rom;
+    std::vector<uint8_t> sram;
+    std::string name;
+    Mapping map = LOROM;
+    bool fast = false;
+    bool isPAL = false;
+    uint32_t headerAt = 0x7FC0;
+
+    int scoreHeader(uint32_t at) const;
+    uint8_t romAt(uint32_t offset) const;
+};
+
+#endif
