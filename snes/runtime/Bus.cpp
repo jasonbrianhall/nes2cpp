@@ -223,6 +223,8 @@ void SNESBus::startVBlank()
     if (nmitimen & 0x01) {   // joypad auto-read: about 3 lines, $4212 bit 0 meanwhile
         joy[0] = pad1.bits();
         joy[1] = pad2.bits();
+        pad1.autoRead();
+        pad2.autoRead();
         joy[2] = joy[3] = 0;
         autoReadBusy = true;
     }

@@ -66,6 +66,11 @@ public:
 
     // Serial port ($4016 strobe, $4016/$4017 data bit 0)
     void strobe(bool on) { latching = on; if (on) shift = held; }
+    // The joypad auto-read latches the pad and clocks its 16 bits out, so a
+    // read of $4016/$4017 after it gets the 1s a standard pad shifts in after
+    // its buttons (games check that bit to see whether a pad is plugged in:
+    // Super Mario All-Stars reads pad 2 for player 1 when it reads 0)
+    void autoRead() { latching = false; shift = 0xFFFF; }
     uint8_t serialBit()
     {
         if (latching) shift = held;
