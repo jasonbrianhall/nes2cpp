@@ -26,6 +26,13 @@
 //                              recorded anyway, to <config>/<game>-sessions/, unless
 //                              built with NES2CPP_NO_SESSIONS)
 //
+// SNES games (SNES2CPP) take the same options; their movies are .snesmovie
+// files (Movie.hpp), and --press also knows X, Y, L and R. A --headless run
+// with no output file (--headless N --shot ... --hash) is snes2cpp's test run
+// (SnesTests.cpp) instead. --interpret, or NES2CPP_TRACE set (make fuzz's
+// runs), runs every instruction on the interpreter, so all the code it runs
+// is logged.
+//
 // NES2CPP_NO_SESSIONS: don't record every session to <config>/<game>-sessions/
 // (only --record records). The builder sets it unless "Record every session"
 // is on: the sessions are only useful as starting points for tools/fuzz.py.
@@ -97,8 +104,15 @@ extern const char kGameTitle[];
 extern const char kRomName[];       // the ROM's file name (kGameTitle can be any TITLE)
 extern const char kRomSha256[];     // SHA-256 of the ROM after its iNES header (Sha256.hpp romSha256)
 
+#ifdef SNES2CPP
+// (SnesHostEngine::setButtons()'s layout)
+enum Button : uint16_t { BTN_A = 0x8000, BTN_B = 0x4000, BTN_SELECT = 0x2000, BTN_START = 0x1000,
+                         BTN_UP = 0x0800, BTN_DOWN = 0x0400, BTN_LEFT = 0x0200, BTN_RIGHT = 0x0100,
+                         BTN_X = 0x0080, BTN_Y = 0x0040, BTN_L = 0x0020, BTN_R = 0x0010 };
+#else
 enum Button : uint8_t { BTN_A = 0x80, BTN_B = 0x40, BTN_SELECT = 0x20, BTN_START = 0x10,
                         BTN_UP = 0x08, BTN_DOWN = 0x04, BTN_LEFT = 0x02, BTN_RIGHT = 0x01 };
+#endif
 
 static const int SAMPLE_RATE = 44100;
 #ifdef SNES2CPP
@@ -251,14 +265,16 @@ static std::string playTracePath(const std::string& dir, const std::string& name
 #endif
 }
 
-// This session's movie: <dir><program>-sessions/<date>-<time>.fm2, one per
-// session, for --movie and tools/fuzz.py. (Not on DOS: no disk writes nobody
-// asked for there; --record still records. Nor with NES2CPP_NO_SESSIONS.)
+// This session's movie: <dir><program>-sessions/<date>-<time>.fm2 (SNES
+// games: .snesmovie), one per session, for --movie and tools/fuzz.py. (Not
+// on DOS: no disk writes nobody asked for there; --record still records. Nor
+// with NES2CPP_NO_SESSIONS.)
 #if !defined(__DJGPP__) && !defined(NES2CPP_NO_SESSIONS)
 static std::string sessionMoviePath(const std::string& dir, const std::string& name)
 {
     std::string folder = dir + name + "-sessions";
     if (!makeDir(folder)) return std::string();
+    const std::string ext = Movie::extension();
     char stamp[32], old[32];
     std::time_t now = std::time(nullptr), monthAgo = now - 30 * 24 * 3600;
     std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
@@ -271,21 +287,22 @@ static std::string sessionMoviePath(const std::string& dir, const std::string& n
         while (dirent* e = readdir(d))
         {
             std::string f = e->d_name;
-            if (f.size() == 19 && f.compare(15, 4, ".fm2") == 0 && f.compare(0, 15, old) < 0)
+            if (f.size() == 15 + ext.size() && f.compare(15, ext.size(), ext) == 0 && f.compare(0, 15, old) < 0)
                 expired.push_back(folder + "/" + f);
         }
         closedir(d);
         for (const auto& f : expired) std::remove(f.c_str());
     }
-    return folder + "/" + stamp + ".fm2";
+    return folder + "/" + stamp + ext;
 }
 #endif
 
 // The recording up to a save state, kept next to it: <dir><program><slot>.fm2
+// (SNES games: .snesmovie)
 static std::string stateMoviePath(const std::string& dir, const std::string& name, int slot)
 {
     std::string p = statePath(dir, name, slot);
-    return p.substr(0, p.size() - 4) + (p.compare(p.size() - 4, 4, ".SAV") == 0 ? ".FM2" : ".fm2");
+    return p.substr(0, p.size() - 4) + (p.compare(p.size() - 4, 4, ".SAV") == 0 ? ".FM2" : Movie::extension());
 }
 
 static void writePPM(const char* path, const uint32_t* fb)
@@ -301,10 +318,10 @@ static void writePPM(const char* path, const uint32_t* fb)
     std::fclose(f);
 }
 
-// "START" or "RIGHT+A"
-static uint8_t parseButtons(const std::string& s)
+// "START" or "RIGHT+A" (SNES games: X, Y, L and R too)
+static PadBits parseButtons(const std::string& s)
 {
-    uint8_t b = 0;
+    PadBits b = 0;
     size_t start = 0;
     for (;;)
     {
@@ -318,13 +335,19 @@ static uint8_t parseButtons(const std::string& s)
         else if (name == "DOWN") b |= BTN_DOWN;
         else if (name == "LEFT") b |= BTN_LEFT;
         else if (name == "RIGHT") b |= BTN_RIGHT;
+#ifdef SNES2CPP
+        else if (name == "X") b |= BTN_X;
+        else if (name == "Y") b |= BTN_Y;
+        else if (name == "L") b |= BTN_L;
+        else if (name == "R") b |= BTN_R;
+#endif
         if (end == std::string::npos) break;
         start = end + 1;
     }
     return b;
 }
 
-struct Press { unsigned long long from, to; uint8_t buttons; };
+struct Press { unsigned long long from, to; PadBits buttons; };
 
 #ifdef NES2CPP_STANDALONE
 // The cartridge from GameRom.cpp, laid out as an iNES image for the Engine:
@@ -361,6 +384,38 @@ static int runHeadless(Engine& engine, unsigned long long frames, const char* ou
     }
     bool loaded = !loadFile, saveAsked = false;
     std::vector<int16_t> sound;                       // --wav: the whole run's audio
+    // The buttons for the frame after frame f: --press, or the movie's
+    auto buttonsAfter = [&](uint64_t f, PadBits& b, PadBits& b1) {
+        b = b1 = 0;
+        for (const Press& p : presses)
+            if (f >= p.from && f <= p.to) b |= p.buttons;
+        if (movie && f < movie->frames())
+        {
+            b = movie->buttons(f, 0);
+            b1 = movie->buttons(f, 1);
+        }
+    };
+#ifdef SNES2CPP
+    // SNES games load the state before the first frame: the pads' buttons are
+    // part of it, so the frame after it gets the movie's buttons for that
+    // frame, as it does when the movie plays from power-on (make fuzz's runs
+    // must play the same either way)
+    if (loadFile)
+    {
+        std::vector<uint8_t> data;
+        if (!tryReadFile(loadFile, data)) { std::fprintf(stderr, "cannot open %s\n", loadFile); return 1; }
+        if (!engine.core.loadState(data))
+        {
+            std::fprintf(stderr, "%s: not a save state of this game (or from another version of it)\n", loadFile);
+            return 1;
+        }
+        loaded = true;
+        PadBits b, b1;
+        buttonsAfter(engine.frameCount(), b, b1);
+        engine.setButtons(0, b);
+        engine.setButtons(1, b1);
+    }
+#endif
     engine.onFrame = [&]() {
         if (!loaded)
         {
@@ -397,15 +452,9 @@ static int runHeadless(Engine& engine, unsigned long long frames, const char* ou
                 engine.requestSaveState();
             }
         }
-        uint8_t b = 0, b1 = 0;
-        for (const Press& p : presses)
-            if (engine.frameCount() >= p.from && engine.frameCount() <= p.to) b |= p.buttons;
         uint64_t f = engine.frameCount();
-        if (movie && f < movie->frames())
-        {
-            b = movie->buttons(f, 0);
-            b1 = movie->buttons(f, 1);
-        }
+        PadBits b, b1;
+        buttonsAfter(f, b, b1);
         engine.setButtons(0, b);
         engine.setButtons(1, b1);
         if (wavFile) sound.insert(sound.end(), engine.audio().begin(), engine.audio().end());
@@ -1699,24 +1748,22 @@ int main(int argc, char** argv)
     _crt0_startup_flags |= _CRT0_FLAG_PRESERVE_FILENAME_CASE;
 #endif
 #ifdef SNES2CPP
-    // SNES games: test runs (--headless and its options) are SnesTests.cpp's;
-    // --interpret plays with every instruction interpreted (make trace)
-    bool interpretAll = false;
+    // SNES games: test runs (--headless N with no output file, and its
+    // options) are SnesTests.cpp's; --headless N out.ppm is the same run as
+    // NES games' (movies, --press, save states: make fuzz's). --interpret
+    // plays with every instruction interpreted (make trace), and so does a
+    // run with NES2CPP_TRACE set (make fuzz's: everything it runs is logged)
+    bool interpretAll = std::getenv("NES2CPP_TRACE") != nullptr;
     for (int k = 1; k < argc; k++)
     {
         std::string arg = argv[k];
-        if (arg == "--headless") return snesHeadlessMain(argc, argv);
+        if (arg == "--headless" && (k + 2 >= argc || argv[k + 2][0] == '-')) return snesHeadlessMain(argc, argv);
         if (arg == "--interpret") interpretAll = true;
-        if (arg == "--interpret" && Engine::standalone)
-        {
-            std::fprintf(stderr, "--interpret: this build is standalone (no interpreter)\n");
-            return 2;
-        }
-        if (arg == "--movie" || arg == "--record")
-        {
-            std::fprintf(stderr, "%s: movies are for NES games (FCEUX's .fm2)\n", argv[k]);
-            return 2;
-        }
+    }
+    if (interpretAll && Engine::standalone)
+    {
+        std::fprintf(stderr, "--interpret: this build is standalone (no interpreter)\n");
+        return 2;
     }
 #endif
 
@@ -1741,6 +1788,9 @@ int main(int argc, char** argv)
         else if (arg == "--mute") mute = true;
         else if (arg == "--no-resume") noResume = true;
         else if (arg == "--no-sprite-limit") noSpriteLimit = true;
+#ifdef SNES2CPP
+        else if (arg == "--interpret") {}
+#endif
         else if (arg == "--headless" && k + 2 < argc) { headlessFrames = std::strtoull(argv[++k], nullptr, 10); headlessOut = argv[++k]; }
         else if (arg == "--save-every" && k + 1 < argc) saveEvery = std::strtoull(argv[++k], nullptr, 10);
         else if (arg == "--save-state" && k + 1 < argc)
@@ -1765,12 +1815,17 @@ int main(int argc, char** argv)
         {
 #ifdef SNES2CPP
             std::printf("%s [--scale N] [--mute] [--no-resume] [--interpret]\n"
+                        "%s --headless FRAMES out.ppm [--press F1-F2:START+A ...] [--interpret]\n"
+                        "    [--save-state FRAME:file [--save-every N]] [--load-state file] [--wav sound.wav]\n"
                         "%s --headless FRAMES [--shot F file.png] [--hash] [--hash-every] [--press F:D:BUTTONS]\n"
                         "    [--stats] [--interpret] [--state-check F]\n"
+                        "--movie run.snesmovie: play a movie (with --headless, FRAMES 0 = its length);\n"
+                        "    code it has to interpret is logged for the next build\n"
+                        "--record run.snesmovie: record this session as a movie\n"
                         "--no-resume: start from the beginning, not where you quit last time\n"
                         "--interpret: every instruction on the interpreter (the code it runs is logged)\n"
                         "Keys: F5-F8 save state 1-4, Ctrl+F5-F8 load it, Backspace rewind, \\ back 5s, Esc menus\n",
-                        argv[0], argv[0]);
+                        argv[0], argv[0], argv[0]);
             return 0;
 #endif
             std::printf("%s [--scale N] [--mute] [--no-sprite-limit] [--no-resume]\n"
@@ -1860,6 +1915,10 @@ int main(int argc, char** argv)
             std::printf("%zu instructions and %zu pieces of code in RAM ran interpreted; logged in %s for the next build\n",
                         codeLog->added(), codeLog->ramAdded(), codeLog->file().c_str());
         }
+#endif
+#ifdef SNES2CPP
+        // (NES2CPP_TRACE: the code record of everything the run ran, make fuzz's)
+        if (codeLog && std::getenv("NES2CPP_TRACE") && codeLog->hasChanges()) codeLog->save();
 #endif
         return result;
     }

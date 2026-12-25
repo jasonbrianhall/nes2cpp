@@ -884,8 +884,8 @@ void BuilderFrame::updateState()
 
     // tools
     bool idle = !building && runningTool == Tool::None && haveRom;
-    // (SNES games: the recorder is the game itself with --interpret; fuzzing and
-    // the assembly export are for NES games)
+    // (SNES games: the recorder is the game itself with --interpret, and the
+    // fuzzer runs it the same way; the assembly export is for NES games)
     bool snes = haveRom && info.snes;
     // (a standalone SNES build keeps the ROM data the game read: graphics,
     // sound, tables and code it copies into RAM)
@@ -908,7 +908,7 @@ void BuilderFrame::updateState()
         Layout();
     }
     bool recorderOk = hostToolchainOk && fileExists(repoFile(snes ? "snes/runtime/SnesEngine.cpp" : "tools/tracer/Recorder.cpp"));
-    bool fuzzOk = !snes && recorderOk && !python.empty() && fileExists(repoFile("tools/fuzz.py"));
+    bool fuzzOk = recorderOk && !python.empty() && fileExists(repoFile("tools/fuzz.py"));
     bool asmOk = !snes && !python.empty() && fileExists(repoFile("tools/trace2asm.py"));
     traceButton->Enable(idle && recorderOk);
     traceButton->SetLabel(runningTool == Tool::Trace ? "Recording..." : "Record code...");
@@ -935,8 +935,8 @@ void BuilderFrame::updateState()
     }
     wxString note;
     if (snes && hostToolchainOk)
-        note = "SNES games: Record code plays the game with every instruction interpreted. Fuzzing and "
-               "exporting assembly are for NES games.";
+        note = "SNES games: Record code plays the game with every instruction interpreted, and so do the "
+               "fuzzer's runs. Exporting assembly is for NES games.";
     else if (!hostToolchainOk)
         note = "Recording and fuzzing need a compiler for this computer: " + W(hostToolchainError);
     else if (!fileExists(repoFile("tools/tracer/Recorder.cpp")))
@@ -1414,13 +1414,16 @@ void BuilderFrame::launchFuzz(const std::string& recorder)
     args.insert(args.end(), {repoFile("tools/fuzz.py"), "--recorder", recorder, "--name", programName(),
                              "--minutes", std::to_string(fuzzMinutes->GetValue()), "--jobs",
                              std::to_string(fuzzJobs->GetValue()), "--stop-file", fuzzStopFile});
+    // (SNES games: the game itself, with SNES movies; they have no missing
+    // targets to aim for, so it explores freely)
+    if (info.snes) args.push_back("--snes");
     std::string convertLog = joinPath(work, "convert.log");
-    if (fileExists(convertLog))
+    if (!info.snes && fileExists(convertLog))
     {
         args.push_back("--convert-log");
         args.push_back(convertLog);
     }
-    else
+    else if (!info.snes)
         appendLog("No build yet, so there are no missing targets to aim for: fuzzing explores freely.\n");
     if (fuzzVerify->GetValue()) args.push_back("--verify");
     if (startTool(Tool::Fuzz, args, {{"PYTHONUNBUFFERED", "1"}, {"PYTHONIOENCODING", "utf-8"}}, true))

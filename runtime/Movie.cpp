@@ -1,5 +1,6 @@
 #include "Movie.hpp"
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -112,7 +113,26 @@ uint8_t gamepadBinary(uint8_t v)
         if (v & (1 << k)) b |= (uint8_t)(0x80 >> k);
     return b;
 }
+
+// SNES pad field "UDLRsSYBXAlr" (BizHawk's order): character k pressed ->
+// kSnesBits[k] of SnesHostEngine::setButtons()'s layout (A $8000 B Select
+// Start Up Down Left Right X Y L R $0010)
+const char kSnesNames[] = "UDLRsSYBXAlr";
+const uint16_t kSnesBits[12] = {0x0800, 0x0400, 0x0200, 0x0100, 0x2000, 0x1000,
+                                0x0040, 0x4000, 0x0080, 0x8000, 0x0020, 0x0010};
+
+uint16_t snesPadText(const std::string& f)
+{
+    uint16_t b = 0;
+    for (int k = 0; k < 12 && k < (int)f.size(); k++)
+        if (f[k] != ' ' && f[k] != '.') b |= kSnesBits[k];
+    return b;
+}
 } // namespace
+
+#ifdef SNES2CPP
+extern const char kRomSha256[];     // the built-in ROM's (rom_data_*.cpp)
+#endif
 
 namespace
 {
@@ -159,6 +179,9 @@ bool Movie::load(const std::string& path, std::string& error)
     }
     else { error = "cannot open " + path; return false; }
 
+#ifdef SNES2CPP
+    return loadSnes(data, error);
+#endif
     // Header: "key value" lines up to the first line that starts with '|'
     int port[2] = {1, 0};
     bool binary = false, fourscore = false;
@@ -237,7 +260,69 @@ bool Movie::load(const std::string& path, std::string& error)
     return true;
 }
 
-uint8_t Movie::buttons(size_t frame, int pad) const
+// A SNES movie (.snesmovie, see Movie.hpp): FM2's text layout, 12-button pads
+bool Movie::loadSnes(const std::vector<uint8_t>& data, std::string& error)
+{
+    size_t pos = 0;
+    bool first = true;
+    while (pos < data.size() && data[pos] != '|')
+    {
+        size_t end = pos;
+        while (end < data.size() && data[end] != '\n') end++;
+        std::string line(data.begin() + (long)pos, data.begin() + (long)end);
+        pos = end < data.size() ? end + 1 : end;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (line.empty()) continue;
+        if (first)
+        {
+            first = false;
+            if (line.compare(0, 15, "snes2cpp movie ") != 0)
+            {
+                error = line.compare(0, 8, "version ") == 0 ? "an FCEUX movie (.fm2) is for NES games"
+                                                            : "not a snes2cpp movie (.snesmovie)";
+                return false;
+            }
+            continue;
+        }
+        size_t sp = line.find(' ');
+        std::string key = line.substr(0, sp), value = sp == std::string::npos ? "" : line.substr(sp + 1);
+        if (key == "palFlag") pal = std::atoi(value.c_str()) != 0;
+        else if (key == "rerecordCount") rerecords = std::atol(value.c_str());
+        else if (key == "romFilename") romFilename = value;
+        else if (key == "romSha256") checksum = value;
+        else if (key == "comment" && value.compare(0, 7, "author ") == 0) author = value.substr(7);
+        else if (key == "batteryRam") battery = hexDecode(value);
+    }
+    if (first) { error = "not a snes2cpp movie (.snesmovie)"; return false; }
+    pads.clear();
+    while (pos < data.size())
+    {
+        size_t end = pos;
+        while (end < data.size() && data[end] != '\n') end++;
+        std::string line(data.begin() + (long)pos, data.begin() + (long)end);
+        pos = end < data.size() ? end + 1 : end;
+        if (line.empty() || line[0] != '|') continue;
+        std::vector<std::string> field;
+        size_t a = 1;
+        for (size_t b; (b = line.find('|', a)) != std::string::npos; a = b + 1) field.push_back(line.substr(a, b - a));
+        if (field.size() < 2) continue;
+        Frame fr{{snesPadText(field[1]), field.size() > 2 ? snesPadText(field[2]) : (uint16_t)0},
+                 (uint8_t)std::atoi(field[0].c_str())};
+        pads.push_back(fr);
+    }
+    return true;
+}
+
+const char* Movie::extension()
+{
+#ifdef SNES2CPP
+    return ".snesmovie";
+#else
+    return ".fm2";
+#endif
+}
+
+uint16_t Movie::buttons(size_t frame, int pad) const
 {
     return frame < pads.size() ? pads[frame].pad[pad & 1] : 0;
 }
@@ -249,6 +334,14 @@ bool Movie::resetAt(size_t frame) const
 
 int Movie::checksumMatches(const std::vector<uint8_t>& ines) const
 {
+#ifdef SNES2CPP
+    (void)ines;
+    if (checksum.size() != 64) return -1;
+    std::string a = checksum, b = kRomSha256;
+    for (char& c : a) c = (char)std::tolower((unsigned char)c);
+    for (char& c : b) c = (char)std::tolower((unsigned char)c);
+    return a == b ? 1 : 0;
+#endif
     std::vector<uint8_t> want;
     if (checksum.compare(0, 7, "base64:") == 0) want = base64Decode(checksum.substr(7));
     else if (checksum.compare(0, 2, "0x") == 0) want = hexDecode(checksum.substr(2));
@@ -259,12 +352,16 @@ int Movie::checksumMatches(const std::vector<uint8_t>& ines) const
 
 std::string Movie::checksumOf(const std::vector<uint8_t>& ines)
 {
+#ifdef SNES2CPP
+    (void)ines;
+    return kRomSha256;
+#endif
     std::vector<uint8_t> md5 = romMd5(ines);
     return md5.empty() ? std::string() : "base64:" + base64Encode(md5);
 }
 
 // ---------------------------------------------------------------- recording
-void MovieRecorder::frame(uint64_t f, uint8_t pad0, uint8_t pad1)
+void MovieRecorder::frame(uint64_t f, uint16_t pad0, uint16_t pad1)
 {
     lines.resize((size_t)f, Movie::Frame{{0, 0}, 0});
     lines.push_back(Movie::Frame{{pad0, pad1}, 0});
@@ -285,11 +382,18 @@ void MovieRecorder::continueFrom(const Movie& movie)
 
 bool MovieRecorder::save(const std::string& path, std::string& error) const
 {
+#ifdef SNES2CPP
+    std::string text = "snes2cpp movie 1\nrerecordCount " + std::to_string(rerecords) +
+                       "\npalFlag 0\nromFilename " + romFilename + "\n";
+    if (!romChecksum.empty()) text += "romSha256 " + romChecksum + "\n";
+    text += "comment author nes2cpp\n";
+#else
     std::string text = "version 3\nemuVersion 22020\nrerecordCount " + std::to_string(rerecords) +
                        "\npalFlag 0\nromFilename " + romFilename + "\n";
     if (!romChecksum.empty()) text += "romChecksum " + romChecksum + "\n";
     text += "guid 00000000-0000-0000-0000-000000000000\nfourscore 0\nmicrophone 0\nport0 1\nport1 1\n"
             "port2 0\nFDS 0\nNewPPU 0\ncomment author nes2cpp\n";
+#endif
     if (!battery.empty())
     {
         text += "batteryRam ";
@@ -297,6 +401,19 @@ bool MovieRecorder::save(const std::string& path, std::string& error) const
         for (uint8_t b : battery) { text += hex[b >> 4]; text += hex[b & 15]; }
         text += "\n";
     }
+#ifdef SNES2CPP
+    // |commands|UDLRsSYBXAlr|UDLRsSYBXAlr|
+    for (const Movie::Frame& fr : lines)
+    {
+        text += "|" + std::to_string(fr.commands) + "|";
+        for (int p = 0; p < 2; p++)
+        {
+            for (int k = 0; k < 12; k++) text += fr.pad[p] & kSnesBits[k] ? kSnesNames[k] : '.';
+            text += "|";
+        }
+        text += "\n";
+    }
+#else
     // |commands|RLDUTSBA|RLDUTSBA||  (character k: bit k of the setButtons() layout)
     static const char* names = "RLDUTSBA";
     for (const Movie::Frame& fr : lines)
@@ -309,6 +426,7 @@ bool MovieRecorder::save(const std::string& path, std::string& error) const
         }
         text += "|\n";
     }
+#endif
     FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) { error = "cannot write " + path; return false; }
     bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();

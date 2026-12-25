@@ -311,7 +311,8 @@ do, without make:
   whichever target is chosen) and runs it: play, then Alt+X. Everything it ran
   goes into `game.trace` next to the ROM, which the next build uses.
 - **Fuzz** runs `tools/fuzz.py` with that recorder for the minutes and jobs set
-  beside it, aiming at what the last build's `convert.log` lists as missing. Its
+  beside it, aiming at what the last build's `convert.log` lists as missing
+  (SNES games: the game itself, everything interpreted, with no targets). Its
   progress shows under Details; **Stop fuzzing** lets the running runs finish
   and saves. What it reached (`<name>.fuzz.trace`) appears in the record list
   and the next build translates it.
@@ -370,6 +371,10 @@ Results go to the data directory and are kept, so running it again goes on
 where it left off: `<program>.fuzz.trace` (read by make and the builder, like
 the play trace) and `<program>-fuzz/`, with `targets/$XXXX.fm2`, a movie that
 reaches each target (`--movie` plays it in any build).
+
+SNES games fuzz the same way (`make fuzz ROM=game.sfc`, or the builder's
+Fuzz button), with their own movies (`.snesmovie`) and no targets list: see
+[snes/README.md](snes/README.md#fuzzing).
 
 ## Movies (.fm2)
 

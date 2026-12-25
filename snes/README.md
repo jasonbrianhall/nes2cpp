@@ -12,6 +12,7 @@ make ROM=game.sfc                  # -> build/game/game (SDL2)
 make run ROM=game.sfc
 make windows ROM=game.sfc          # -> build/game/windows/game.exe (MinGW-w64, no DLLs)
 make trace ROM=game.sfc            # play with everything interpreted: all the ROM code it runs is logged
+make fuzz ROM=game.sfc             # play it with generated input to reach more code (see Fuzzing)
 make ROM=game.sfc SNES_OPT=2       # optimize the generated code harder (slower to build)
 make ROM=game.sfc STANDALONE=1     # no interpreter in the program (see Standalone builds)
 make example-snes                  # the bundled demo (examples/snes_hello)
@@ -22,8 +23,8 @@ make snes-check                    # build, play and build again the test ROMs (
 The builder takes SNES games too: open or drop a `.sfc` / `.smc` file in
 `nes2cpp-builder`, or `nes2cpp build game.sfc -o game` on a command line
 (the builder has its own C++ port of the converter, which `make snes-check`
-compares with the Python one). Its Record and Build again buttons work as
-for NES games; the 6502 Tools (fuzz, trace2asm) are NES only.
+compares with the Python one). Its Record, Fuzz and Build again buttons work
+as for NES games; Export assembly (trace2asm) is NES only.
 
 What it takes so far: LoROM, HiROM and ExHiROM cartridges with or without
 battery RAM, and of the enhancement chips the DSP-1 (Super Mario Kart, Pilotwings,
@@ -57,6 +58,49 @@ SHA-256 of the ROM it was made with; records of other ROMs are left out.
 `R` lines are code in RAM (below) and `D` lines the ROM data the game read
 (for standalone builds).
 `TRACE=file` adds more records, as for NES games.
+
+## Fuzzing
+
+`make fuzz ROM=game.sfc [MINUTES=10] [JOBS=4] [FUZZFLAGS=--verify]` does
+for SNES games what it does for NES games (see the main README): it runs the
+game's own program headless, many at once, with every instruction
+interpreted, each run playing generated input (forward, Y to run, B to jump,
+the other buttons now and then, B with left or right to steer) from power-on
+or from a save state an earlier run ended with. A run that reaches new code
+joins the pool later runs start from, and every state comes with the movie
+from power-on that led to it, so nothing is put in memory that the pad
+didn't do (`--verify` replays each find from power-on to make sure).
+
+What the runs reach goes to `~/.config/nes2cpp/<program>.fuzz.trace` (with
+the ROM data they read, for standalone builds), which the next `make` reads
+with the play record; `<program>-fuzz/` keeps the pool, so running it again
+goes on from there. Unlike NES games there's no list of missing targets to
+aim for: the runs simply go after whatever is new.
+
+**Play the game for a while first.** Every session you play in a `make`
+build is recorded as a movie, `~/.config/nes2cpp/<program>-sessions/<date>-<time>.snesmovie`
+(kept 30 days; builder builds only with "Record every session"), and the
+fuzzer starts from a save state every 10 seconds along each one. Without
+them it gets about as far as generated input gets from power-on.
+
+## Movies (.snesmovie)
+
+```sh
+build/game/game --movie run.snesmovie                       # watch it; then the pads are yours
+build/game/game --headless 0 end.ppm --movie run.snesmovie  # without a window (0 frames: its length)
+build/game/game --record run.snesmovie                      # record this session to a file
+make trace ROM=game.sfc ARGS="--headless 0 x.ppm --movie run.snesmovie"   # a code record of all of it
+```
+
+The format is FM2's text layout with a SNES pad: a header that starts
+`snes2cpp movie 1` (the ROM by its SHA-256, `batteryRam` the SRAM it
+started with), then a line a frame, `|0|UDLRsSYBXAlr|UDLRsSYBXAlr|` for both
+pads in BizHawk's button order (`s` Select, `S` Start, `l`/`r` the
+shoulders, `.` not pressed; 1 in the first field is the Reset button). Save
+states keep the recording up to them, as for NES games. The same headless
+run takes `--press F1-F2:START+A` (`X`, `Y`, `L` and `R` too),
+`--save-state FRAME:file [--save-every N]`, `--load-state file` and
+`--wav file`: these are what the fuzzer uses.
 
 ## How it works
 
@@ -197,11 +241,14 @@ between frames, so they work across builds and with `--interpret`.
 
 ## Program options
 
-`game [--scale N] [--mute] [--no-resume] [--interpret]` (`--no-resume`:
-start from power-on, not where the last session quit), and for tests `game --headless N
-[--shot F file.png] [--hash] [--hash-every] [--press F:D:BUTTONS] [--stats]
-[--state-check F] [--interpret]` (buttons: `A B X Y L R`, `E` Select, `S`
-Start, `^ v < >` the D-pad).
+`game [--scale N] [--mute] [--no-resume] [--interpret] [--movie FILE] [--record FILE]`
+(`--no-resume`: start from power-on, not where the last session quit), the
+headless run of Movies above (`game --headless N out.ppm ...`), and for tests
+`game --headless N [--shot F file.png] [--hash] [--hash-every]
+[--press F:D:BUTTONS] [--stats] [--state-check F] [--interpret]` (a
+`--headless N` with no output file; buttons: `A B X Y L R`, `E` Select, `S`
+Start, `^ v < >` the D-pad). With `NES2CPP_TRACE=file` set, the program
+interprets everything and writes its code record there (the fuzzer's runs).
 
 The window is nes2cpp's front end, the same as for NES games: Esc opens the
 menus (Input for both pads' keys and buttons on two pages, Video, Sound,
@@ -221,8 +268,7 @@ turns that off. Battery RAM is kept in `<program>.srm`.
 
 ## Not yet
 
-- No movies (`--record` / `--movie` say so) and no MS-DOS build (`make dos`
-  says so).
+- No MS-DOS build (`make dos` says so), and no `make asm`.
 - Enhancement chips other than the DSP-1; the WarpSNES limits (no interlace, a line is drawn whole
   at H = 276) apply.
 - Code in RAM is only translated in its own bank and only while it runs from

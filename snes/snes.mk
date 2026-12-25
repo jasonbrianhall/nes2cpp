@@ -6,6 +6,8 @@
 #   make windows ROM=game.sfc         Windows, one .exe (MinGW-w64, static SDL2)
 #   make trace ROM=game.sfc           play with every instruction interpreted: all
 #                                     the ROM code it runs goes into the code record
+#   make fuzz ROM=game.sfc            play it with generated input from your recorded
+#                                     sessions on, to reach more code (see below)
 #   make ROM=game.sfc SNES_OPT=2      optimize the generated code harder (slower build)
 #   make ROM=game.sfc STANDALONE=1    no ROM and no interpreter in the program (see below)
 #
@@ -33,9 +35,11 @@ CXX      ?= g++
 # line the program prints when it closes)
 SNES_CXXFLAGS ?= -O2 -std=c++17 -Wall -Wno-unused-label -Wno-unused-variable -DSNES2CPP_STATS
 # The program is nes2cpp's front end (runtime/main.cpp and its menus, rewind,
-# input and display options) built for SNES games: SNES2CPP (and no session
-# movies: those are FCEUX's NES format)
-SNES_DEFS := -DSNES2CPP -DNES2CPP_NO_SESSIONS
+# input and display options) built for SNES games: SNES2CPP. Like NES games,
+# it records every session you play as a movie (~/.config/nes2cpp/
+# <program>-sessions/*.snesmovie, kept 30 days), the starting points for
+# make fuzz
+SNES_DEFS := -DSNES2CPP
 # STANDALONE=1: no interpreter for the game's code, and of the ROM only the
 # data the game read in earlier sessions (graphics, sound, tables, code it
 # copies to RAM: the code record's D lines). Reaching code with no
@@ -159,8 +163,25 @@ $(WIN_EXE): $(GEN)/SnesGame.cpp $(ROMDATA) $(SNES_SRC) $(SNES_HDR) $(WIN_RES) $(
 	    --cache $(OBJCACHE) -o $@ $(SNES_SRC) $(GEN)/*.cpp $(ROMDATA)
 	@echo "built $@ (one file, no DLLs needed; $(if $(SA),$(SA_MSG),ROM built in))"
 
+# Fuzzing, as for NES games (see the Makefile and tools/fuzz.py): many
+# headless runs of the program with every instruction interpreted
+# (NES2CPP_TRACE set), each playing generated input from a save state an
+# earlier run ended with, or from points along your recorded sessions, and
+# each keeping the movie from power-on that got there. What they reach goes
+# to ~/.config/nes2cpp/<program>.fuzz.trace, which the next build reads, and
+# <program>-fuzz/ keeps the pool, so running it again goes on from there.
+# (SNES games have no list of missing targets to aim for: the runs simply
+# go wherever is new.)
+#   make fuzz ROM=game.sfc [MINUTES=10] [JOBS=4] [FUZZFLAGS=--verify]
+MINUTES ?= 10
+JOBS    ?= $(or $(shell nproc 2>/dev/null),2)
+fuzz: check-rom $(BIN)
+	@test -z "$(SA)" || { echo "make fuzz runs the game on the interpreter: leave out STANDALONE=1"; exit 1; }
+	$(PYTHON) tools/fuzz.py --snes --recorder $(BIN) --name $(call sq,$(BIN_NAME)) \
+	    --convert-log $(OUT)/convert.log --minutes $(MINUTES) --jobs $(JOBS) $(FUZZFLAGS)
+
 # ---------------------------------------------------------------- not for SNES games (yet)
-dos dos-run fuzz asm tbl:
+dos dos-run asm tbl:
 	@echo "make $@ is for NES games only so far; SNES games build with make, make windows and make trace"
 	@exit 1
 

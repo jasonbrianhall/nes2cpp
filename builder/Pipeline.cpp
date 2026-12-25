@@ -984,7 +984,8 @@ struct Builder
         std::vector<std::string> includes = {joinPath(tc.repo, "snes/runtime"), joinPath(tc.repo, "runtime"), gen};
         std::vector<std::string> flags(std::begin(kCxxFlags), std::end(kCxxFlags));
         if (o.lto) flags.push_back("-flto");
-        for (const char* d : {"-DSNES2CPP", "-DNES2CPP_NO_SESSIONS", "-DSNES2CPP_STATS"}) flags.push_back(d);
+        for (const char* d : {"-DSNES2CPP", "-DSNES2CPP_STATS"}) flags.push_back(d);
+        if (!o.recordSessions) flags.push_back("-DNES2CPP_NO_SESSIONS");   // (as for NES games)
         if (o.standalone) flags.push_back("-DSNES2CPP_STANDALONE");
         return compileAndLink(sources, includes, flags, resObj, output, steps);
     }
