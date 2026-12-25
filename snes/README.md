@@ -199,7 +199,10 @@ Default keys, player 1: arrows, X = A, Z = B, S = X, A = Y, Q = L, W = R,
 Enter = Start, Right Shift = Select, V / C turbo A / B. Player 2: I K J L for
 the D-pad, M = A, N = B, U = X, H = Y, Y = L, O = R, 8 = Start, 7 = Select.
 Game controllers work as SNES pads (the bottom button is B, the shoulders L
-and R). Battery RAM is kept in `<program>.srm`.
+and R). Holding L and R together for about a second (without Select or
+Start) opens the rewind menu, as on the Switch; a short press of both still
+goes to the game. Input > Hold L+R to Rewind (`[input] lr_rewind = 0`)
+turns that off. Battery RAM is kept in `<program>.srm`.
 
 ## Not yet
 

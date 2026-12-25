@@ -1039,7 +1039,7 @@ public:
             "Ctrl+= -  M Volume up/down, mute",
             "F5-F8       Save state (Ctrl: load)",
 #ifdef SNES2CPP
-            "Backspace   Rewind menu",
+            "Backspace   Rewind menu (hold L+R)",
             "\\           Back 5 seconds",
 #else
             "Backspace   Rewind menu (pad L1)",
@@ -1078,7 +1078,7 @@ enum MenuId {
     M_RESET = 1, M_PAUSE, M_EXIT, M_BGPAUSE, M_AUTORESUME, M_FFSPEED,
     M_SAVEPICK, M_LOADPICK,
     M_VIDEO, M_SCALE, M_SMOOTH, M_FILTER, M_SPRLIMIT,
-    M_INPUT1, M_INPUT2, M_ZAPPER,
+    M_INPUT1, M_INPUT2, M_ZAPPER, M_LRREWIND,
     M_VOLUP, M_VOLDOWN, M_MUTE,
     M_ABOUT
 };
@@ -1117,7 +1117,9 @@ static const std::vector<Menu>& menus()
                      { nullptr, nullptr, 0 },
                      { "Mute", "Ctrl+M", M_MUTE } } },
 #ifdef SNES2CPP
-        { "Input", { { "Player 1...", "", M_INPUT1 }, { "Player 2...", "", M_INPUT2 } } },
+        { "Input", { { "Player 1...", "", M_INPUT1 }, { "Player 2...", "", M_INPUT2 },
+                     { nullptr, nullptr, 0 },
+                     { "Hold L+R to Rewind", "", M_LRREWIND } } },
 #else
         { "Input", { { "Player 1...", "", M_INPUT1 }, { "Player 2...", "", M_INPUT2 },
                      { nullptr, nullptr, 0 },
@@ -1139,6 +1141,7 @@ static const char* itemKeys(const MenuItem& it, GuiHost& host)
         return v ? v : "";
     }
     if (it.id == M_BGPAUSE) return host.pauseInBackground() ? "On" : "Off";
+    if (it.id == M_LRREWIND) return host.lrRewind() ? "On" : "Off";
     if (it.id == M_SPRLIMIT) return host.spriteLimit() ? "On" : "Off";
     if (it.id == M_AUTORESUME) return host.autoResume() ? "On" : "Off";
     if (it.id == M_FFSPEED) {
@@ -1280,7 +1283,7 @@ void Gui::menuBox(int menu, int& x, int& y, int& w, int& h) const
         if (!it.label) continue;
         labelW = std::max(labelW, textWidth(it.label));
         // settings shown on the right: room for the longest value
-        const char* widest = it.id == M_ZAPPER ? "Auto: off" : it.id == M_VOLUP ? "100%"
+        const char* widest = it.id == M_ZAPPER ? "Auto: off" : it.id == M_VOLUP ? "100%" : it.id == M_LRREWIND ? "Off"
                            : (it.id >= M_SCALE && it.id <= M_FILTER) ? "Sharp bilinear" : it.keys;
         keysW = std::max(keysW, textWidth(widest));
     }
@@ -1329,6 +1332,7 @@ void Gui::runMenuItem(int menu, int item)
         case M_RESET: host.resetGame(); close(); break;
         case M_PAUSE: host.setPaused(!host.paused()); close(); break;
         case M_BGPAUSE: host.setPauseInBackground(!host.pauseInBackground()); break;
+        case M_LRREWIND: host.setLrRewind(!host.lrRewind()); break;
         case M_FFSPEED: {
             // 2x -> 3x -> 4x -> Max -> 2x; the menu stays open to show it
             int v = host.fastForwardSpeed();

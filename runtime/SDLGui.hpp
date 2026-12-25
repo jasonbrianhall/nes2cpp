@@ -44,6 +44,9 @@ public:
     // Pause (and so go quiet) while the window isn't focused or is minimized
     virtual bool pauseInBackground() { return false; }
     virtual void setPauseInBackground(bool) {}
+    // SNES: holding L and R on a pad for about a second opens rewind
+    virtual bool lrRewind() { return false; }
+    virtual void setLrRewind(bool) {}
     virtual void quit() = 0;
 
     // Save states, slot 1-4 (loadState doesn't return when it works: the

@@ -560,6 +560,14 @@ public:
     std::vector<uint16_t> rewindNowThumb; // the screen when the rewind menu opened
     bool rewindWasHeld[2][INPUT_BINDINGS] = {}, rewindPadWas[2][INPUT_BINDINGS] = {};
     uint32_t rewindRepeatAt = 0;
+#ifdef SNES2CPP
+    // Holding L and R together for about a second (without Select or Start)
+    // opens the rewind menu, as on the Switch's SNES app. A short press of
+    // both still goes to the game. [input] lr_rewind = 0 turns it off.
+    bool lrRewindOn = true;
+    uint32_t lrHeldSince = 0;             // 0: not held
+    bool lrArmed = true;                  // (let go of L+R before it can open again)
+#endif
     bool rewindMenuPressed = false, rewindQuickPressed = false;   // seen as events (quick taps)
     // Battery RAM: what's in the .sav file now, and when it was last compared
     std::vector<uint8_t> batterySaved;
@@ -645,6 +653,9 @@ public:
         ffSpeed = settings.getInt("general", "fast_forward_speed", 3);
         if (ffSpeed != 0 && (ffSpeed < 2 || ffSpeed > 4)) ffSpeed = 3;
         ffJoyButton = settings.getInt("input", "fast_forward_joy", -1);
+#ifdef SNES2CPP
+        lrRewindOn = settings.getInt("input", "lr_rewind", 1) != 0;
+#endif
         spriteLimitOn = settings.getInt("video", "sprite_limit", 1) != 0;
         engine.setSpriteLimit(spriteLimitOn);
 #ifndef __DJGPP__
@@ -687,6 +698,15 @@ public:
     }
     bool paused() override { return isPaused; }
     void setPaused(bool on) override { isPaused = on; }
+#ifdef SNES2CPP
+    bool lrRewind() override { return lrRewindOn; }
+    void setLrRewind(bool on) override
+    {
+        lrRewindOn = on;
+        settings.setInt("input", "lr_rewind", on ? 1 : 0);
+        save();
+    }
+#endif
     bool pauseInBackground() override { return pauseWhenInBackground; }
     void setPauseInBackground(bool on) override
     {
@@ -1461,6 +1481,27 @@ public:
             if (pressed(held, rewindWasHeld, REWIND_MENU) || rewindMenuPressed) openRewindMenu();
             else if (pressed(held, rewindWasHeld, REWIND_QUICK) || rewindQuickPressed) quickRewind();
         }
+#ifdef SNES2CPP
+        // L+R held (keys or pad) for a second: the rewind menu
+        bool lr = false;
+        for (int p = 0; p < 2; p++)
+            if (held[p][PAD_L] && held[p][PAD_R] && !held[p][2] && !held[p][3]) lr = true;
+        if (!lr || !lrRewindOn || gui.active() || gui.rewinding())
+        {
+            lrHeldSince = 0;
+            if (!lr) lrArmed = true;
+        }
+        else if (lrArmed)
+        {
+            if (!lrHeldSince) lrHeldSince = now ? now : 1;
+            else if (now - lrHeldSince >= 1000)
+            {
+                lrArmed = false;
+                lrHeldSince = 0;
+                openRewindMenu();
+            }
+        }
+#endif
         rewindMenuPressed = rewindQuickPressed = false;
         std::memcpy(rewindWasHeld, held, sizeof(held));
         std::memcpy(rewindPadWas, pad, sizeof(pad));
