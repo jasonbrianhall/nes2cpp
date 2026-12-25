@@ -43,6 +43,7 @@ SNES_DEFS := -DSNES2CPP -DNES2CPP_NO_SESSIONS
 STANDALONE ?= 0
 SA         := $(filter 1 yes true,$(STANDALONE))
 SNES_DEFS  += $(if $(SA),-DSNES2CPP_STANDALONE)
+SA_MSG     := standalone: no interpreter for the game's code (the ROM's data stays in, for its graphics, sound and the code it copies to RAM); code that wasn't translated stops it with a warning, and is logged so the next build translates it and goes on from where it stopped
 # GCC optimization level of the generated code (1, 2, s; build: the flags above)
 SNES_OPT ?= 1
 SDL_CFLAGS  := $(shell sdl2-config --cflags 2>/dev/null)
@@ -91,7 +92,7 @@ $(BIN): $(GEN)/SnesGame.cpp $(ROMDATA) $(SNES_SRC) $(SNES_HDR) $(SA_STAMP)
 	$(PYTHON) tools/build.py --cxx=$(call sq,$(CXX)) --cxxflags=$(call sq,$(SNES_CXXFLAGS) $(SNES_DEFS)) \
 	    --cflags=$(call sq,$(SDL_CFLAGS)) -I snes/runtime -I runtime -I $(GEN) --libs=$(call sq,$(SDL_LIBS) -lpthread) \
 	    --cache $(OBJCACHE) -o $@ $(SNES_SRC) $(GEN)/*.cpp $(ROMDATA)
-	@echo "built $@ (ROM built in; run it directly)"
+	@echo "built $@ ($(if $(SA),$(SA_MSG),ROM built in; run it directly))"
 
 run: all
 	$(BIN)
@@ -153,7 +154,7 @@ $(WIN_EXE): $(GEN)/SnesGame.cpp $(ROMDATA) $(SNES_SRC) $(SNES_HDR) $(WIN_RES) $(
 	    --cflags=$(call sq,$(WIN_SDL_CFLAGS)) -I snes/runtime -I runtime -I $(GEN) --obj $(WIN_RES) \
 	    --ldflags=$(call sq,$(WIN_LDFLAGS)) --libs=$(call sq,$(WIN_SDL_LIBS)) \
 	    --cache $(OBJCACHE) -o $@ $(SNES_SRC) $(GEN)/*.cpp $(ROMDATA)
-	@echo "built $@ (one file: ROM built in, no DLLs needed)"
+	@echo "built $@ (one file: ROM built in, no DLLs needed$(if $(SA),; $(SA_MSG)))"
 
 # ---------------------------------------------------------------- not for SNES games (yet)
 dos dos-run fuzz asm tbl:
