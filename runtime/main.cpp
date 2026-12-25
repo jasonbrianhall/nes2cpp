@@ -13,7 +13,9 @@
 // Battery-backed games keep their cartridge RAM in <program>.sav (GAME.SAV),
 // 8 KB raw, the same format as other emulators.
 //
-//   GAME [--scale N] [--mute]
+//   GAME [--scale N] [--mute] [--no-resume]
+//                              (--no-resume: start from power-on, not where the last
+//                              session left off; quitting still saves as usual)
 //   GAME --headless FRAMES out.ppm [--press F1-F2:BUTTONS ...]
 //        [--save-state FRAME:file] [--load-state file] [--wav sound.wav]
 //        [--save-every N]       (with --save-state: one every N frames from FRAME on,
@@ -1721,6 +1723,7 @@ int main(int argc, char** argv)
     int scale = 3;
     bool scaleGiven = false;
     bool mute = false;
+    bool noResume = false;        // --no-resume: start from power-on this time
     unsigned long long headlessFrames = 0;
     const char* headlessOut = nullptr;
     std::vector<Press> presses;
@@ -1736,6 +1739,7 @@ int main(int argc, char** argv)
         std::string arg = argv[k];
         if (arg == "--scale" && k + 1 < argc) { scale = std::atoi(argv[++k]); scaleGiven = true; }
         else if (arg == "--mute") mute = true;
+        else if (arg == "--no-resume") noResume = true;
         else if (arg == "--no-sprite-limit") noSpriteLimit = true;
         else if (arg == "--headless" && k + 2 < argc) { headlessFrames = std::strtoull(argv[++k], nullptr, 10); headlessOut = argv[++k]; }
         else if (arg == "--save-every" && k + 1 < argc) saveEvery = std::strtoull(argv[++k], nullptr, 10);
@@ -1760,20 +1764,22 @@ int main(int argc, char** argv)
         else if (arg == "--help" || arg == "-h")
         {
 #ifdef SNES2CPP
-            std::printf("%s [--scale N] [--mute] [--interpret]\n"
+            std::printf("%s [--scale N] [--mute] [--no-resume] [--interpret]\n"
                         "%s --headless FRAMES [--shot F file.png] [--hash] [--hash-every] [--press F:D:BUTTONS]\n"
                         "    [--stats] [--interpret] [--state-check F]\n"
+                        "--no-resume: start from the beginning, not where you quit last time\n"
                         "--interpret: every instruction on the interpreter (the code it runs is logged)\n"
                         "Keys: F5-F8 save state 1-4, Ctrl+F5-F8 load it, Backspace rewind, \\ back 5s, Esc menus\n",
                         argv[0], argv[0]);
             return 0;
 #endif
-            std::printf("%s [--scale N] [--mute] [--no-sprite-limit]\n"
+            std::printf("%s [--scale N] [--mute] [--no-sprite-limit] [--no-resume]\n"
                         "%s --headless FRAMES out.ppm [--press F1-F2:START+A ...]\n"
                         "    [--save-state FRAME:file [--save-every N]] [--load-state file] [--wav sound.wav]\n"
                         "--movie run.fm2: play an FCEUX movie (with --headless, FRAMES 0 = its length);\n"
                         "    code it has to interpret is logged for the next build\n"
                         "--record run.fm2: record this session as a movie\n"
+                        "--no-resume: start from the beginning, not where you quit last time\n"
                         "Keys: F5-F8 save state 1-4, Ctrl+F5-F8 load it, Backspace rewind, \\ back 5s, Esc menus\n", argv[0], argv[0]);
             return 0;
         }
@@ -1870,6 +1876,7 @@ int main(int argc, char** argv)
                                                  oldConfigPath(argv[0]), dataDir, name));
     FrontEnd& fe = *fePtr;
     fe.movieMode = movie != nullptr;   // a movie starts from power-on: no resuming
+    if (noResume) fe.resumeChecked = true;   // (--no-resume: power-on, slot 0 isn't loaded)
     if (noSpriteLimit) fe.setSpriteLimit(false);   // (and remembered, like the menu)
 
 #ifdef __DJGPP__

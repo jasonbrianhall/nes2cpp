@@ -136,7 +136,9 @@ build without them shows "No rewind in this build".
 
 Quitting saves where you are (slot 0, `<program>0.sav`), and the next start
 goes on from there; Game > Resume at Start turns that off (`[general]
-auto_resume`), and Reset starts the game over. Playing a movie (`--movie`)
+auto_resume`), and Reset starts the game over. `game --no-resume` starts one
+session from power-on without changing that setting (quitting it saves as
+usual, so the next start goes on from there). Playing a movie (`--movie`)
 always starts from power-on.
 
 Settings and save states live in `~/.config/nes2cpp/` (or `$XDG_CONFIG_HOME/nes2cpp`):

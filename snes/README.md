@@ -196,7 +196,8 @@ between frames, so they work across builds and with `--interpret`.
 
 ## Program options
 
-`game [--scale N] [--mute] [--interpret]`, and for tests `game --headless N
+`game [--scale N] [--mute] [--no-resume] [--interpret]` (`--no-resume`:
+start from power-on, not where the last session quit), and for tests `game --headless N
 [--shot F file.png] [--hash] [--hash-every] [--press F:D:BUTTONS] [--stats]
 [--state-check F] [--interpret]` (buttons: `A B X Y L R`, `E` Select, `S`
 Start, `^ v < >` the D-pad).
