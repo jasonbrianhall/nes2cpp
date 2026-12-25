@@ -21,7 +21,25 @@ static uint32_t mirror(uint32_t addr, uint32_t size)
 
 uint8_t SNESCartridge::romAt(uint32_t offset) const
 {
-    return rom[mirror(offset, (uint32_t)rom.size())];
+    uint32_t o = mirror(offset, (uint32_t)rom.size());
+    lastRom = o;
+    return rom[o];
+}
+
+void SNESCartridge::noteData()
+{
+    uint32_t o = (uint32_t)lastRom;
+    uint8_t bit = (uint8_t)(1 << (o & 7));
+    if (!present.empty()) {
+        if (present[o >> 3] & bit) return;           // in the build (and so in the record already)
+        if (missingAt < 0) missingAt = o;
+        missingCount++;
+    }
+    if (dataMarks.size() < (rom.size() + 7) / 8) dataMarks.resize((rom.size() + 7) / 8);
+    if (!(dataMarks[o >> 3] & bit)) {
+        dataMarks[o >> 3] |= bit;
+        dataMarksNew++;
+    }
 }
 
 // How much the bytes at `at` look like a SNES internal header
@@ -121,7 +139,7 @@ uint8_t SNESCartridge::read(uint32_t addr, bool& mapped) const
 
 void SNESCartridge::write(uint32_t addr, uint8_t value)
 {
-    if (sram.empty()) return;
+    if (sram.empty() || missingAt >= 0) return;   // (after a read of data the build hasn't: see noteData)
     uint8_t bank = addr >> 16;
     uint16_t a = addr & 0xFFFF;
     if (map == LOROM) {

@@ -168,11 +168,14 @@ void SnesEngine::runFrame()
                 if (bus.clock < nextEvent) bus.clock += (nextEvent - bus.clock + 5) / 6 * 6;
                 continue;
             }
-            if (bus.nmiPending || cpu.wai || !(r.P & CPU65816::FI)) {
-                cpu.step();       // an interrupt's entry, or waking from WAI: the interpreter's own
+            if (bus.nmiPending || !(r.P & CPU65816::FI)) {
+                cpu.step();       // an interrupt's entry: the interpreter's own
                 continue;
             }
-            // (an IRQ while I is set: nothing happens, the code carries on)
+            // An IRQ while I is set: nothing happens, the code carries on (and
+            // WAI ends: what CPU65816::step does, before it runs the next
+            // instruction, which is the translation's to run)
+            cpu.wai = false;
         }
         if (native) {
             BankFn f = native[r.PB];
@@ -191,9 +194,21 @@ void SnesEngine::runFrame()
                      romCode(((uint32_t)r.PB << 16) | r.PC) ? "" : ", in RAM");
             stopReason = std::string("The game reached code that wasn't translated, at ") + where +
                          ". This build has no interpreter (standalone), so it stopped there.";
+            if (cart.missingAt >= 0)
+                stopReason += " It had read ROM data this build doesn't have, too.";
             return;
         }
         interpretStep();
+    }
+    if (cart.missingAt >= 0) {
+        // (a standalone build read ROM data it doesn't have: logged, and the
+        // frame finished so it logs what the rest of the frame reads too)
+        char where[160];
+        snprintf(where, sizeof where, "%lu byte(s) of it, the first at ROM offset $%06X",
+                 (unsigned long)cart.missingCount, (unsigned)cart.missingAt);
+        stopReason = std::string("The game read ROM data this build doesn't have (") + where +
+                     "). This build is standalone: it has only the ROM data that earlier sessions "
+                     "read, so it stopped there.";
     }
 }
 

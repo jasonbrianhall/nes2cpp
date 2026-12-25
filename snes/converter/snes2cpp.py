@@ -678,8 +678,8 @@ def read_trace(path, rom, ana):
                     print(f"{path}: made with another ROM, not used")
                     return 0
                 continue
-            if not line or line.startswith('#'):
-                continue
+            if not line or line.startswith('#') or line.startswith('D '):
+                continue            # (D: ROM data the game read, for standalone builds: sfc2cpp.py)
             if line.startswith('R '):
                 if read_ram_line(line, ana):
                     n += 1

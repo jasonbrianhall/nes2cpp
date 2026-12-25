@@ -18,7 +18,35 @@ SnesHostEngine::SnesHostEngine(const uint8_t* rom, size_t size, const SnesEngine
     core.setNoInterpreter(true);
 #endif
     core.setAudioFormat(sampleRate, true);
+#ifdef SNES2CPP_STANDALONE
+    snesStandaloneRom(nullptr, &core.cartridge().present);
+#endif
 }
+
+#ifdef SNES2CPP_STANDALONE
+// A standalone build has the ROM's header and the data the game read in
+// earlier sessions (D lines of the code record), as pieces: kRomPieces holds
+// (offset, length) pairs, their bytes one after the other in kRomPieceData
+extern const unsigned long kEmbeddedRomSize;
+extern const unsigned long kRomPieceCount;
+extern const unsigned long kRomPieces[];
+extern const unsigned char kRomPieceData[];
+
+void snesStandaloneRom(std::vector<uint8_t>* rom, std::vector<uint8_t>* present)
+{
+    if (rom) rom->assign(kEmbeddedRomSize, 0);
+    if (present) present->assign((kEmbeddedRomSize + 7) / 8, 0);
+    const unsigned char* d = kRomPieceData;
+    for (unsigned long i = 0; i < kRomPieceCount; i++) {
+        unsigned long at = kRomPieces[2 * i], n = kRomPieces[2 * i + 1];
+        for (unsigned long k = 0; k < n; k++) {
+            if (rom) (*rom)[at + k] = d[k];
+            if (present) (*present)[(at + k) >> 3] |= (uint8_t)(1 << ((at + k) & 7));
+        }
+        d += n;
+    }
+}
+#endif
 
 void SnesHostEngine::setButtons(int pad, uint16_t buttons)
 {
@@ -89,7 +117,10 @@ bool SnesHostEngine::loadState(const std::vector<uint8_t>& data, std::string& er
 static const char* const kStateNames[5] = { "mx", "mX", "Mx", "MX", "E" };
 
 void CodeLog::attach(SnesEngine* e) { engine = e; }
-bool CodeLog::hasChanges() const { return engine && engine->codeRecordChanged; }
+bool CodeLog::hasChanges() const
+{
+    return engine && (engine->codeRecordChanged || engine->cartridge().dataMarksNew);
+}
 size_t CodeLog::added() const { return engine ? engine->codeRecord.size() : 0; }
 size_t CodeLog::ramAdded() const { return engine ? engine->ramRecord.size() : 0; }
 
@@ -99,6 +130,10 @@ void CodeLog::save()
     std::set<uint32_t> all = engine->codeRecord;
     std::set<std::string> ram;
     for (const auto& r : engine->ramRecord) ram.insert(r.second);
+    // ROM data the game read: "D START-END" lines (ROM offsets, hex, END included)
+    SNESCartridge& cart = engine->cartridge();
+    std::vector<uint8_t> data = cart.dataMarks;
+    data.resize((cart.romSize() + 7) / 8);
     std::ifstream in(path);
     std::string line;
     bool sameRom = true;
@@ -106,6 +141,12 @@ void CodeLog::save()
         if (line.rfind("# rom sha256 ", 0) == 0) { sameRom = line.substr(13, 64) == (rom.empty() ? kRomSha256 : rom); continue; }
         if (line.empty() || line[0] == '#' || !sameRom) continue;
         if (line[0] == 'R') { ram.insert(line); continue; }
+        if (line[0] == 'D') {
+            unsigned from = 0, to = 0;
+            if (sscanf(line.c_str(), "D %x-%x", &from, &to) == 2)
+                for (unsigned o = from; o <= to && o < cart.romSize(); o++) data[o >> 3] |= (uint8_t)(1 << (o & 7));
+            continue;
+        }
         unsigned addr = 0;
         char st[4] = {};
         if (sscanf(line.c_str(), "%x %3s", &addr, st) != 2) continue;
@@ -121,6 +162,14 @@ void CodeLog::save()
         text += buf;
     }
     for (const std::string& r : ram) text += r + "\n";
+    for (uint32_t o = 0, n = cart.romSize(); o < n;) {
+        if (!(data[o >> 3] & (1 << (o & 7)))) { o++; continue; }
+        uint32_t e = o;
+        while (e + 1 < n && (data[(e + 1) >> 3] & (1 << ((e + 1) & 7)))) e++;
+        snprintf(buf, sizeof buf, "D %06X-%06X\n", o, e);
+        text += buf;
+        o = e + 1;
+    }
     std::string tmp = path + ".tmp";
     {
         std::ofstream f(tmp, std::ios::binary);
@@ -129,5 +178,8 @@ void CodeLog::save()
         if (!f) return;
     }
     std::remove(path.c_str());
-    if (std::rename(tmp.c_str(), path.c_str()) == 0) engine->codeRecordChanged = false;
+    if (std::rename(tmp.c_str(), path.c_str()) == 0) {
+        engine->codeRecordChanged = false;
+        cart.dataMarksNew = 0;
+    }
 }

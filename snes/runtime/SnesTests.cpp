@@ -38,7 +38,9 @@ extern const SnesEngine::RamNative kSnesRam;
 extern const char kGameTitle[];
 extern const char kRomSha256[];
 extern const unsigned long kEmbeddedRomSize;
+#ifndef SNES2CPP_STANDALONE
 extern const unsigned char kEmbeddedRom[];
+#endif
 
 // ---------------------------------------------------------------- files
 
@@ -284,7 +286,14 @@ int snesHeadlessMain(int argc, char** argv)
         }
     }
     SnesEngine engine;
+#ifdef SNES2CPP_STANDALONE
+    std::vector<uint8_t> romImage;
+    snesStandaloneRom(&romImage, nullptr);
+    if (!engine.load(romImage.data(), romImage.size())) { fprintf(stderr, "the built-in ROM didn't load\n"); return 1; }
+    snesStandaloneRom(nullptr, &engine.cartridge().present);
+#else
     if (!engine.load(kEmbeddedRom, kEmbeddedRomSize)) { fprintf(stderr, "the built-in ROM didn't load\n"); return 1; }
+#endif
     engine.setNative(interpret ? nullptr : kSnesBanks);
     engine.setRamNative(&kSnesRam);
 #ifdef SNES2CPP_STANDALONE

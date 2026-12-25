@@ -62,7 +62,14 @@ private:
     uint8_t rd(uint32_t a) { return bus.read(a & 0xFFFFFF); }
     void wr(uint32_t a, uint8_t v) { bus.write(a & 0xFFFFFF, v); }
     void io() { bus.idle(); }
-    uint8_t fetch() { uint8_t v = rd(((uint32_t)r.PB << 16) | r.PC); r.PC++; return v; }
+    uint8_t fetch()
+    {
+        bus.cpuFetch = true;
+        uint8_t v = rd(((uint32_t)r.PB << 16) | r.PC);
+        bus.cpuFetch = false;
+        r.PC++;
+        return v;
+    }
     uint16_t fetch16() { uint8_t lo = fetch(); return lo | (fetch() << 8); }
 
     // Stack: emulation mode keeps S in page 1; the "N" forms (the

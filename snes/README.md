@@ -53,6 +53,8 @@ logs every piece of ROM code it reaches in one session.
 The code record (`~/.config/nes2cpp/<program>.trace`, `%APPDATA%\nes2cpp`
 on Windows) is plain text, one `BBAAAA STATE` line per entry point, with the
 SHA-256 of the ROM it was made with; records of other ROMs are left out.
+`R` lines are code in RAM (below) and `D` lines the ROM data the game read
+(for standalone builds).
 `TRACE=file` adds more records, as for NES games.
 
 ## How it works
@@ -114,15 +116,26 @@ is the fallback whenever nothing fits, as for ROM code.
 ### Standalone builds
 
 `make ROM=game.sfc STANDALONE=1` (or the builder's Standalone box) builds a
-program with no interpreter for the game's code. Unlike a standalone NES
-build, the ROM stays in the program: graphics, sound and the code games copy
-into RAM come from its data. When the game reaches code with no translation,
-the program logs it in the code record (as the interpreter would) and stops
-with a message, and the front end saves where it was a second before
-(slot 0). Building again translates that code and the next start goes on
-from the saved point. Each stop logs one piece of code, so a game that
-still misses a lot is quicker to finish with a normal build first.
-`--interpret` and `make trace` are refused in a standalone build.
+program with no interpreter for the game's code and, like a standalone NES
+build, without the ROM: it has only the ROM's header and the bytes the game
+read as data while you played normal builds (graphics and sound it copied
+or DMA'd, tables, code it copied into RAM). Every build records those: the
+bus marks each ROM byte read as data (not the interpreter's opcode and
+operand fetches) and the code record keeps them as `D START-END` lines (ROM
+offsets). `make` prints how much of the ROM the standalone build has; the
+test ROMs need 0.2 KB of 128 KB (snes_ramtest) and 0.6 KB of 64 KB
+(snes_hello), and play the same as the interpreter frame for frame.
+
+When a standalone build reaches code with no translation, it logs it and
+stops right there. When it reads ROM data it doesn't have, that reads as 0:
+it logs every such byte until the end of the frame (so a whole DMA transfer
+or table goes in at once), writes nothing to battery RAM from then on, and
+stops at the end of the frame. Either way it says so, and the front end
+saves where the game was a second before (slot 0), so after building again
+the next start goes on from there. Each stop logs only what the game reached
+up to then, so a game is quicker to finish with normal builds first, until
+they run 100% translated. `--interpret` and `make trace` are refused in a
+standalone build.
 
 ### What the generated code does
 

@@ -26,6 +26,12 @@
 
 #include "SnesEngine.hpp"
 
+#ifdef SNES2CPP_STANDALONE
+// The ROM a standalone build has (its size, with zeros where it has no data),
+// and a bit per byte that it has
+void snesStandaloneRom(std::vector<uint8_t>* rom, std::vector<uint8_t>* present);
+#endif
+
 class CodeLog
 {
 public:

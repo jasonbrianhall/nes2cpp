@@ -20,6 +20,7 @@ public:
     uint64_t clock = 0, stopClock = ~0ull;
     bool nmiPending = false, irqLine = false;
     uint8_t memsel = 0, mdr = 0;
+    bool cpuFetch = false;           // (set by the CPU around opcode and operand fetches)
     uint32_t seed = 1;
 
     uint8_t pattern(uint32_t a) const

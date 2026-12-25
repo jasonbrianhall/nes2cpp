@@ -1782,7 +1782,12 @@ int main(int argc, char** argv)
 #ifdef NES2CPP_STANDALONE
     std::vector<uint8_t> rom = cartridgeImage();
 #else
+#if defined(SNES2CPP) && defined(SNES2CPP_STANDALONE)
+    std::vector<uint8_t> rom;
+    snesStandaloneRom(&rom, nullptr);     // (only the ROM data the game read before)
+#else
     std::vector<uint8_t> rom(kEmbeddedRom, kEmbeddedRom + kEmbeddedRomSize);
+#endif
 #endif
     // On the heap: the engine's frame buffers are far bigger than DJGPP's
     // default 256 KB stack

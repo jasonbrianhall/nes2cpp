@@ -50,6 +50,9 @@ public:
     // banks $80-$FF with MEMSEL bit 0 set.
     int fastRomSpeed() const { return (memsel & 1) ? 6 : 8; }
     void setOpenBus(uint8_t v) { mdr = v; }
+    // The interpreter fetching an opcode or operand (not data: see
+    // SNESCartridge::noteData)
+    bool cpuFetch = false;
 
     // Frame loop events. beginLine first on every line (the bus then knows
     // the H and V counters); hdmaInit at the top of the frame (line 0) and

@@ -43,6 +43,20 @@ public:
 
     void serialize(StateIO& s);
 
+    // snes2cpp: the ROM bytes the game reads as data (not opcodes or operands
+    // fetched by the interpreter), a bit per byte. The code record keeps them
+    // (D lines), and a standalone build has only those. present (a standalone
+    // build): the bytes the program has; a read of any other reads 0, and
+    // sets missingAt (the first such ROM offset), and from then on the
+    // battery RAM isn't written (the game stops at the end of the frame).
+    void noteData();                      // after read() of ROM data: lastRom is its offset
+    mutable int64_t lastRom = -1;
+    std::vector<uint8_t> dataMarks;
+    size_t dataMarksNew = 0;              // bits set since the code record was saved
+    std::vector<uint8_t> present;         // empty: the whole ROM is there
+    int64_t missingAt = -1;
+    size_t missingCount = 0;
+
 private:
     std::vector<uint8_t> rom;
     std::vector<uint8_t> sram;

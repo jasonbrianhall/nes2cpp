@@ -7,7 +7,7 @@
 #   make trace ROM=game.sfc           play with every instruction interpreted: all
 #                                     the ROM code it runs goes into the code record
 #   make ROM=game.sfc SNES_OPT=2      optimize the generated code harder (slower build)
-#   make ROM=game.sfc STANDALONE=1    no interpreter in the program (see below)
+#   make ROM=game.sfc STANDALONE=1    no ROM and no interpreter in the program (see below)
 #
 # snes/converter/snes2cpp.py finds the 65C816 code and writes one C++ function per
 # part of each bank (gen/SnesBank*.cpp); the runtime in snes/runtime is WarpSNES's
@@ -36,14 +36,15 @@ SNES_CXXFLAGS ?= -O2 -std=c++17 -Wall -Wno-unused-label -Wno-unused-variable -DS
 # input and display options) built for SNES games: SNES2CPP (and no session
 # movies: those are FCEUX's NES format)
 SNES_DEFS := -DSNES2CPP -DNES2CPP_NO_SESSIONS
-# STANDALONE=1: no interpreter for the game's code (the ROM's data stays built
-# in: graphics, sound and code copied to RAM come from it). Reaching code with
-# no translation logs it and stops the game, saving where it was a second
-# before, so the next build goes on from there.
+# STANDALONE=1: no interpreter for the game's code, and of the ROM only the
+# data the game read in earlier sessions (graphics, sound, tables, code it
+# copies to RAM: the code record's D lines). Reaching code with no
+# translation, or data the build doesn't have, logs it and stops the game,
+# saving where it was a second before, so the next build goes on from there.
 STANDALONE ?= 0
 SA         := $(filter 1 yes true,$(STANDALONE))
 SNES_DEFS  += $(if $(SA),-DSNES2CPP_STANDALONE)
-SA_MSG     := standalone: no interpreter for the game's code (the ROM's data stays in, for its graphics, sound and the code it copies to RAM); code that wasn't translated stops it with a warning, and is logged so the next build translates it and goes on from where it stopped
+SA_MSG     := standalone: no ROM and no interpreter for the game's code, only the ROM data the game read in earlier sessions; code that wasn't translated or data it doesn't have stops it with a warning, and is logged so the next build has it and goes on from where it stopped
 # GCC optimization level of the generated code (1, 2, s; build: the flags above)
 SNES_OPT ?= 1
 SDL_CFLAGS  := $(shell sdl2-config --cflags 2>/dev/null)
@@ -78,14 +79,16 @@ $(GEN)/SnesGame.cpp: $(ROM) $(wildcard $(TRACE)) $(PLAY_LIST) $(OPT_STAMP) $(wil
 	    --trace-list $(PLAY_LIST) --opt $(SNES_OPT) > $(OUT)/convert.log || { cat $(OUT)/convert.log; exit 1; }
 	@cat $(OUT)/convert.log
 
-$(ROMDATA): $(ROM) snes/tools/sfc2cpp.py $(TITLE_STAMP)
-	@mkdir -p $(OUT)
-	$(PYTHON) snes/tools/sfc2cpp.py $(ROM) $(call sq,$(TITLE)) $@
-
 SA_STAMP := $(OUT)/.snes-standalone
 $(SA_STAMP): FORCE
 	@mkdir -p $(OUT)
 	@printf '%s' '$(SA)' | cmp -s - $@ 2>/dev/null || printf '%s' '$(SA)' > $@
+
+# (a standalone build: only the ROM data the code records say the game read)
+$(ROMDATA): $(ROM) snes/tools/sfc2cpp.py $(TITLE_STAMP) $(SA_STAMP) $(if $(SA),$(PLAY_LIST) $(wildcard $(TRACE)))
+	@mkdir -p $(OUT)
+	$(PYTHON) snes/tools/sfc2cpp.py $(ROM) $(call sq,$(TITLE)) $@ \
+	    $(if $(SA),--standalone --trace-list $(PLAY_LIST) $(foreach t,$(wildcard $(TRACE)),--trace $(t)))
 
 $(BIN): $(GEN)/SnesGame.cpp $(ROMDATA) $(SNES_SRC) $(SNES_HDR) $(SA_STAMP)
 	@test -n "$(SDL_LIBS)" || (echo "SDL2 not found (sdl2-config). Install libsdl2-dev / brew install sdl2." && exit 1)
@@ -154,7 +157,7 @@ $(WIN_EXE): $(GEN)/SnesGame.cpp $(ROMDATA) $(SNES_SRC) $(SNES_HDR) $(WIN_RES) $(
 	    --cflags=$(call sq,$(WIN_SDL_CFLAGS)) -I snes/runtime -I runtime -I $(GEN) --obj $(WIN_RES) \
 	    --ldflags=$(call sq,$(WIN_LDFLAGS)) --libs=$(call sq,$(WIN_SDL_LIBS)) \
 	    --cache $(OBJCACHE) -o $@ $(SNES_SRC) $(GEN)/*.cpp $(ROMDATA)
-	@echo "built $@ (one file: ROM built in, no DLLs needed$(if $(SA),; $(SA_MSG)))"
+	@echo "built $@ (one file, no DLLs needed; $(if $(SA),$(SA_MSG),ROM built in))"
 
 # ---------------------------------------------------------------- not for SNES games (yet)
 dos dos-run fuzz asm tbl:

@@ -45,7 +45,9 @@ uint8_t SNESBus::read(uint32_t addr)
         if (a < 0x6000) return mdr;                  // unmapped: open bus
     }
     bool mapped;
+    cart.lastRom = -1;
     uint8_t v = cart.read(addr, mapped);
+    if (cart.lastRom >= 0 && !cpuFetch) cart.noteData();   // (snes2cpp: ROM data the game reads)
     return mapped ? (mdr = v) : mdr;
 }
 

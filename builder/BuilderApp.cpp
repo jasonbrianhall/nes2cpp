@@ -887,19 +887,20 @@ void BuilderFrame::updateState()
     // (SNES games: the recorder is the game itself with --interpret; fuzzing and
     // the assembly export are for NES games)
     bool snes = haveRom && info.snes;
-    // (a standalone SNES build keeps the ROM's data: graphics, sound and code
-    // the game copies into RAM come from it)
-    wxString saLabel = snes ? "Fully converted: no interpreter in the program (the ROM's data stays in)"
+    // (a standalone SNES build keeps the ROM data the game read: graphics,
+    // sound, tables and code it copies into RAM)
+    wxString saLabel = snes ? "Fully converted: no ROM (only the data the game read) and no interpreter"
                             : "Fully converted: no ROM and no interpreter in the program";
     if (standaloneBox->GetLabel() != saLabel)
     {
         standaloneBox->SetLabel(saLabel);
         standaloneBox->SetToolTip(snes
             ? "For a game that is completely translated. The program has no 65C816 interpreter for the "
-              "game's code. If the game reaches code that wasn't translated, it stops with a warning and "
-              "saves where it was a second before; the code is recorded, so building again translates it "
-              "and the next start goes on from there. Leave this off while you are still playing the game "
-              "to record its code."
+              "game's code, and of the ROM only the data the game read while you played normal builds "
+              "(graphics, sound, tables). If the game reaches code that wasn't translated or data the "
+              "build doesn't have, it stops with a warning and saves where it was a second before; what "
+              "it reached is recorded, so building again adds it and the next start goes on from there. "
+              "Leave this off while you are still playing the game to record its code and data."
             : "For a game that is completely translated. The program carries the game's graphics and data "
               "tables, not the ROM, and has no 6502 interpreter. If the game reaches an instruction that "
               "wasn't translated, it exits with a warning (the address is recorded, so building again "

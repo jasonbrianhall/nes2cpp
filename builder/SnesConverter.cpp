@@ -1244,7 +1244,7 @@ long readTrace(const std::string& path, const Rom& rom, Analysis& ana, std::ostr
             }
             continue;
         }
-        if (line.empty() || line[0] == '#') continue;
+        if (line.empty() || line[0] == '#' || line.rfind("D ", 0) == 0) continue;   // (D: ROM data, for standalone builds)
         if (line.rfind("R ", 0) == 0) {
             if (readRamLine(line, ana)) n++;
             continue;
