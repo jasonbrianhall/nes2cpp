@@ -89,11 +89,39 @@ bool SNESCartridge::loadData(const uint8_t* data, size_t size)
     uint8_t ramSize = h[0x18];
     if (ramSize > 0 && ramSize <= 0x07) sram.assign(1024u << ramSize, 0xFF);
 
+    // The chip: chipset byte $03-$05 is a DSP (ROM + DSP, + RAM, + battery).
+    // Nearly all are the DSP-1; the few DSP-2/3/4 games go by their title.
+    chipsetByte = h[0x16];
+    chipType = NO_CHIP;
+    if (chipsetByte >= 0x03 && chipsetByte <= 0x05) {
+        bool other = name.compare(0, 14, "DUNGEON MASTER") == 0                       // DSP-2
+                  || (name.compare(0, 2, "SD") == 0 && name.size() >= 4
+                      && name.compare(name.size() - 2, 2, "GX") == 0)                // DSP-3 (SD Gundam GX)
+                  || name.find("TOP GEAR 3000") != std::string::npos
+                  || name.find("TG3000") != std::string::npos;                      // DSP-4
+        chipType = other ? OTHER_CHIP : DSP1;
+    } else if (chipsetByte > 0x02) chipType = OTHER_CHIP;
+    if (chipType == DSP1) {
+        // Where the board puts it: HiROM banks $00-$1F $6000-$7FFF; LoROM
+        // up to 1 MB banks $30-$3F $8000-$FFFF; bigger LoROM banks $60-$6F
+        // $0000-$7FFF. The upper half is the status register.
+        if (map != LOROM)               { dspBanks = 0x00; dspBanksEnd = 0x1F; dspFrom = 0x6000; dspTo = 0x7FFF; dspStatus = 0x7000; }
+        else if (rom.size() > 0x100000) { dspBanks = 0x60; dspBanksEnd = 0x6F; dspFrom = 0x0000; dspTo = 0x7FFF; dspStatus = 0x4000; }
+        else                            { dspBanks = 0x30; dspBanksEnd = 0x3F; dspFrom = 0x8000; dspTo = 0xFFFF; dspStatus = 0xC000; }
+    }
+    resetChip();
+
     static const char* maps[] = { "LoROM", "HiROM", "ExHiROM" };
-    printf("SNES ROM: \"%s\", %s%s, %u KB ROM, %u KB SRAM, %s\n", name.c_str(),
+    static const char* chips[] = { "", ", DSP-1", ", unsupported chip" };
+    printf("SNES ROM: \"%s\", %s%s, %u KB ROM, %u KB SRAM, %s%s\n", name.c_str(),
            maps[map], fast ? " (FastROM)" : "", (unsigned)(rom.size() / 1024),
-           (unsigned)(sram.size() / 1024), isPAL ? "PAL" : "NTSC");
+           (unsigned)(sram.size() / 1024), isPAL ? "PAL" : "NTSC", chips[chipType]);
     return true;
+}
+
+void SNESCartridge::resetChip()
+{
+    dsp1.reset();
 }
 
 void SNESCartridge::unload()
@@ -101,6 +129,8 @@ void SNESCartridge::unload()
     rom.clear();
     sram.clear();
     name.clear();
+    chipType = NO_CHIP;
+    chipsetByte = 0;
 }
 
 uint16_t SNESCartridge::resetVector() const
@@ -113,6 +143,8 @@ uint8_t SNESCartridge::read(uint32_t addr, bool& mapped) const
     mapped = true;
     uint8_t bank = addr >> 16;
     uint16_t a = addr & 0xFFFF;
+    if (chipType == DSP1 && (bank & 0x7F) >= dspBanks && (bank & 0x7F) <= dspBanksEnd && a >= dspFrom && a <= dspTo)
+        return a >= dspStatus ? dsp1.readSR() : dsp1.readDR();
     switch (map) {
     case LOROM:
         // SRAM: banks $70-$7D (and $F0-$FF), $0000-$7FFF
@@ -139,9 +171,13 @@ uint8_t SNESCartridge::read(uint32_t addr, bool& mapped) const
 
 void SNESCartridge::write(uint32_t addr, uint8_t value)
 {
-    if (sram.empty() || missingAt >= 0) return;   // (after a read of data the build hasn't: see noteData)
     uint8_t bank = addr >> 16;
     uint16_t a = addr & 0xFFFF;
+    if (chipType == DSP1 && (bank & 0x7F) >= dspBanks && (bank & 0x7F) <= dspBanksEnd && a >= dspFrom && a <= dspTo) {
+        if (a < dspStatus) dsp1.writeDR(value);
+        return;
+    }
+    if (sram.empty() || missingAt >= 0) return;   // (after a read of data the build hasn't: see noteData)
     if (map == LOROM) {
         if ((bank & 0x7F) >= 0x70 && (bank & 0x7F) < 0x7E && a < 0x8000)
             sram[(((bank & 0x0F) << 15) | a) % sram.size()] = value;
@@ -153,4 +189,5 @@ void SNESCartridge::write(uint32_t addr, uint8_t value)
 void SNESCartridge::serialize(StateIO& s)
 {
     if (!sram.empty()) s.bytes(sram.data(), sram.size());
+    if (chipType == DSP1) dsp1.serialize(s);
 }

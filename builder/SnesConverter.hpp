@@ -32,7 +32,7 @@ struct SnesConvertResult
 };
 
 // Writes the files into outDir and the report snes2cpp.py prints to log.
-// Throws ConvertError (not a SNES ROM, enhancement chip, ...).
+// Throws ConvertError (not a SNES ROM, an enhancement chip other than the DSP-1, ...).
 SnesConvertResult convertSnesRom(const SnesConvertOptions& options, std::ostream& log);
 
 struct SnesRomInfo
@@ -43,7 +43,8 @@ struct SnesRomInfo
     bool fast = false;
     int romKB = 0, sramKB = 0;
     int chipset = 0;
-    bool supported = false;           // no enhancement chip
+    std::string chip;                 // "" (none), "DSP-1", or what the other chip is
+    bool supported = false;           // no enhancement chip, or the DSP-1
 };
 
 SnesRomInfo readSnesRomInfo(const std::string& rom);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""snes2cpp: SNES ROM -> C++ (LoROM, HiROM and ExHiROM, no enhancement chips)
+"""snes2cpp: SNES ROM -> C++ (LoROM, HiROM and ExHiROM; the DSP-1 is the one enhancement chip so far)
 
     snes2cpp.py game.sfc gen/ [--trace game.trace ...] [--trace-list list.txt]
 
@@ -58,9 +58,27 @@ class Rom:
         self.title = bytes(c if 0x20 <= c < 0x7F else 0x20 for c in h[:21]).decode().rstrip()
         self.chipset = h[0x16]
         self.fast = bool(h[0x15] & 0x10)
-        if self.chipset not in (0x00, 0x01, 0x02):
-            raise SystemExit(f"\"{self.title}\" has an enhancement chip (chipset byte ${self.chipset:02X}): "
-                             f"snes2cpp handles ROM-only cartridges (with or without SRAM) so far")
+        self.chip = self.chip_name(self.chipset, self.title)
+        if self.chip not in (None, 'DSP-1'):
+            raise SystemExit(f"\"{self.title}\" has {self.chip}: snes2cpp handles ROM-only cartridges "
+                             f"(with or without SRAM) and the DSP-1 chip so far")
+
+    @staticmethod
+    def chip_name(chipset, title):
+        """Cartridge.cpp's chip test: None (no chip), 'DSP-1', or what the
+        other chip is. Chipset bytes $03-$05 are a DSP; nearly all of them
+        the DSP-1, and the few DSP-2/3/4 games go by their title."""
+        if chipset <= 0x02:
+            return None
+        if chipset > 0x05:
+            return f"an enhancement chip (chipset byte ${chipset:02X})"
+        if title.startswith("DUNGEON MASTER"):
+            return "a DSP-2 chip"
+        if title.startswith("SD") and len(title) >= 4 and title.endswith("GX"):
+            return "a DSP-3 chip"
+        if "TOP GEAR 3000" in title or "TG3000" in title:
+            return "a DSP-4 chip"
+        return 'DSP-1'
 
     def score(self, at):
         """Cartridge.cpp's scoreHeader: how much the bytes at `at` look like the header"""
@@ -715,7 +733,8 @@ def main():
                         f'#pragma GCC optimize("O{args.opt}")',
                         "#endif"]
     rom = Rom(args.rom)
-    print(f"\"{rom.title}\": {rom.mapping}{' FastROM' if rom.fast else ''}, {len(rom.data) // 1024} KB")
+    print(f"\"{rom.title}\": {rom.mapping}{' FastROM' if rom.fast else ''}, {len(rom.data) // 1024} KB"
+          f"{', ' + rom.chip if rom.chip else ''}")
     ana = Analysis(rom)
     # Reset (emulation mode), and the native NMI and IRQ handlers in any M/X
     # state (whatever the interrupted code had). Games hardly ever take

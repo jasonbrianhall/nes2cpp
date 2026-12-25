@@ -132,6 +132,21 @@ int stateAfterRepSep(int st, bool sep, int v)
 enum Mapping { LOROM, HIROM, EXHIROM };
 const char* const kMappingNames[] = { "LoROM", "HiROM", "ExHiROM" };
 
+// The enhancement chip (snes2cpp.py's Rom.chip_name, Cartridge.cpp's test):
+// "" (none), "DSP-1", or what the other chip is. Chipset bytes $03-$05 are a
+// DSP; nearly all of them the DSP-1, and the few DSP-2/3/4 games go by title.
+std::string snesChipName(int chipset, const std::string& title)
+{
+    if (chipset <= 0x02) return "";
+    if (chipset > 0x05) return fmt("an enhancement chip (chipset byte $%02X)", chipset);
+    if (title.compare(0, 14, "DUNGEON MASTER") == 0) return "a DSP-2 chip";
+    if (title.compare(0, 2, "SD") == 0 && title.size() >= 4 && title.compare(title.size() - 2, 2, "GX") == 0)
+        return "a DSP-3 chip";
+    if (title.find("TOP GEAR 3000") != std::string::npos || title.find("TG3000") != std::string::npos)
+        return "a DSP-4 chip";
+    return "DSP-1";
+}
+
 struct Rom
 {
     std::vector<uint8_t> data;
@@ -171,7 +186,10 @@ struct Rom
         while (!title.empty() && isspace((unsigned char)title.back())) title.pop_back();
         chipset = hd[0x16];
         fast = (hd[0x15] & 0x10) != 0;
+        chip = snesChipName(chipset, title);
     }
+
+    std::string chip;   // "" (none), "DSP-1", or what the other chip is
 
     uint32_t mirror(uint32_t off) const
     {
@@ -1284,7 +1302,8 @@ SnesRomInfo readSnesRomInfo(const std::string& path)
     int ramSize = rom.data[rom.header + 0x18];
     info.sramKB = ramSize > 0 && ramSize <= 7 ? (1 << ramSize) : 0;
     info.chipset = rom.chipset;
-    info.supported = rom.chipset <= 2;
+    info.chip = rom.chip;
+    info.supported = rom.chip.empty() || rom.chip == "DSP-1";
     return info;
 }
 
@@ -1295,14 +1314,14 @@ SnesConvertResult convertSnesRom(const SnesConvertOptions& o, std::ostream& log)
     if (rom.data.size() < 0x8000) throw ConvertError(o.rom + ": too small for a SNES ROM");
     rom.sha256 = nes2cpp_sha256::sha256Hex(rom.data.data(), rom.data.size());
     rom.detect();
-    if (rom.chipset > 2)
-        throw ConvertError(fmt("\"%s\" has an enhancement chip (chipset byte $%02X): snes2cpp handles ROM-only cartridges "
-                               "(with or without SRAM) so far", rom.title.c_str(), rom.chipset));
+    if (!rom.chip.empty() && rom.chip != "DSP-1")
+        throw ConvertError(fmt("\"%s\" has %s: snes2cpp handles ROM-only cartridges (with or without SRAM) "
+                               "and the DSP-1 chip so far", rom.title.c_str(), rom.chip.c_str()));
     std::vector<std::string> optLines;
     if (o.opt != "build")
         optLines = { "#if defined(__GNUC__) && !defined(__clang__)", "#pragma GCC optimize(\"O" + o.opt + "\")", "#endif" };
     log << "\"" << rom.title << "\": " << kMappingNames[rom.mapping] << (rom.fast ? " FastROM" : "") << ", "
-        << rom.data.size() / 1024 << " KB\n";
+        << rom.data.size() / 1024 << " KB" << (rom.chip.empty() ? "" : ", " + rom.chip) << "\n";
 
     Analysis ana(rom);
     ana.seed(rom.vector(0xFFFC), E_STATE);

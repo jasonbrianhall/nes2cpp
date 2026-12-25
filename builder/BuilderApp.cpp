@@ -694,9 +694,9 @@ void BuilderFrame::openRom(const std::string& path)
     if (!ri.supported) desc = format("Mapper %d: not supported yet", ri.mapper);
     if (ri.snes)
     {
-        desc = format("SNES, %s%s, %d KB%s", ri.snesMapping.c_str(), ri.fast ? " FastROM" : "", ri.romKB,
-                      ri.battery ? ", battery save" : "");
-        if (!ri.supported) desc = format("SNES with an enhancement chip ($%02X): not supported yet", ri.chipset);
+        desc = format("SNES, %s%s, %d KB%s%s", ri.snesMapping.c_str(), ri.fast ? " FastROM" : "", ri.romKB,
+                      ri.battery ? ", battery save" : "", ri.snesChip.empty() ? "" : (", " + ri.snesChip).c_str());
+        if (!ri.supported) desc = format("SNES with %s: not supported yet", ri.snesChip.c_str());
     }
     romInfo->SetLabel(W(desc));
     romInfo->SetForegroundColour(ri.supported ? wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT) : *wxRED);

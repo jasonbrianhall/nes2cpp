@@ -27,6 +27,7 @@ void SnesEngine::reset()
 {
     ppu.reset();
     apu.reset(cart.pal());
+    cart.resetChip();
     bus.reset();
     cpu.reset();
     bus.stopClock = 0;

@@ -609,6 +609,7 @@ RomInfo readRomInfo(const std::string& rom)
         info.sramKB = si.sramKB;
         info.battery = si.sramKB > 0;
         info.chipset = si.chipset;
+        info.snesChip = si.chip;
         info.fast = si.fast;
         info.supported = si.supported;
         return info;
@@ -922,9 +923,9 @@ struct Builder
     {
         const int steps = 5;
         if (!info.supported)
-            return fail(format("\"%s\" has an enhancement chip (chipset byte $%02X): snes2cpp handles "
-                               "ROM-only cartridges (with or without battery RAM) so far.",
-                               info.snesTitle.c_str(), info.chipset));
+            return fail(format("\"%s\" has %s: snes2cpp handles ROM-only cartridges (with or without "
+                               "battery RAM) and the DSP-1 chip so far.",
+                               info.snesTitle.c_str(), info.snesChip.c_str()));
         if (!fileExists(joinPath(tc.repo, "snes/runtime/SnesEngine.cpp")))
             return fail("The SNES runtime (snes/runtime) wasn't found in " + tc.repo + ".");
         std::string name = o.name.empty() ? stem(o.rom) : o.name;

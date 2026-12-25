@@ -26,9 +26,10 @@ compares with the Python one). Its Record and Build again buttons work as
 for NES games; the 6502 Tools (fuzz, trace2asm) are NES only.
 
 What it takes so far: LoROM, HiROM and ExHiROM cartridges with or without
-battery RAM, and no enhancement chip (no DSP-1, Super FX, SA-1, ...). The runtime is
+battery RAM, and of the enhancement chips the DSP-1 (Super Mario Kart, Pilotwings,
+...; not yet the DSP-2/3/4, Super FX, SA-1, ...). The runtime is
 WarpSNES (from [WarpNES](https://github.com/jasonbrianhall/warpnes)): its
-cartridge, bus, DMA and HDMA, PPU, SPC700 and DSP, and its 65C816
+cartridge (with the DSP-1, DSP1.cpp), bus, DMA and HDMA, PPU, SPC700 and DSP, and its 65C816
 interpreter for code that has no translation. The sound CPU is always
 emulated: games upload its program at boot.
 
@@ -222,7 +223,7 @@ turns that off. Battery RAM is kept in `<program>.srm`.
 
 - No movies (`--record` / `--movie` say so) and no MS-DOS build (`make dos`
   says so).
-- Enhancement chips; the WarpSNES limits (no interlace, a line is drawn whole
+- Enhancement chips other than the DSP-1; the WarpSNES limits (no interlace, a line is drawn whole
   at H = 276) apply.
 - Code in RAM is only translated in its own bank and only while it runs from
   RAM: a routine that jumps from RAM into another bank of RAM, or through an
