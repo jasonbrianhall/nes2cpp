@@ -887,6 +887,25 @@ void BuilderFrame::updateState()
     // (SNES games: the recorder is the game itself with --interpret; fuzzing and
     // the assembly export are for NES games)
     bool snes = haveRom && info.snes;
+    // (a standalone SNES build keeps the ROM's data: graphics, sound and code
+    // the game copies into RAM come from it)
+    wxString saLabel = snes ? "Fully converted: no interpreter in the program (the ROM's data stays in)"
+                            : "Fully converted: no ROM and no interpreter in the program";
+    if (standaloneBox->GetLabel() != saLabel)
+    {
+        standaloneBox->SetLabel(saLabel);
+        standaloneBox->SetToolTip(snes
+            ? "For a game that is completely translated. The program has no 65C816 interpreter for the "
+              "game's code. If the game reaches code that wasn't translated, it stops with a warning and "
+              "saves where it was a second before; the code is recorded, so building again translates it "
+              "and the next start goes on from there. Leave this off while you are still playing the game "
+              "to record its code."
+            : "For a game that is completely translated. The program carries the game's graphics and data "
+              "tables, not the ROM, and has no 6502 interpreter. If the game reaches an instruction that "
+              "wasn't translated, it exits with a warning (the address is recorded, so building again "
+              "translates it). Leave this off while you are still playing the game to record its code.");
+        Layout();
+    }
     bool recorderOk = hostToolchainOk && fileExists(repoFile(snes ? "snes/runtime/SnesEngine.cpp" : "tools/tracer/Recorder.cpp"));
     bool fuzzOk = !snes && recorderOk && !python.empty() && fileExists(repoFile("tools/fuzz.py"));
     bool asmOk = !snes && !python.empty() && fileExists(repoFile("tools/trace2asm.py"));
