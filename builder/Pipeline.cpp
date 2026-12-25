@@ -435,6 +435,8 @@ std::vector<std::string> playedTraceNames(const std::string& rom, const std::str
 std::string romSha256(const std::string& rom)
 {
     std::vector<uint8_t> data;
+    if (isSnesRomName(rom))
+        return readSnesRom(rom, data) ? nes2cpp_sha256::sha256Hex(data.data(), data.size()) : std::string();
     if (!readFile(rom, data)) return std::string();
     return nes2cpp_sha256::romSha256(data);
 }
@@ -541,7 +543,22 @@ long countTraceInstructions(const std::string& trace)
     {
         std::istringstream ls(line);
         std::string kind, chunk, addr, extra;
-        if (!(ls >> kind >> chunk >> addr) || kind != "C" || (ls >> extra)) continue;
+        if (!(ls >> kind >> chunk >> addr))
+        {
+            // SNES: "BBAAAA STATE"
+            std::istringstream ss(line);
+            std::string a, st;
+            if (ss >> a >> st && !(ss >> extra) && a.size() == 6 && a.find_first_not_of("0123456789ABCDEFabcdef") == std::string::npos)
+                seen.insert(a + ' ' + st);
+            continue;
+        }
+        if (kind == "R" && addr.size() <= 2)   // SNES code in RAM: R BBAAAA STATE HASH ...
+        {
+            std::string h;
+            if (ls >> h) seen.insert("R " + chunk + ' ' + addr + ' ' + h);
+            continue;
+        }
+        if (kind != "C" || (ls >> extra)) continue;
         seen.insert(chunk + ' ' + addr);
     }
     return (long)seen.size();
@@ -579,6 +596,22 @@ std::string executableDir(const char* argv0)
 RomInfo readRomInfo(const std::string& rom)
 {
     RomInfo info;
+    if (isSnesRomName(rom))
+    {
+        SnesRomInfo si = readSnesRomInfo(rom);
+        info.snes = true;
+        info.ok = si.ok;
+        info.error = si.error;
+        info.snesTitle = si.title;
+        info.snesMapping = si.mapping;
+        info.romKB = si.romKB;
+        info.sramKB = si.sramKB;
+        info.battery = si.sramKB > 0;
+        info.chipset = si.chipset;
+        info.fast = si.fast;
+        info.supported = si.supported;
+        return info;
+    }
     std::vector<uint8_t> d;
     if (!readFile(rom, d))
     {
@@ -609,6 +642,8 @@ RomInfo readRomInfo(const std::string& rom)
 std::string romHash(const std::string& rom)
 {
     std::vector<uint8_t> d;
+    if (isSnesRomName(rom))
+        return readSnesRom(rom, d) ? sha1Hex(d.data(), d.size()) : std::string();
     if (!readFile(rom, d)) return std::string();
     size_t skip = 0;
     if (d.size() >= 16 && d[0] == 'N' && d[1] == 'E' && d[2] == 'S' && d[3] == 0x1a)
@@ -816,6 +851,7 @@ struct Builder
         const int steps = 5;
         RomInfo info = readRomInfo(o.rom);
         if (!info.ok) return fail(o.rom + ": " + info.error);
+        if (info.snes) return buildSnes(info);
         if (!info.supported) return fail(format("Mapper %d isn't supported yet.", info.mapper));
         std::string name = o.name.empty() ? stem(o.rom) : o.name;
         std::string title = o.title.empty() ? name : o.title;
@@ -865,33 +901,7 @@ struct Builder
         if (tc.target == Target::Windows)
         {
             progress(2, steps, "Adding the icon and version information");
-            std::string rc = "#include <winver.h>\n\n";
-            if (!o.icon.empty())
-            {
-                std::vector<uint8_t> ico;
-                if (!readFile(o.icon, ico)) return fail("can't read the icon " + o.icon);
-                if (ico.size() < 6 || ico[0] != 0 || ico[1] != 0 || ico[2] != 1 || ico[3] != 0)
-                    return fail(o.icon + " isn't a Windows icon (.ico) file");
-                if (!writeFile(joinPath(work, "icon.ico"), std::string(ico.begin(), ico.end())))
-                    return fail("can't copy the icon");
-                rc += "1 ICON \"icon.ico\"\n\n";
-            }
-            rc += "1 VERSIONINFO\nFILEVERSION 1,0,0,0\nPRODUCTVERSION 1,0,0,0\nFILEOS VOS_NT_WINDOWS32\n"
-                  "FILETYPE VFT_APP\nBEGIN\n  BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904B0\"\n    BEGIN\n";
-            rc += "      VALUE \"FileDescription\", " + rcString(title) + "\n";
-            rc += "      VALUE \"ProductName\", " + rcString(title) + "\n";
-            rc += "      VALUE \"OriginalFilename\", " + rcString(bin + ".exe") + "\n";
-            rc += "      VALUE \"InternalName\", " + rcString(bin) + "\n";
-            rc += "      VALUE \"FileVersion\", \"1.0\"\n      VALUE \"ProductVersion\", \"1.0\"\n"
-                  "      VALUE \"Comments\", \"Converted with nes2cpp\"\n    END\n  END\n"
-                  "  BLOCK \"VarFileInfo\"\n  BEGIN\n    VALUE \"Translation\", 0x409, 1200\n  END\nEND\n";
-            std::string rcFile = joinPath(work, "resources.rc");
-            if (!writeFile(rcFile, rc)) return fail("can't write " + rcFile);
-            resObj = joinPath(work, "resources.o");
-            if (!run({tc.windres, "--include-dir", toolPath(work), toolPath(rcFile), "-O", "coff", "-o",
-                      toolPath(resObj)},
-                     "Adding the icon"))
-                return false;
+            if (!windowsResources(work, title, bin, resObj)) return false;
         }
         if (cancelled()) return fail("cancelled");
 
@@ -901,9 +911,113 @@ struct Builder
         for (auto& s : listFiles(gen, ".cpp")) sources.push_back(s);
         sources.push_back(romData);
         std::vector<std::string> includes = {joinPath(tc.repo, "runtime"), gen};
+        return compileAndLink(sources, includes, cxxFlags(), resObj, output, steps);
+    }
+
+    // SNES ROMs: snes2cpp (SnesConverter.cpp), and the SNES runtime (snes/runtime)
+    // with nes2cpp's front end (runtime/main.cpp and its menus) built with SNES2CPP,
+    // as snes/snes.mk does
+    bool buildSnes(const RomInfo& info, const std::string& outputOverride = std::string())
+    {
+        const int steps = 5;
+        if (!info.supported)
+            return fail(format("\"%s\" has an enhancement chip (chipset byte $%02X): snes2cpp handles "
+                               "ROM-only cartridges (with or without battery RAM) so far.",
+                               info.snesTitle.c_str(), info.chipset));
+        if (!fileExists(joinPath(tc.repo, "snes/runtime/SnesEngine.cpp")))
+            return fail("The SNES runtime (snes/runtime) wasn't found in " + tc.repo + ".");
+        std::string name = o.name.empty() ? stem(o.rom) : o.name;
+        std::string title = o.title.empty() ? name : o.title;
+        std::string bin = binName(name);
+        std::string work = workDirectory(o);
+        std::string gen = joinPath(work, "snes-gen");
+        if (!makeDirs(gen)) return fail("can't make " + gen);
+        std::string output = !outputOverride.empty() ? outputOverride : o.output.empty() ? defaultOutput(o) : o.output;
+        if (!dirName(output).empty() && !makeDirs(dirName(output))) return fail("can't make " + dirName(output));
+
+        // 1. translate
+        progress(0, steps, "Translating the game");
+        log("Translating " + o.rom + "\n");
+        SnesConvertOptions co;
+        co.rom = o.rom;
+        co.outDir = gen;
+        co.traces = o.traces;
+        std::ostringstream report;
+        try
+        {
+            SnesConvertResult r = convertSnesRom(co, report);
+            result.convert.instructions = r.instructions;
+            result.convert.traced = r.traced;
+        }
+        catch (const std::exception& e)
+        {
+            return fail(e.what());
+        }
+        writeFile(joinPath(work, "convert.log"), report.str());
+        log(report.str());
+        if (cancelled()) return fail("cancelled");
+
+        // 2. embed the ROM
+        progress(1, steps, "Embedding the ROM");
+        std::string romData = joinPath(work, "rom_data.cpp");
+        if (!writeSnesRomData(romData, title)) return false;
+
+        // 3. Windows: version information and icon
+        std::string resObj;
+        if (tc.target == Target::Windows)
+        {
+            progress(2, steps, "Adding the icon and version information");
+            if (!windowsResources(work, title, bin, resObj)) return false;
+        }
+        if (cancelled()) return fail("cancelled");
+
+        // 4. compile
+        progress(3, steps, "Compiling");
+        std::vector<std::string> sources = listFiles(joinPath(tc.repo, "snes/runtime"), ".cpp");
+        for (const char* f : {"main.cpp", "SDLGui.cpp", "SDLInput.cpp", "Rewind.cpp", "SimpleINI.cpp", "XBRZScaler.cpp",
+                              "Movie.cpp"})
+            sources.push_back(joinPath(joinPath(tc.repo, "runtime"), f));
+        for (auto& s : listFiles(gen, ".cpp")) sources.push_back(s);
+        sources.push_back(romData);
+        std::vector<std::string> includes = {joinPath(tc.repo, "snes/runtime"), joinPath(tc.repo, "runtime"), gen};
+        std::vector<std::string> flags(std::begin(kCxxFlags), std::end(kCxxFlags));
+        if (o.lto) flags.push_back("-flto");
+        for (const char* d : {"-DSNES2CPP", "-DNES2CPP_NO_SESSIONS", "-DSNES2CPP_STATS"}) flags.push_back(d);
+        if (o.standalone) flags.push_back("-DSNES2CPP_STANDALONE");
+        return compileAndLink(sources, includes, flags, resObj, output, steps);
+    }
+
+    // rom_data.cpp for SNES games, as snes/tools/sfc2cpp.py writes it (the ROM
+    // after any copier header)
+    bool writeSnesRomData(const std::string& romData, const std::string& title)
+    {
+        std::vector<uint8_t> rom;
+        if (!readSnesRom(o.rom, rom)) return fail("can't read " + o.rom);
+        std::string data = "// Generated by nes2cpp (as snes/tools/sfc2cpp.py): the ROM, built into the program.\n";
+        data += "extern const char kGameTitle[] = \"" + escapeC(title) + "\";\n";
+        data += "extern const char kRomName[] = \"" + escapeC(baseName(o.rom)) + "\";\n";
+        data += "extern const char kRomSha256[] = \"" + nes2cpp_sha256::sha256Hex(rom.data(), rom.size()) + "\";\n";
+        data += format("extern const unsigned long kEmbeddedRomSize = %luUL;\n", (unsigned long)rom.size());
+        data += "extern const unsigned char kEmbeddedRom[] = {\n";
+        for (size_t i = 0; i < rom.size(); i += 16)
+        {
+            data += "    ";
+            for (size_t k = i; k < std::min(rom.size(), i + 16); k++) data += format(k > i ? ",%u" : "%u", rom[k]);
+            data += ",\n";
+        }
+        data += "};\n";
+        if (!writeFile(romData, data)) return fail("can't write " + romData);
+        return true;
+    }
+
+    // Compiles (into the object cache, or in one go with LTO), links, and puts
+    // the program in place
+    bool compileAndLink(const std::vector<std::string>& sources, const std::vector<std::string>& includes,
+                        const std::vector<std::string>& flags, const std::string& resObj, const std::string& output,
+                        int steps)
+    {
         std::vector<std::string> incFlags;
         for (auto& d : includes) incFlags.push_back("-I" + toolPath(d));
-        std::vector<std::string> flags = cxxFlags();
         std::string tmpOut = output + ".part";
         std::vector<std::string> link = tc.cxx;
         link.insert(link.end(), flags.begin(), flags.end());
@@ -959,6 +1073,39 @@ struct Builder
         return true;
     }
 
+    // The Windows version information and icon, compiled to resObj
+    bool windowsResources(const std::string& work, const std::string& title, const std::string& bin, std::string& resObj)
+    {
+        std::string rc = "#include <winver.h>\n\n";
+        if (!o.icon.empty())
+        {
+            std::vector<uint8_t> ico;
+            if (!readFile(o.icon, ico)) return fail("can't read the icon " + o.icon);
+            if (ico.size() < 6 || ico[0] != 0 || ico[1] != 0 || ico[2] != 1 || ico[3] != 0)
+                return fail(o.icon + " isn't a Windows icon (.ico) file");
+            if (!writeFile(joinPath(work, "icon.ico"), std::string(ico.begin(), ico.end())))
+                return fail("can't copy the icon");
+            rc += "1 ICON \"icon.ico\"\n\n";
+        }
+        rc += "1 VERSIONINFO\nFILEVERSION 1,0,0,0\nPRODUCTVERSION 1,0,0,0\nFILEOS VOS_NT_WINDOWS32\n"
+              "FILETYPE VFT_APP\nBEGIN\n  BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904B0\"\n    BEGIN\n";
+        rc += "      VALUE \"FileDescription\", " + rcString(title) + "\n";
+        rc += "      VALUE \"ProductName\", " + rcString(title) + "\n";
+        rc += "      VALUE \"OriginalFilename\", " + rcString(bin + ".exe") + "\n";
+        rc += "      VALUE \"InternalName\", " + rcString(bin) + "\n";
+        rc += "      VALUE \"FileVersion\", \"1.0\"\n      VALUE \"ProductVersion\", \"1.0\"\n"
+              "      VALUE \"Comments\", \"Converted with nes2cpp\"\n    END\n  END\n"
+              "  BLOCK \"VarFileInfo\"\n  BEGIN\n    VALUE \"Translation\", 0x409, 1200\n  END\nEND\n";
+        std::string rcFile = joinPath(work, "resources.rc");
+        if (!writeFile(rcFile, rc)) return fail("can't write " + rcFile);
+        resObj = joinPath(work, "resources.o");
+        if (!run({tc.windres, "--include-dir", toolPath(work), toolPath(rcFile), "-O", "coff", "-o",
+                  toolPath(resObj)},
+                 "Adding the icon"))
+            return false;
+        return true;
+    }
+
     // rom_data.cpp: the names and (not standalone) the ROM, as tools/bin2cpp.py writes it
     bool writeRomData(const std::string& romData, const std::string& name, const std::string& title, bool standalone)
     {
@@ -993,6 +1140,8 @@ struct Builder
     {
         RomInfo info = readRomInfo(o.rom);
         if (!info.ok) return fail(o.rom + ": " + info.error);
+        // SNES games: the recorder is the game itself, run with --interpret
+        if (info.snes) return buildSnes(info, recorderPath(o, tc.target));
         if (!info.supported) return fail(format("Mapper %d isn't supported yet.", info.mapper));
         std::string recorderSrc = joinPath(tc.repo, "tools/tracer/Recorder.cpp");
         std::string stub = joinPath(tc.repo, "tools/tracer/stub");

@@ -73,7 +73,8 @@ def emit_insn(ins, flow):
     ops = ins.operands
     n = length(op, st)
     nxt = (pc + n) & 0xFFFF
-    g = Gen(fast=bank >= 0x80)
+    # (code in work RAM always fetches at 8 clocks; ROM in banks $80-$FF at FastROM's speed)
+    g = Gen(fast=bank >= 0x80 and not getattr(ins, 'ram', False))
     Es = 'true' if E else 'false'
     Mt = 'true' if M8 else 'false'
     Xt = 'true' if X8 else 'false'

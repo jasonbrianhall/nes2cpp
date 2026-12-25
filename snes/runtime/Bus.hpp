@@ -75,6 +75,24 @@ public:
 
     uint8_t wram[0x20000];
 
+    // snes2cpp: code in work RAM that has a translation (RamCode.cpp).
+    // ramWatch marks its bytes; writing one moves ramGen on (translations
+    // are checked against RAM again), and stops translated RAM code that is
+    // running (ramRunning) at the next instruction boundary (ramLeave).
+    const uint8_t* ramWatch = nullptr;
+    uint32_t ramGen = 1;
+    bool ramRunning = false, ramLeave = false;
+    void ramChanged()
+    {
+        if (++ramGen == 0) ramGen = 1;
+        if (ramRunning) { ramLeave = true; stopClock = 0; }
+    }
+    void wramWrite(uint32_t i, uint8_t v)
+    {
+        wram[i] = v;
+        if (ramWatch && ramWatch[i]) ramChanged();
+    }
+
 private:
     SNESCartridge& cart;
     SNESPPU& ppu;

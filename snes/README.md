@@ -13,12 +13,20 @@ make run ROM=game.sfc
 make windows ROM=game.sfc          # -> build/game/windows/game.exe (MinGW-w64, no DLLs)
 make trace ROM=game.sfc            # play with everything interpreted: all the ROM code it runs is logged
 make ROM=game.sfc SNES_OPT=2       # optimize the generated code harder (slower to build)
+make ROM=game.sfc STANDALONE=1     # no interpreter in the program (see Standalone builds)
 make example-snes                  # the bundled demo (examples/snes_hello)
 make snes-optest                   # check the converter's C++ for every opcode against the interpreter
+make snes-check                    # build, play and build again the test ROMs (see Checks)
 ```
 
-What it takes so far: LoROM and HiROM cartridges with or without battery
-RAM, and no enhancement chip (no DSP-1, Super FX, SA-1, ...). The runtime is
+The builder takes SNES games too: open or drop a `.sfc` / `.smc` file in
+`nes2cpp-builder`, or `nes2cpp build game.sfc -o game` on a command line
+(the builder has its own C++ port of the converter, which `make snes-check`
+compares with the Python one). Its Record and Build again buttons work as
+for NES games; the 6502 Tools (fuzz, trace2asm) are NES only.
+
+What it takes so far: LoROM, HiROM and ExHiROM cartridges with or without
+battery RAM, and no enhancement chip (no DSP-1, Super FX, SA-1, ...). The runtime is
 WarpSNES (from [WarpNES](https://github.com/jasonbrianhall/warpnes)): its
 cartridge, bus, DMA and HDMA, PPU, SPC700 and DSP, and its 65C816
 interpreter for code that has no translation. The sound CPU is always
@@ -79,6 +87,43 @@ state along every path:
 Guesses (tables, predicted states) can only cost code size: a translation is
 only run when the game reaches that address in that state.
 
+HiROM and ExHiROM are found from the header (`$FFC0`, or `$40FFC0` for
+ExHiROM, mapping byte `$21`/`$31` and `$25`/`$35`), and the converter maps
+every bank the way the cartridge does: in ExHiROM, banks `$00-$7D` and
+`$40-$7D` read the upper 4 MB and `$80-$FF` the lower.
+
+### Code in RAM
+
+Many games copy code into work RAM (a decompressor, a fast loop, code they
+change as they run). The interpreter logs each entry into RAM code with the
+bytes it would run: an `R` line in the code record with the address, the
+state, a hash and the bytes (`R 7E2000 Mx DE611C5210C3376D 7E2000:A240...`).
+The walk from the entry follows the code as far as it can tell it apart
+(branches, `JMP`/`BRA`/`BRL`, `JSR` within RAM, `REP`/`SEP`), up to 4096
+instructions, and stops at returns, `PLP`, `XCE` and indirect jumps.
+
+The next build translates each of those as a function of its own
+(`gen/SnesRam*.cpp`). At run time, before a translation is used, its bytes
+are compared with RAM (by the hash, cached until RAM code is written to), so
+a translation only runs when RAM holds exactly the code it was made from. A
+write into the bytes of a running RAM translation stops it at the next
+instruction, and the engine looks again; code that changes itself gets one
+record per version it runs in (up to 32 per entry). Code on the interpreter
+is the fallback whenever nothing fits, as for ROM code.
+
+### Standalone builds
+
+`make ROM=game.sfc STANDALONE=1` (or the builder's Standalone box) builds a
+program with no interpreter for the game's code. Unlike a standalone NES
+build, the ROM stays in the program: graphics, sound and the code games copy
+into RAM come from its data. When the game reaches code with no translation,
+the program logs it in the code record (as the interpreter would) and stops
+with a message, and the front end saves where it was a second before
+(slot 0). Building again translates that code and the next start goes on
+from the saved point. Each stop logs one piece of code, so a game that
+still misses a lot is quicker to finish with a normal build first.
+`--interpret` and `make trace` are refused in a standalone build.
+
 ### What the generated code does
 
 One C++ function per part of a bank (about 1200 instructions each, so they
@@ -126,46 +171,68 @@ between frames, so they work across builds and with `--interpret`.
   with `--interpret`: the frame hashes must be the same.
 - `--state-check F`: a save state taken after frame F plays the next 60
   frames the same twice.
+- `make snes-check` (`snes/tools/check.py`): builds `examples/snes_hello`,
+  `examples/snes_ramtest` (a HiROM FastROM test of RAM code: self-changing
+  code, two routines swapped into one place, code DMA'd into RAM, calls
+  inside RAM, code in banks `$40-$7D` and their mirrors) and an ExHiROM image
+  of it, plays each, builds again with the code record and requires 100%
+  translated and the same frames as `--interpret`. Then
+  `snes/tools/check_port.py` compares the files the Python converter and the
+  builder's C++ port write, for those ROMs and for random ones with random
+  code records.
 
 ## Program options
 
-`game [--scale N] [--fullscreen] [--mute] [--no-resume] [--interpret]`, and
-for tests `game --headless N [--shot F file.png] [--hash] [--hash-every]
-[--press F:D:BUTTONS] [--stats] [--state-check F] [--interpret]`
-(buttons: `A B X Y L R`, `E` Select, `S` Start, `^ v < >` the D-pad).
+`game [--scale N] [--mute] [--interpret]`, and for tests `game --headless N
+[--shot F file.png] [--hash] [--hash-every] [--press F:D:BUTTONS] [--stats]
+[--state-check F] [--interpret]` (buttons: `A B X Y L R`, `E` Select, `S`
+Start, `^ v < >` the D-pad).
 
-Keys: arrows, X = A, Z = B, S = X, A = Y, Q = L, W = R, Enter = Start, Right
-Shift = Select. Esc quits and saves where you are (the next start goes on
-from there; `--no-resume` doesn't), P pauses, F5-F8 save to slot 1-4,
-Ctrl+F5-F8 load, Ctrl+R resets, Tab fast-forwards, F11 full screen. The game
-pauses while its window is in the background. Game controllers work as SNES
-pads (the bottom button is B). Battery RAM is kept in `<program>.srm`.
+The window is nes2cpp's front end, the same as for NES games: Esc opens the
+menus (Input for both pads' keys and buttons on two pages, Video, Sound,
+Game), rewind (Backspace for the menu of the last 5 minutes, `\` back about
+5 seconds), F5-F8 save to slot 1-4 and Ctrl+F5-F8 load (Game > Save State...
+and Load State... show each slot's picture), Tab fast-forwards, and quitting
+saves where you are for the next start. Settings are in `<program>.cfg`.
+
+Default keys, player 1: arrows, X = A, Z = B, S = X, A = Y, Q = L, W = R,
+Enter = Start, Right Shift = Select, V / C turbo A / B. Player 2: I K J L for
+the D-pad, M = A, N = B, U = X, H = Y, Y = L, O = R, 8 = Start, 7 = Select.
+Game controllers work as SNES pads (the bottom button is B, the shoulders L
+and R). Battery RAM is kept in `<program>.srm`.
 
 ## Not yet
 
-- No menus, rewind, key remapping or movies (the NES front end's); the
-  program has the keys above.
-- No MS-DOS build (`make dos` says so) and no support in the builder
-  (`nes2cpp-builder` / the `nes2cpp` command line): SNES games build with make.
-- Code copied into RAM always runs interpreted (the NES path's translation
-  of RAM code by its hash isn't here yet).
-- ExHiROM and enhancement chips; the WarpSNES limits (no interlace, a line is
-  drawn whole at H = 276) apply.
+- No movies (`--record` / `--movie` say so) and no MS-DOS build (`make dos`
+  says so).
+- Enhancement chips; the WarpSNES limits (no interlace, a line is drawn whole
+  at H = 276) apply.
+- Code in RAM is only translated in its own bank and only while it runs from
+  RAM: a routine that jumps from RAM into another bank of RAM, or through an
+  indirect jump, continues on the interpreter there (and is logged, so the
+  next build has that part too).
 
 ## Files
 
 ```
 snes/converter/snes2cpp.py    finding the code, writing the C++
 snes/converter/emit65816.py   one instruction's C++ (mirrors CPU65816::step)
+snes/converter/ramcode65816.py  the walk of RAM code (shared with the runtime's tables)
 snes/converter/opcodes65816.py
 snes/runtime/SnesEngine.*     the frame loop as events, the dispatcher, the interpreter fallback
+snes/runtime/RamCode.cpp      logging RAM code and finding its translation
+snes/runtime/RamTables.inc    made by snes/tools/ramtable.py from ramcode65816.py
+snes/runtime/SnesHost.*       what nes2cpp's front end (runtime/main.cpp) drives, and the code record
+snes/runtime/SnesTests.cpp    --headless and the other test options
 snes/runtime/SnesGen.hpp      what the generated code is made of
-snes/runtime/main.cpp         the SDL2 program
 snes/runtime/(the rest)       WarpSNES's SNES (WarpNES source/SNES), with small hooks for snes2cpp
 snes/tools/sfc2cpp.py         embeds the ROM
 snes/tools/optest/            the opcode check
+snes/tools/check.py           make snes-check; check_port.py: Python and C++ converters agree
 snes/snes.mk                  the make rules (the top Makefile includes it for .sfc/.smc ROMs)
+builder/SnesConverter.*       the builder's C++ port of the converter
 examples/snes_hello/          an original demo that uses the hard cases (see its source)
+examples/snes_ramtest/        RAM code and HiROM test ROM; exhirom.py makes the ExHiROM copy
 ```
 
 The WarpSNES files are WarpNES's `source/SNES` at its main branch of Dec 24

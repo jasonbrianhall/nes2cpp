@@ -6,7 +6,8 @@
 #
 #   nes2cpp-builder.exe     the GUI           nes2cpp.exe   the same from a command line
 #   runtime/                the game runtime sources every build compiles
-#   examples/hello/         a small homebrew ROM to try
+#   snes/runtime/           the SNES runtime (snes2cpp), for .sfc / .smc games
+#   examples/hello/         a small homebrew ROM to try (and snes_hello, a SNES one)
 #   toolchain/mingw64/      MinGW-w64 (WinLibs GCC, POSIX threads, MSVCRT)
 #   toolchain/SDL2/         SDL2's static library and headers
 #
@@ -50,6 +51,9 @@ cp build/builder-windows/nes2cpp-builder.exe build/builder-windows/nes2cpp.exe "
 mkdir -p "$dist/runtime"
 cp runtime/*.cpp runtime/*.hpp runtime/*.inc runtime/*.h "$dist/runtime/"
 cp -r examples/hello "$dist/examples/"
+mkdir -p "$dist/snes/runtime" "$dist/examples/snes_hello"
+cp snes/runtime/*.cpp snes/runtime/*.hpp snes/runtime/*.inc "$dist/snes/runtime/"
+cp examples/snes_hello/*.sfc "$dist/examples/snes_hello/"
 # The builder's Tools: the code recorder (compiled there) and, with Python 3,
 # fuzz.py and trace2asm.py (which uses the converter's 6502 tables)
 mkdir -p "$dist/tools/tracer/stub" "$dist/converter"
@@ -111,7 +115,8 @@ cat > "$dist/README.txt" <<'TXT'
 nes2cpp Builder
 ===============
 
-Start nes2cpp-builder.exe, open a .nes file (or drop it on the window),
+Start nes2cpp-builder.exe, open a .nes file, or a SNES .sfc / .smc file
+(or drop it on the window),
 choose a name, window title and icon, and press Build. You get one .exe that
 needs nothing else: the game's code translated to C++ and compiled, with the
 ROM's graphics and data inside.
@@ -129,7 +134,8 @@ nes2cpp.exe does the same from a command line:
     nes2cpp build game.nes --title "My Game" --icon game.ico -o MyGame.exe
 
 Supported: mappers 0 (NROM), 1 (MMC1), 2 (UxROM), 3 (CNROM), 4 (MMC3),
-5 (MMC5), 7 (AxROM), 9 (MMC2).
+5 (MMC5), 7 (AxROM), 9 (MMC2). SNES: LoROM, HiROM and ExHiROM games
+without extra chips (no SuperFX, SA-1, DSP-1 and the like).
 
 Licenses: nes2cpp (LICENSE.txt); MinGW-w64 and GCC (toolchain\mingw64, GPL
 with the GCC runtime library exception, so games you build are yours to

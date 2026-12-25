@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Converter.hpp"
+#include "SnesConverter.hpp"
 
 namespace nes2cpp
 {
@@ -76,6 +77,11 @@ struct RomInfo
     int mapper = 0, prgKB = 0, chrKB = 0;
     bool battery = false, supported = false;
     std::string mapperName;
+    // SNES ROMs (.sfc / .smc): snes2cpp's path (snes/), with these filled in
+    bool snes = false;
+    std::string snesTitle, snesMapping;   // LoROM, HiROM, ExHiROM
+    int romKB = 0, sramKB = 0, chipset = 0;
+    bool fast = false;
 };
 
 // Looks for a compiler, SDL2 and the nes2cpp sources for this target
@@ -93,8 +99,8 @@ std::string recorderPath(const BuildOptions& options, Target target);
 bool findPython(std::vector<std::string>& command, std::string& version);
 
 RomInfo readRomInfo(const std::string& rom);
-std::string romHash(const std::string& rom);           // SHA-1 after the iNES header ("" if unreadable)
-std::string romSha256(const std::string& rom);         // SHA-256 after the iNES header ("" if unreadable)
+std::string romHash(const std::string& rom);           // SHA-1 after the iNES (SNES: copier) header ("" if unreadable)
+std::string romSha256(const std::string& rom);         // SHA-256 after the iNES (SNES: copier) header ("" if unreadable)
 // The ROM a code record is for: "# rom sha256 HEX" in its header ("" if it doesn't say)
 std::string traceRomSha256(const std::string& trace);
 std::string binName(const std::string& name);          // file-safe name, as the Makefile's BIN_NAME
@@ -124,7 +130,8 @@ std::vector<FoundTrace> findTraces(const std::string& rom, const std::string& na
                                    const std::string& romSha = std::string());
 std::vector<std::string> autoFoundTraces(const std::string& rom, const std::string& name);  // their paths
 std::vector<std::string> readTraceList(const std::string& listFile);  // tools/playtraces.py format
-long countTraceInstructions(const std::string& trace);  // distinct "C chunk address" lines
+// distinct "C chunk address" lines (SNES records: ROM entry points and pieces of code in RAM)
+long countTraceInstructions(const std::string& trace);
 std::string userCacheDir();                             // objects and generated files
 std::string executableDir(const char* argv0);
 std::string defaultOutput(const BuildOptions& options);

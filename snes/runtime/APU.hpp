@@ -14,6 +14,7 @@
  */
 
 #include <cstdint>
+#include <vector>
 #ifndef __DJGPP__
 #include <mutex>
 #endif
@@ -41,6 +42,9 @@ public:
     void setOutput(int rate, bool s16Stereo);
     // Fill the audio callback's buffer (bytes) from the ring
     void mix(uint8_t* stream, int length);
+    // Or take everything in the ring at once, as 16-bit stereo frames (L, R)
+    // added to out: for a front end that queues the sound itself (nes2cpp's)
+    void drain(std::vector<int16_t>& out);
 
     void serialize(StateIO& s);
 

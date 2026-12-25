@@ -64,8 +64,17 @@ unsigned _stklen = 1024 * 1024;
 #include <direct.h>
 #endif
 
+#ifdef SNES2CPP
+// SNES games (snes2cpp): the same front end around SnesEngine (SnesHost.hpp)
+#include "SnesHost.hpp"
+extern const SnesEngine::BankFn kSnesBanks[256];
+extern const unsigned long kSnesTranslated;
+extern const SnesEngine::RamNative kSnesRam;
+int snesHeadlessMain(int argc, char** argv);   // SnesTests.cpp: --headless runs
+#else
 #include "Engine.hpp"
 #include "Interpreter.hpp"
+#endif
 #include "Movie.hpp"
 #include "SDLGui.hpp"
 #include "SDLInput.hpp"
@@ -90,6 +99,13 @@ enum Button : uint8_t { BTN_A = 0x80, BTN_B = 0x40, BTN_SELECT = 0x20, BTN_START
                         BTN_UP = 0x08, BTN_DOWN = 0x04, BTN_LEFT = 0x02, BTN_RIGHT = 0x01 };
 
 static const int SAMPLE_RATE = 44100;
+#ifdef SNES2CPP
+static const int AUDIO_CHANNELS = 2;      // the SNES's stereo
+typedef uint16_t PadBits;                 // a pad's buttons, first one in the top bit (SDLInput's order)
+#else
+static const int AUDIO_CHANNELS = 1;
+typedef uint8_t PadBits;
+#endif
 
 
 static bool tryReadFile(const std::string& path, std::vector<uint8_t>& out)
@@ -206,10 +222,13 @@ static std::string statePath(const std::string& dir, const std::string& name, in
 #endif
 }
 
-// Battery RAM file: <dir><program>.sav (DOS: first 8 characters, GAME.SAV)
+// Battery RAM file: <dir><program>.sav (DOS: first 8 characters, GAME.SAV);
+// SNES games: <program>.srm, as SNES emulators call it
 static std::string batteryPath(const std::string& dir, const std::string& name)
 {
-#ifdef __DJGPP__
+#ifdef SNES2CPP
+    return dir + name + ".srm";
+#elif defined(__DJGPP__)
     std::string base = name.substr(0, 8);
     for (auto& ch : base) ch = (char)std::toupper((unsigned char)ch);
     return dir + base + ".SAV";
@@ -452,7 +471,7 @@ static void pushAudio(std::vector<int16_t>& samples, bool enabled, int gain = 25
     {
         SDL_LockAudio();
         // keep latency bounded: drop the frame if more than ~6 frames are queued
-        if (ringFill() < SAMPLE_RATE / 60 * 6)
+        if (ringFill() < SAMPLE_RATE / 60 * 6 * AUDIO_CHANNELS)
             for (int16_t s : samples)
             {
                 int next = (ringWrite + 1) % RING_SIZE;
@@ -698,7 +717,11 @@ public:
         settings.setInt("input", "zapper", v);
         save();
     }
+#ifdef SNES2CPP
+    bool zapperActive() override { return false; }
+#else
     bool zapperActive() override { return zapper == 1 || (zapper == 0 && lightGunGame); }
+#endif
 
     int volume() override { return volumePercent; }
     void setVolume(int v) override
@@ -1601,8 +1624,9 @@ public:
     // Once per emulated frame: moves the turbo buttons on
     void nextInputFrame() { inputConfig.nextFrame(); }
 
-    // Player p's buttons in the engine's bit order (A B Select Start Up Down Left Right)
-    uint8_t buttons(int p)
+    // Player p's buttons in the engine's bit order (A B Select Start Up Down Left
+    // Right, then for SNES games X Y L R), the first in the top bit
+    PadBits buttons(int p)
     {
         // the keyboard, less keys still held from a Ctrl shortcut
         int count = 0;
@@ -1614,11 +1638,12 @@ public:
             if (!down) shortcutHeld[k] = false;
             keys[k] = shortcutHeld[k] ? 0 : down;
         }
-        bool on[NES_BUTTONS];
+        bool on[PAD_BUTTONS];
         inputConfig.read(p, keys, on);
-        uint8_t b = 0;
-        for (int k = 0; k < NES_BUTTONS; k++)
-            if (on[k]) b |= (uint8_t)(0x80 >> k);
+        PadBits b = 0;
+        const PadBits top = (PadBits)(1u << (sizeof(PadBits) * 8 - 1));
+        for (int k = 0; k < PAD_BUTTONS; k++)
+            if (on[k]) b |= (PadBits)(top >> k);
         return b;
     }
 };
@@ -1629,6 +1654,27 @@ int main(int argc, char** argv)
 #ifdef __DJGPP__
     setvbuf(stdout, NULL, _IONBF, 0);
     _crt0_startup_flags |= _CRT0_FLAG_PRESERVE_FILENAME_CASE;
+#endif
+#ifdef SNES2CPP
+    // SNES games: test runs (--headless and its options) are SnesTests.cpp's;
+    // --interpret plays with every instruction interpreted (make trace)
+    bool interpretAll = false;
+    for (int k = 1; k < argc; k++)
+    {
+        std::string arg = argv[k];
+        if (arg == "--headless") return snesHeadlessMain(argc, argv);
+        if (arg == "--interpret") interpretAll = true;
+        if (arg == "--interpret" && Engine::standalone)
+        {
+            std::fprintf(stderr, "--interpret: this build is standalone (no interpreter)\n");
+            return 2;
+        }
+        if (arg == "--movie" || arg == "--record")
+        {
+            std::fprintf(stderr, "%s: movies are for NES games (FCEUX's .fm2)\n", argv[k]);
+            return 2;
+        }
+    }
 #endif
 
     int scale = 3;
@@ -1672,6 +1718,15 @@ int main(int argc, char** argv)
         }
         else if (arg == "--help" || arg == "-h")
         {
+#ifdef SNES2CPP
+            std::printf("%s [--scale N] [--mute] [--interpret]\n"
+                        "%s --headless FRAMES [--shot F file.png] [--hash] [--hash-every] [--press F:D:BUTTONS]\n"
+                        "    [--stats] [--interpret] [--state-check F]\n"
+                        "--interpret: every instruction on the interpreter (the code it runs is logged)\n"
+                        "Keys: F5-F8 save state 1-4, Ctrl+F5-F8 load it, Backspace rewind, \\ back 5s, Esc menus\n",
+                        argv[0], argv[0]);
+            return 0;
+#endif
             std::printf("%s [--scale N] [--mute] [--no-sprite-limit]\n"
                         "%s --headless FRAMES out.ppm [--press F1-F2:START+A ...]\n"
                         "    [--save-state FRAME:file [--save-every N]] [--load-state file] [--wav sound.wav]\n"
@@ -1690,8 +1745,14 @@ int main(int argc, char** argv)
 #endif
     // On the heap: the engine's frame buffers are far bigger than DJGPP's
     // default 256 KB stack
+#ifdef SNES2CPP
+    std::unique_ptr<Engine> enginePtr(new Engine(rom.data(), rom.size(), kSnesBanks, &kSnesRam, SAMPLE_RATE));
+    Engine& engine = *enginePtr;
+    engine.setInterpretAll(interpretAll);
+#else
     std::unique_ptr<Engine> enginePtr(new Engine(rom));
     Engine& engine = *enginePtr;
+#endif
 #ifdef NES2CPP_STANDALONE
     // (the Engine looks for TSX in the NMI handler's code, which isn't here)
     engine.preciseNmi = kCartPreciseNmi;
@@ -1790,7 +1851,7 @@ int main(int argc, char** argv)
         std::memset(&want, 0, sizeof(want));
         want.freq = SAMPLE_RATE;
         want.format = AUDIO_S16SYS;
-        want.channels = 1;
+        want.channels = AUDIO_CHANNELS;
         want.samples = 1024;
         want.callback = audioCallback;
         audioOn = SDL_OpenAudio(&want, nullptr) == 0;
@@ -1802,7 +1863,11 @@ int main(int argc, char** argv)
     fe.inputConfig.openJoysticks();
 
     const double frequency = (double)SDL_GetPerformanceFrequency();
+#ifdef SNES2CPP
+    const double frameSeconds = 1.0 / engine.framesPerSecond();
+#else
     const double frameSeconds = 1.0 / 60.0988;
+#endif
     double nextFrame = SDL_GetPerformanceCounter() / frequency;
 
     fe.loadBattery();
@@ -1864,7 +1929,7 @@ int main(int argc, char** argv)
         fe.resumeAtStart();
         fe.rewindFrame();
         uint64_t f = engine.frameCount();
-        uint8_t pad0, pad1;
+        PadBits pad0, pad1;
         if (movie && f < movie->frames())
         {
             // The movie plays both controllers until it ends, then they're the player's again
@@ -1932,6 +1997,12 @@ int main(int argc, char** argv)
     try { engine.run(); } catch (const Engine::Quit&) {}
     fe.saveBattery(true);
     if (!engine.stopReason.empty()) engine.stopReason += fe.saveStopPoint();
+#ifdef SNES2CPP
+    // (a standalone SNES build: the code it reached is in the code record now)
+    if (!engine.stopReason.empty() && engine.codeLog)
+        engine.stopReason += "\n\nThe code it reached is logged in " + engine.codeLog->file() +
+                             ", so building the game again translates it.";
+#endif
 
     // The recording
     std::string recordNote;
@@ -1970,7 +2041,18 @@ int main(int argc, char** argv)
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, kGameTitle, engine.stopReason.c_str(), fe.window);
 #endif
     fe.saveTrace(true);
-#ifndef NES2CPP_STANDALONE   // (no interpreter: the warning below says what was logged)
+#ifdef SNES2CPP
+    {
+        const SnesEngine& core = engine.core;
+        uint64_t all = core.interpretedSteps + core.nativeSteps;
+        if (all)
+            std::printf("This session: %.2f%% of the instructions ran translated, %llu interpreted (%llu in RAM). "
+                        "%zu ROM entry point(s) and %zu piece(s) of code in RAM are in the code record for the "
+                        "next build.\n",
+                        100.0 * core.nativeSteps / all, (unsigned long long)core.interpretedSteps,
+                        (unsigned long long)core.ramSteps, core.codeRecord.size(), core.ramRecord.size());
+    }
+#elif !defined(NES2CPP_STANDALONE)   // (no interpreter: the warning below says what was logged)
     if (engine.codeLog && !std::getenv("NES2CPP_TRACE") && (engine.codeLog->added() || engine.codeLog->ramAdded()))
         std::printf("%zu instructions and %zu pieces of code in RAM ran interpreted (not translated yet); "
                     "logged in %s for the next build\n",

@@ -2,6 +2,7 @@
 #include "SnesGen.hpp"
 #include "StateIO.hpp"
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <sstream>
 
@@ -29,6 +30,7 @@ void SnesEngine::reset()
     bus.reset();
     cpu.reset();
     bus.stopClock = 0;
+    bus.ramChanged();
     frames = 0;
     std::fill(frame.begin(), frame.end(), 0);
 }
@@ -57,6 +59,7 @@ void SnesEngine::beginFrame()
     lineStart = bus.clock;
     line = 0;
     frameDone = false;
+    ramCovered.clear();
     startLine();
     updateStop();
 }
@@ -117,7 +120,7 @@ void SnesEngine::runEvents()
 
 void SnesEngine::updateStop()
 {
-    bus.stopClock = (frameDone || interruptWaiting() || cpu.wai || cpu.stp) ? 0 : nextEvent;
+    bus.stopClock = (frameDone || interruptWaiting() || cpu.wai || cpu.stp || bus.ramLeave) ? 0 : nextEvent;
 }
 
 bool SnesEngine::service()
@@ -127,22 +130,29 @@ bool SnesEngine::service()
     return bus.stopClock == 0;
 }
 
-void SnesEngine::interpretStep()
+void SnesEngine::logCode()
 {
     CPU65816::Regs& r = cpu.r;
     uint32_t addr = ((uint32_t)r.PB << 16) | r.PC;
     if (romCode(addr)) {
         if (codeRecord.insert((addr << 3) | s2c::stateOf(r)).second) codeRecordChanged = true;
-    } else {
-        ramSteps++;
-    }
+    } else if (isRamAddress(addr) && !ramCovered.count(((uint32_t)r.PB << 19) | s2c::keyOf(r)))
+        logRamEntry(addr, (int)s2c::stateOf(r));
+}
+
+void SnesEngine::interpretStep()
+{
+    CPU65816::Regs& r = cpu.r;
+    uint32_t addr = ((uint32_t)r.PB << 16) | r.PC;
+    if (!romCode(addr)) ramSteps++;
+    logCode();
     interpretedSteps++;
     cpu.step();
 }
 
 void SnesEngine::runFrame()
 {
-    if (!cart.loaded()) return;
+    if (!cart.loaded() || stopped()) return;
     CPU65816::Regs& r = cpu.r;
     beginFrame();
     for (;;) {
@@ -170,6 +180,18 @@ void SnesEngine::runFrame()
                 nativeEntries++;
                 continue;
             }
+            if (ramNative && ramNative->insnCount && runRam()) continue;
+        }
+        if (noInterpreter) {
+            // (a standalone build: the code is logged, and the game stops here)
+            logCode();
+            static const char* const names[5] = { "mx", "mX", "Mx", "MX", "E" };
+            char where[96];
+            snprintf(where, sizeof where, "$%02X:%04X (%s)%s", r.PB, r.PC, names[s2c::stateOf(r)],
+                     romCode(((uint32_t)r.PB << 16) | r.PC) ? "" : ", in RAM");
+            stopReason = std::string("The game reached code that wasn't translated, at ") + where +
+                         ". This build has no interpreter (standalone), so it stopped there.";
+            return;
         }
         interpretStep();
     }
@@ -226,5 +248,6 @@ bool SnesEngine::loadState(const std::vector<uint8_t>& in)
         return false;
     }
     bus.stopClock = 0;
+    bus.ramChanged();
     return true;
 }

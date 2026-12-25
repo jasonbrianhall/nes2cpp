@@ -57,9 +57,9 @@ void SNESBus::write(uint32_t addr, uint8_t v)
     uint8_t bank = addr >> 16;
     uint16_t a = addr & 0xFFFF;
 
-    if (bank == 0x7E || bank == 0x7F) { wram[addr & 0x1FFFF] = v; return; }
+    if (bank == 0x7E || bank == 0x7F) { wramWrite(addr & 0x1FFFF, v); return; }
     if (!(bank & 0x40)) {
-        if (a < 0x2000) { wram[a] = v; return; }
+        if (a < 0x2000) { wramWrite(a, v); return; }
         if (a >= 0x2100 && a < 0x2200) { writeB((uint8_t)a, v); return; }
         if (a >= 0x4000 && a < 0x4400) { writeIO(a, v); return; }
         if (a < 0x6000) return;
@@ -83,7 +83,7 @@ void SNESBus::writeB(uint8_t reg, uint8_t v)
 {
     if (reg < 0x40) ppu.write(0x2100 | reg, v);
     else if (reg < 0x80) apu.cpuWrite(reg & 3, v, clock);
-    else if (reg == 0x80) { wram[wramAddr] = v; wramAddr = (wramAddr + 1) & 0x1FFFF; }
+    else if (reg == 0x80) { wramWrite(wramAddr, v); wramAddr = (wramAddr + 1) & 0x1FFFF; }
     else if (reg == 0x81) wramAddr = (wramAddr & 0x1FF00) | v;
     else if (reg == 0x82) wramAddr = (wramAddr & 0x100FF) | (v << 8);
     else if (reg == 0x83) wramAddr = (wramAddr & 0x0FFFF) | ((v & 1) << 16);

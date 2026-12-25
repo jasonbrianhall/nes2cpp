@@ -9,11 +9,17 @@
 
 static const char* const buttonNames[INPUT_BINDINGS] = {
     "A", "B", "Select", "Start", "Up", "Down", "Left", "Right", "Turbo A", "Turbo B",
-    "Rewind", "Back 5s"
+    "Rewind", "Back 5s",
+#ifdef SNES2CPP
+    "X", "Y", "L", "R",
+#endif
 };
 static const char* const buttonKeys[INPUT_BINDINGS] = {
     "a", "b", "select", "start", "up", "down", "left", "right", "turbo_a", "turbo_b",
-    "rewind", "rewind_quick"
+    "rewind", "rewind_quick",
+#ifdef SNES2CPP
+    "x", "y", "l", "r",
+#endif
 };
 
 static const int JOY_DEADZONE = 8000;
@@ -28,6 +34,37 @@ InputConfig::InputConfig() : joyCount(0)
 void InputConfig::setDefaults(int p)
 {
     PlayerInput& in = player[p];
+#ifdef SNES2CPP
+    // SNES games. Player 1: nes2cpp's usual keys (X = A, Z = B, Right Shift =
+    // Select, Enter = Start) and S A = X Y, Q W = L R, the arrows; turbo on
+    // V C, rewind on Backspace and Backslash. Player 2 (as WarpSNES): I J K L
+    // the directions, N M = B A, H U = Y X, Y O = L R, 7 8 = Select Start.
+    if (p == 0) {
+        const int keys[INPUT_BINDINGS] = {
+            SDL_SCANCODE_X, SDL_SCANCODE_Z, SDL_SCANCODE_RSHIFT, SDL_SCANCODE_RETURN,
+            SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
+            SDL_SCANCODE_V, SDL_SCANCODE_C,
+            SDL_SCANCODE_BACKSPACE, SDL_SCANCODE_BACKSLASH,
+            SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_Q, SDL_SCANCODE_W
+        };
+        memcpy(in.key, keys, sizeof(keys));
+    } else {
+        const int keys[INPUT_BINDINGS] = {
+            SDL_SCANCODE_M, SDL_SCANCODE_N, SDL_SCANCODE_7, SDL_SCANCODE_8,
+            SDL_SCANCODE_I, SDL_SCANCODE_K, SDL_SCANCODE_J, SDL_SCANCODE_L,
+            0, 0,
+            0, 0,
+            SDL_SCANCODE_U, SDL_SCANCODE_H, SDL_SCANCODE_Y, SDL_SCANCODE_O
+        };
+        memcpy(in.key, keys, sizeof(keys));
+    }
+    in.joystick = p;
+    // A SNES-style USB pad: B 0, A 1, Y 2, X 3, L 4, R 5, Select 8, Start 9;
+    // the shoulder buttons are L and R, so turbo and rewind are unset
+    const int buttons[INPUT_BINDINGS] = { 1, 0, 8, 9, -1, -1, -1, -1, -1, -1, -1, -1, 3, 2, 4, 5 };
+    memcpy(in.joyButton, buttons, sizeof(buttons));
+    in.turboRate = 2;
+#else
     if (p == 0) {
         // nes2cpp's usual keys: X = A, Z = B, Right Shift = Select, Enter = Start
         // (turbo: the keys beside B and A, Z X C V = B A TurboB TurboA)
@@ -56,6 +93,7 @@ void InputConfig::setDefaults(int p)
     const int buttons[INPUT_BINDINGS] = { 1, 0, 8, 9, -1, -1, -1, -1, 3, 2, 4, 5 };
     memcpy(in.joyButton, buttons, sizeof(buttons));
     in.turboRate = 2;
+#endif
 }
 
 void InputConfig::load(SimpleINI& ini)
@@ -185,13 +223,16 @@ void InputConfig::held(int p, const Uint8* keys, bool held[INPUT_BINDINGS]) cons
     }
 }
 
-void InputConfig::read(int p, const Uint8* keys, bool out[NES_BUTTONS]) const
+void InputConfig::read(int p, const Uint8* keys, bool out[PAD_BUTTONS]) const
 {
     const PlayerInput& in = player[p];
     bool held[INPUT_BINDINGS];
     this->held(p, keys, held);
 
     for (int b = 0; b < NES_BUTTONS; b++) out[b] = held[b];
+#ifdef SNES2CPP
+    for (int b = NES_BUTTONS; b < PAD_BUTTONS; b++) out[b] = held[PAD_X + b - NES_BUTTONS];
+#endif
     // Turbo: pressed for turboRate frames, released for turboRate frames,
     // starting pressed the frame the turbo button goes down
     int rate = in.turboRate >= TURBO_RATE_MIN && in.turboRate <= TURBO_RATE_MAX ? in.turboRate : 2;

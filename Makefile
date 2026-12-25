@@ -149,7 +149,7 @@ STANDALONE_STAMP := $(OUT)/.standalone
 RUNTIME_SRC := $(filter-out runtime/main.cpp,$(wildcard runtime/*.cpp)) runtime/main.cpp
 RUNTIME_HDR := $(wildcard runtime/*.hpp runtime/*.inc)
 
-.PHONY: all windows builder builder-cli builder-windows dos dos-run run clean distclean example example-dos example-snes snes-optest check-rom tools trace fuzz asm tbl FORCE
+.PHONY: all windows builder builder-cli builder-windows dos dos-run run clean distclean example example-dos example-snes snes-optest snes-check check-rom tools trace fuzz asm tbl FORCE
 
 all: check-rom $(BIN)
 
@@ -370,7 +370,7 @@ endif
 #                          and a static wxWidgets for it (WX_CONFIG=.../bin/wx-config)
 # They find runtime/ next to themselves or in a folder above; tools/package-windows.sh
 # puts them, the sources they need, MinGW and SDL2 into one folder for Windows users.
-BUILDER_LIB  := builder/Util.cpp builder/Converter.cpp builder/Pipeline.cpp
+BUILDER_LIB  := builder/Util.cpp builder/Converter.cpp builder/SnesConverter.cpp builder/Pipeline.cpp
 BUILDER_HDR  := $(wildcard builder/*.hpp)
 BUILDER_OUT  := $(BUILD)/builder
 BUILDER_FLAGS = -O2 -std=c++17 -Wall -Wextra -Wno-unused-parameter -Ibuilder
@@ -448,6 +448,13 @@ example-snes:
 
 snes-optest:
 	$(PYTHON) snes/tools/optest/optest.py
+
+# convert, play, convert again and compare with the interpreter: the test ROMs
+# (LoROM, HiROM with code in RAM, ExHiROM) must run 100% translated, the same,
+# and the builder's C++ converter must write the same files as snes2cpp.py
+snes-check: builder-cli
+	$(PYTHON) snes/tools/check.py
+	$(PYTHON) snes/tools/check_port.py --nes2cpp $(BUILDER_OUT)/nes2cpp
 
 clean:
 	rm -rf $(BUILD)

@@ -29,12 +29,15 @@ files next to it.
 
 ## SNES games (snes2cpp)
 
-SNES ROMs (`.sfc`, `.smc`: LoROM or HiROM, no enhancement chip) go through
-the same `make`: `make ROM=game.sfc`, `make run`, `make windows`. The
+SNES ROMs (`.sfc`, `.smc`: LoROM, HiROM or ExHiROM, no enhancement chip) go
+through the same `make` (`make ROM=game.sfc`, `make run`, `make windows`,
+`STANDALONE=1`) and the builder, and get the same front end (menus,
+rewind, save states, key remapping). The
 converter (`snes/converter/snes2cpp.py`) follows the 65C816's M/X flags along
 every path and translates code per address and flag state; the runtime is
 WarpSNES's SNES from WarpNES, and its 65C816 interpreter runs (and logs, for
-the next build) whatever wasn't translated, as on the NES side. Translated
+the next build) whatever wasn't translated, as on the NES side, including
+code the game copies into RAM. Translated
 code makes the same bus accesses at the same clocks as the interpreter, so
 a game plays frame for frame as it does in WarpSNES. See
 [snes/README.md](snes/README.md); `make example-snes` builds and starts the

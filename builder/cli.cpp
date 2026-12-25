@@ -2,6 +2,8 @@
 //
 //   nes2cpp convert game.nes OUTPUT_DIR [--trace F ...] [--trace-list F] [--ini F] [--standalone]
 //       what converter/banked.py does (same files, same report)
+//   nes2cpp convert game.sfc OUTPUT_DIR [--trace F ...] [--trace-list F] [--opt N]
+//       what snes/converter/snes2cpp.py does (same files, same report)
 //   nes2cpp build game.nes [options]      convert, embed the ROM and compile
 //       (nes2cpp build --help lists the options)
 //   --standalone: a fully converted game, with no ROM and no 6502 interpreter
@@ -13,6 +15,7 @@
 #include <vector>
 
 #include "Converter.hpp"
+#include "SnesConverter.hpp"
 #include "Pipeline.hpp"
 #include "Util.hpp"
 
@@ -23,6 +26,7 @@ static int usage()
     std::fprintf(stderr,
                  "usage: nes2cpp convert game.nes OUTPUT_DIR [--trace F ...] [--trace-list F] [--ini F]\n"
                  "                     [--standalone]\n"
+                 "       nes2cpp convert game.sfc OUTPUT_DIR [--trace F ...] [--trace-list F] [--opt N]\n"
                  "       nes2cpp build game.nes [--name N] [--title T] [--icon F.ico] [--trace F ...]\n"
                  "                     [--no-auto-traces] [--ini F] [--target windows|native]\n"
                  "                     [--standalone] [--record-sessions] [--lto] [-o OUTPUT.exe]\n"
@@ -40,10 +44,12 @@ static int usage()
 static int convertCommand(int argc, char** argv)
 {
     ConvertOptions o;
+    std::string opt = "1";
     std::vector<std::string> positional;
     for (int k = 2; k < argc; k++)
     {
         std::string a = argv[k];
+        if (a == "--opt" && k + 1 < argc) { opt = argv[++k]; continue; }
         if (a == "--trace" && k + 1 < argc) o.traces.push_back(argv[++k]);
         else if (a == "--trace-list" && k + 1 < argc)
         {
@@ -59,6 +65,16 @@ static int convertCommand(int argc, char** argv)
     o.outDir = positional[1];
     try
     {
+        if (isSnesRomName(o.rom))
+        {
+            SnesConvertOptions so;
+            so.rom = o.rom;
+            so.outDir = o.outDir;
+            so.traces = o.traces;
+            so.opt = opt;
+            convertSnesRom(so, std::cout);
+            return 0;
+        }
         convertRom(o, std::cout);
     }
     catch (const std::exception& e)

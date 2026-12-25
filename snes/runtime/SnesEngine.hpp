@@ -28,7 +28,10 @@
  */
 
 #include <cstdint>
+#include <map>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 #include <string>
 #include <vector>
 #include "Cartridge.hpp"
@@ -46,16 +49,35 @@ public:
     // in bank PB, and returns false when it has none
     typedef bool (*BankFn)(SnesEngine&, uint32_t key);
 
+    // Translations of code in work RAM (RamCode.cpp; gen/SnesGame.cpp's
+    // kSnesRam): every instruction of each footprint, by key
+    // ((PB << 19) | (PC << 3) | state), with the entry it belongs to
+    struct RamRun { uint32_t start, length; };          // indexes into work RAM
+    struct RamEntry { uint32_t entry; uint8_t state; uint64_t hash; uint32_t firstRun, runCount; BankFn fn; };
+    struct RamInsn { uint32_t key, entry; };
+    struct RamNative { const RamEntry* entries; int entryCount; const RamRun* runs; const RamInsn* insns; int insnCount; };
+
     SnesEngine();
 
     bool load(const uint8_t* data, size_t size);
     void setNative(const BankFn* banks) { native = banks; }   // null: interpret everything
+    void setRamNative(const RamNative* ram);
     void reset();
     void runFrame();
+
+    // A standalone build (SNES2CPP_STANDALONE) has no interpreter for the
+    // game's code: reaching code with no translation logs it to the code
+    // record (so the next build has it) and stops the game (stopped(), and
+    // stopReason says where), in the middle of its frame.
+    void setNoInterpreter(bool on) { noInterpreter = on; }
+    bool stopped() const { return !stopReason.empty(); }
+    std::string stopReason;
 
     const uint16_t* frameBuffer() const { return frame.data(); }   // SCREEN_W x SCREEN_H, RGB565
     void setAudioFormat(int rate, bool s16Stereo) { apu.setOutput(rate, s16Stereo); }
     void audioCallback(uint8_t* stream, int length) { apu.mix(stream, length); }
+    void takeAudio(std::vector<int16_t>& out) { apu.drain(out); }   // 16-bit stereo, at the rate set
+    bool pal() const { return cart.pal(); }
     SNESPad& pad(int n) { return n ? pad2 : pad1; }
     SNESCartridge& cartridge() { return cart; }
     uint64_t frameCount() const { return frames; }
@@ -67,8 +89,16 @@ public:
 
     // ROM code that ran interpreted: (24-bit address << 3) | state
     std::set<uint32_t> codeRecord;
+    // Code in RAM that ran interpreted: its "R" line of the code record, by
+    // entry point and hash (see RamCode.cpp)
+    std::map<std::pair<uint32_t, uint64_t>, std::string> ramRecord;
     bool codeRecordChanged = false;
     bool romCode(uint32_t addr) const;
+    static bool isRamAddress(uint32_t addr);
+    // RAM code's footprint and hash (as snes/converter/ramcode65816.py)
+    bool ramWalk(uint32_t entry, int state, std::vector<uint32_t>& keys,
+                 std::vector<std::pair<uint32_t, uint32_t>>& runs) const;
+    uint64_t ramHash(uint32_t entry, int state, const std::pair<uint32_t, uint32_t>* runs, size_t count) const;
     // Counters (nativeSteps only with SNES2CPP_STATS)
     uint64_t interpretedSteps = 0, ramSteps = 0, nativeSteps = 0, nativeEntries = 0;
 
@@ -86,6 +116,21 @@ private:
     SNESPad pad1, pad2;
     CPU65816 cpu;
     const BankFn* native = nullptr;
+    const RamNative* ramNative = nullptr;
+    std::vector<uint8_t> ramWatchBytes;
+    std::vector<uint32_t> ramChecked;            // per RAM entry: the bus.ramGen it was found right at
+    std::unordered_set<uint32_t> ramCovered;     // RAM code logged this frame (keys as RamInsn's)
+    struct LoggedRam
+    {
+        uint32_t entry; int state; uint64_t hash;
+        std::vector<std::pair<uint32_t, uint32_t>> runs;
+        std::vector<uint32_t> keys;
+    };
+    std::vector<LoggedRam> ramLogged;            // what this session logged, and the keys it covers
+    std::unordered_map<uint32_t, std::vector<uint32_t>> ramLoggedByKey;
+    std::unordered_map<uint32_t, int> ramVersions;
+    bool runRam();
+    void logRamEntry(uint32_t addr, int state);
 
     std::vector<uint16_t> frame;
     uint64_t frames = 0;
@@ -107,6 +152,8 @@ private:
         return bus.nmiPending || (bus.irqLine && !(cpu.r.P & CPU65816::FI));
     }
     void interpretStep();
+    void logCode();                               // code with no translation, for the code record
+    bool noInterpreter = false;
 };
 
 #endif

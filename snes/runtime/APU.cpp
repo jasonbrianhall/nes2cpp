@@ -100,6 +100,18 @@ void SNESAPU::mix(uint8_t* stream, int length)
     }
 }
 
+void SNESAPU::drain(std::vector<int16_t>& out)
+{
+#ifndef __DJGPP__
+    std::lock_guard<std::mutex> lock(ringMutex);
+#endif
+    for (; ringCount; ringCount--) {
+        out.push_back(ring[ringRead * 2]);
+        out.push_back(ring[ringRead * 2 + 1]);
+        ringRead = (ringRead + 1) % RING;
+    }
+}
+
 void SNESAPU::serialize(StateIO& s)
 {
     spc.serialize(s);

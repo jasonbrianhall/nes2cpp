@@ -1,6 +1,6 @@
 // nes2cpp Builder: a window around the build pipeline (Pipeline.cpp).
 //
-// Pick a .nes file, set the program's name, window title and icon, and build
+// Pick a .nes file (or a SNES .sfc / .smc: snes2cpp), set the program's name, window title and icon, and build
 // a program that needs nothing else. Play it: code the game had to interpret
 // is recorded, the builder notices, and the next build translates it too.
 // Settings are kept per ROM (by its SHA-1) in builder.ini, next to the
@@ -92,6 +92,28 @@ long distinctInstructions(const std::vector<std::string>& files, std::map<std::s
                 {
                     if (local.insert(line).second) mine++;
                     all.insert(line);
+                }
+            }
+            else if (end - pos >= 8)
+            {
+                // SNES records: "BBAAAA STATE" (a ROM entry point), "R BBAAAA STATE HASH ..." (code in RAM)
+                std::string line = text.substr(pos, end - pos);
+                while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+                std::string key;
+                auto hex6 = [](const std::string& w) {
+                    return w.size() == 6 && w.find_first_not_of("0123456789ABCDEFabcdef") == std::string::npos;
+                };
+                if (line.size() >= 8 && line.size() <= 9 && hex6(line.substr(0, 6)) && line[6] == ' ')
+                    key = "S " + line;
+                else if (line.compare(0, 2, "R ") == 0 && line.size() > 30 && hex6(line.substr(2, 6)))
+                {
+                    size_t sp = line.find(' ', 9), sp2 = sp == std::string::npos ? sp : line.find(' ', sp + 1);
+                    key = line.substr(0, sp2 == std::string::npos ? line.size() : sp2);
+                }
+                if (!key.empty())
+                {
+                    if (local.insert(key).second) mine++;
+                    all.insert(key);
                 }
             }
             pos = end + 1;
@@ -275,7 +297,10 @@ bool DropTarget::OnDropFiles(wxCoord, wxCoord, const wxArrayString& files)
 {
     // the ROM first, so records and an icon dropped with it go to that ROM
     for (const wxString& f : files)
-        if (wxFileName(f).GetExt().Lower() == "nes") frame->openRom(U(f));
+    {
+        wxString ext = wxFileName(f).GetExt().Lower();
+        if (ext == "nes" || ext == "sfc" || ext == "smc") frame->openRom(U(f));
+    }
     for (const wxString& f : files)
     {
         wxString ext = wxFileName(f).GetExt().Lower();
@@ -328,7 +353,7 @@ BuilderFrame::BuilderFrame(const std::string& dir, const wxString& startRom)
     timer.Start(2000);
     updateState();
     if (!startRom.empty()) openRom(U(startRom));
-    else setStatus(toolchainOk ? "Open a .nes file to start (File > Open ROM, or drop it on this window)."
+    else setStatus(toolchainOk ? "Open a .nes or .sfc file to start (File > Open ROM, or drop it on this window)."
                                : W(toolchainError),
                    toolchainOk ? wxNullColour : *wxRED);
 }
@@ -361,7 +386,7 @@ void BuilderFrame::makeControls()
     grid->Add(romText, 1, wxEXPAND);
     grid->Add(new wxButton(gameBox->GetStaticBox(), ID_BROWSE_ROM, "Open..."));
     grid->AddSpacer(0);
-    romInfo = new wxStaticText(gameBox->GetStaticBox(), wxID_ANY, "No ROM yet: open a .nes file or drop one here.");
+    romInfo = new wxStaticText(gameBox->GetStaticBox(), wxID_ANY, "No ROM yet: open a .nes or .sfc file or drop one here.");
     romInfo->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
     grid->Add(romInfo, 1, wxEXPAND);
     grid->AddSpacer(0);
@@ -667,6 +692,12 @@ void BuilderFrame::openRom(const std::string& path)
     std::string desc = format("%s (mapper %d), %d KB PRG, %d KB CHR%s", ri.mapperName.c_str(), ri.mapper, ri.prgKB,
                               ri.chrKB, ri.battery ? ", battery save" : "");
     if (!ri.supported) desc = format("Mapper %d: not supported yet", ri.mapper);
+    if (ri.snes)
+    {
+        desc = format("SNES, %s%s, %d KB%s", ri.snesMapping.c_str(), ri.fast ? " FastROM" : "", ri.romKB,
+                      ri.battery ? ", battery save" : "");
+        if (!ri.supported) desc = format("SNES with an enhancement chip ($%02X): not supported yet", ri.chipset);
+    }
     romInfo->SetLabel(W(desc));
     romInfo->SetForegroundColour(ri.supported ? wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT) : *wxRED);
     history.AddFileToHistory(W(path));
@@ -853,9 +884,12 @@ void BuilderFrame::updateState()
 
     // tools
     bool idle = !building && runningTool == Tool::None && haveRom;
-    bool recorderOk = hostToolchainOk && fileExists(repoFile("tools/tracer/Recorder.cpp"));
-    bool fuzzOk = recorderOk && !python.empty() && fileExists(repoFile("tools/fuzz.py"));
-    bool asmOk = !python.empty() && fileExists(repoFile("tools/trace2asm.py"));
+    // (SNES games: the recorder is the game itself with --interpret; fuzzing and
+    // the assembly export are for NES games)
+    bool snes = haveRom && info.snes;
+    bool recorderOk = hostToolchainOk && fileExists(repoFile(snes ? "snes/runtime/SnesEngine.cpp" : "tools/tracer/Recorder.cpp"));
+    bool fuzzOk = !snes && recorderOk && !python.empty() && fileExists(repoFile("tools/fuzz.py"));
+    bool asmOk = !snes && !python.empty() && fileExists(repoFile("tools/trace2asm.py"));
     traceButton->Enable(idle && recorderOk);
     traceButton->SetLabel(runningTool == Tool::Trace ? "Recording..." : "Record code...");
     if (runningTool == Tool::Fuzz)
@@ -880,7 +914,10 @@ void BuilderFrame::updateState()
         bar->Enable(ID_ASM, asmButton->IsEnabled());
     }
     wxString note;
-    if (!hostToolchainOk)
+    if (snes && hostToolchainOk)
+        note = "SNES games: Record code plays the game with every instruction interpreted. Fuzzing and "
+               "exporting assembly are for NES games.";
+    else if (!hostToolchainOk)
         note = "Recording and fuzzing need a compiler for this computer: " + W(hostToolchainError);
     else if (!fileExists(repoFile("tools/tracer/Recorder.cpp")))
         note = "The code recorder's sources (tools/tracer) aren't next to this program.";
@@ -897,7 +934,9 @@ void BuilderFrame::updateState()
 void BuilderFrame::onBrowseRom(wxCommandEvent&)
 {
     wxString dir = rom.empty() ? config->Read("/lastRomDir", "") : W(dirName(rom));
-    wxFileDialog dlg(this, "Open a NES ROM", dir, "", "NES ROMs (*.nes)|*.nes;*.NES",
+    wxFileDialog dlg(this, "Open a ROM", dir, "",
+                     "NES and SNES ROMs (*.nes;*.sfc;*.smc)|*.nes;*.NES;*.sfc;*.SFC;*.smc;*.SMC|"
+                     "NES ROMs (*.nes)|*.nes;*.NES|SNES ROMs (*.sfc;*.smc)|*.sfc;*.SFC;*.smc;*.SMC",
                      wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dlg.ShowModal() == wxID_OK) openRom(U(dlg.GetPath()));
 }
@@ -1303,7 +1342,9 @@ void BuilderFrame::launchTrace(const std::string& recorder)
     hiddenRecords.erase(traceFile);
     saveRomSettings();
     appendLog(W("Recording to " + traceFile + "\n"));
-    if (startTool(Tool::Trace, {recorder},
+    std::vector<std::string> args = {recorder};
+    if (info.snes) args.push_back("--interpret");   // (SNES: the game itself, every instruction interpreted)
+    if (startTool(Tool::Trace, args,
                   {{"NES2CPP_TRACE", traceFile}, {"NES2CPP_STATE_NAME", programName() + "-trace"}}, false))
         setStatus(W("Recording: play the game, and everything it runs goes into " + baseName(traceFile) +
                     ". Alt+X or close its window when done."));
