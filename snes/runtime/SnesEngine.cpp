@@ -47,6 +47,13 @@ bool SnesEngine::romCode(uint32_t addr) const
         if (!cart.codeAtStart(bank)) return false;
         return bank >= 0xC0 || (!(bank & 0x40) && a >= 0x8000);
     }
+    if (cart.chip() == SNESCartridge::SA1) {
+        // ($00-$3F/$80-$BF:$8000-$FFFF: 4 MB LoROM-style, $C0-$FF: 64 KB
+        // banks; the Super MMC can move them, and code in a moved bank isn't
+        // logged. I-RAM and BW-RAM code is the interpreter's.)
+        if (!cart.codeAtStart(bank)) return false;
+        return bank >= 0xC0 || (!(bank & 0x40) && a >= 0x8000);
+    }
     if (cart.chip() == SNESCartridge::SUPERFX)   // ($40-$5F/$C0-$DF: 64 KB banks; $60-$7D, $E0-$FF aren't ROM)
         return a >= 0x8000 && (!(bank & 0x40) || !(bank & 0x20));
     if (cart.mapping() == SNESCartridge::LOROM) return a >= 0x8000;

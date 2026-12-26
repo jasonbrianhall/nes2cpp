@@ -38,7 +38,7 @@ public:
     // Set by the frame loop; the CPU takes them between instructions
     bool nmiPending = false;
     bool irqLine = false;
-    // The cartridge chip's IRQ (the Super FX's), and running the chip up
+    // The cartridge chip's IRQ (the Super FX's or the SA-1's), and running the chip up
     // to now: before anything of the cartridge's is read or written, and
     // at each frame-loop event
     bool chipIRQ = false;

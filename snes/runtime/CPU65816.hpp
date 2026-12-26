@@ -19,14 +19,12 @@
  */
 
 #include <cstdint>
-#ifdef CPU65816_TEST_BUS
-#include CPU65816_TEST_BUS
-#else
-#include "Bus.hpp"
-#endif
 #include "StateIO.hpp"
 
-class CPU65816
+// BUS: the bus it runs on, SNESBus for the console's CPU. The SA-1 (SA1.hpp)
+// is a second 65C816 on its own bus. Both are instantiated in CPU65816.cpp.
+template <class BUS>
+class CPU65816T
 {
 public:
     struct Regs {
@@ -36,7 +34,7 @@ public:
     };
     enum : uint8_t { FC = 0x01, FZ = 0x02, FI = 0x04, FD = 0x08, FX = 0x10, FM = 0x20, FV = 0x40, FN = 0x80 };
 
-    explicit CPU65816(SNESBus& b) : bus(b) {}
+    explicit CPU65816T(BUS& b) : bus(b) {}
 
     void reset();
     void step();                 // one instruction (or interrupt entry, or a wait cycle)
@@ -45,12 +43,17 @@ public:
     Regs& regsMutable() { return r; }   // tests and debugging
     bool stopped() const { return stp; }
     bool waiting() const { return wai; }
+    // The SA-1: its interrupts go to an address its registers give (no
+    // vector read), and they end a WAI; its reset clears a STP
+    void interruptTo(uint16_t pc);
+    void wake() { wai = false; }
+    void unstop() { stp = false; }
 
     void serialize(StateIO& s) { s.pod(r); s.pod(stp); s.pod(wai); }
 
 private:
     friend class SnesEngine;     // snes2cpp: shares the registers with translated code
-    SNESBus& bus;
+    BUS& bus;
     Regs r{};
     bool stp = false, wai = false;
 
@@ -87,7 +90,7 @@ private:
     template <int MODE> uint32_t ea(bool write);
     template <int MODE> uint16_t ld(bool w8);
     template <int MODE> void st(uint16_t v, bool w8);
-    template <int MODE> void rmw(uint16_t (CPU65816::*op)(uint16_t, bool));
+    template <int MODE> void rmw(uint16_t (CPU65816T::*op)(uint16_t, bool));
     static uint32_t second(uint32_t a, bool bank0) { return bank0 ? ((a + 1) & 0xFFFF) : ((a + 1) & 0xFFFFFF); }
 
     void setNZ(uint16_t v, bool w8);
@@ -118,5 +121,12 @@ private:
     void interrupt(uint16_t nativeVector, uint16_t emuVector);
     void blockMove(int dir);
 };
+
+#ifdef CPU65816_TEST_BUS
+#include CPU65816_TEST_BUS
+#else
+class SNESBus;
+#endif
+using CPU65816 = CPU65816T<SNESBus>;
 
 #endif

@@ -52,7 +52,7 @@ int SNESCartridge::scoreHeader(uint32_t at) const
     uint16_t check = h[0x1E] | (h[0x1F] << 8), comp = h[0x1C] | (h[0x1D] << 8);
     if ((uint16_t)(check + comp) == 0xFFFF) score += 8;
     uint8_t mode = h[0x15] & ~0x10;
-    if (at == 0x7FC0 && (mode == 0x20 || mode == 0x22)) score += 4;   // ($22: LoROM with the S-DD1)
+    if (at == 0x7FC0 && (mode == 0x20 || mode == 0x22 || mode == 0x23)) score += 4;   // ($22: the S-DD1, $23: the SA-1)
     if (at == 0xFFC0 && mode == 0x21) score += 4;
     if (at == 0x40FFC0 && mode == 0x25) score += 4;
     uint16_t reset = h[0x3C] | (h[0x3D] << 8);
@@ -105,6 +105,8 @@ bool SNESCartridge::loadData(const uint8_t* data, size_t size)
         chipType = SDD1;                 // (+ RAM + battery: $45, Star Ocean)
     } else if ((chipsetByte & 0xF0) == 0x10 && map == LOROM) {
         chipType = SUPERFX;              // ($13-$15, $1A: ROM + Super FX + RAM (+ battery))
+    } else if ((chipsetByte & 0xF0) == 0x30 && map == LOROM && (h[0x15] & ~0x10) == 0x23) {
+        chipType = SA1;                  // ($32, $34, $35: ROM + SA-1 (+ RAM + battery); map mode $23)
     } else if (chipsetByte == 0xF3 && map == LOROM && headerAt >= 1 && rom[headerAt - 1] == 0x10) {
         chipType = CX4;                  // (chipset $F3: a custom chip; $10 in the extended header: the Cx4)
     } else if (chipsetByte > 0x02) chipType = OTHER_CHIP;
@@ -131,10 +133,11 @@ bool SNESCartridge::loadData(const uint8_t* data, size_t size)
     sdd1.connect(sdd1Rom, this);
     superfx.connect(fxRom, this, (uint32_t)rom.size(), &fxRAM());
     cx4.connect(cx4Rom, this);
+    sa1.connect(sa1Rom, this, (uint32_t)rom.size(), &sram, isPAL);
     resetChip();
 
     static const char* maps[] = { "LoROM", "HiROM", "ExHiROM" };
-    static const char* chips[] = { "", ", DSP-1", ", S-DD1", ", Cx4", ", Super FX", ", unsupported chip" };
+    static const char* chips[] = { "", ", DSP-1", ", S-DD1", ", Cx4", ", Super FX", ", SA-1", ", unsupported chip" };
     printf("SNES ROM: \"%s\", %s%s, %u KB ROM, %u KB SRAM, %s%s\n", name.c_str(),
            maps[map], fast ? " (FastROM)" : "", (unsigned)(rom.size() / 1024),
            (unsigned)(sram.size() / 1024), isPAL ? "PAL" : "NTSC", chips[chipType]);
@@ -148,6 +151,8 @@ void SNESCartridge::resetChip()
     cx4.reset();
     superfx.reset();
     superfx.syncClock(0);
+    sa1.reset();
+    sa1.syncClock(0);
     std::fill(fxRam.begin(), fxRam.end(), 0);
 }
 
@@ -172,6 +177,15 @@ uint8_t SNESCartridge::fxRom(void* self, uint32_t offset)
 
 // The Cx4 reading the ROM (its copies, sprite lists and wireframes)
 uint8_t SNESCartridge::cx4Rom(void* self, uint32_t offset)
+{
+    SNESCartridge* c = (SNESCartridge*)self;
+    uint8_t v = c->romAt(offset);
+    c->noteData();                        // (snes2cpp: the code record keeps it, as ROM data)
+    return v;
+}
+
+// The SA-1 reading the ROM (its program and data)
+uint8_t SNESCartridge::sa1Rom(void* self, uint32_t offset)
 {
     SNESCartridge* c = (SNESCartridge*)self;
     uint8_t v = c->romAt(offset);
@@ -220,6 +234,19 @@ uint8_t SNESCartridge::read(uint32_t addr, bool& mapped) const
         mapped = false;
         return 0;
     }
+    if (chipType == SA1) {
+        // ROM through the Super MMC at $00-$3F/$80-$BF:$8000-$FFFF and
+        // $C0-$FF; BW-RAM at $6000-$7FFF (8 KB of it) and $40-$4F
+        bool lo = !(bank & 0x40);
+        if ((lo && a >= 0x8000) || bank >= 0xC0) {
+            uint8_t v;
+            if (sa1.cpuVector(addr, v)) { lastRom = -1; return v; }
+            return romAt(sa1.romOffset(addr));
+        }
+        if ((lo && a >= 0x6000) || (bank & 0xF0) == 0x40) return sa1.cpuBWRAM(addr);
+        mapped = false;
+        return 0;
+    }
     if (chipType == CX4 && !(bank & 0x40) && a >= 0x6000 && a < 0x8000)
         return cx4.read(a);               // its RAM and registers (not ROM data: lastRom stays -1)
     if (chipType == SDD1) {
@@ -265,6 +292,11 @@ void SNESCartridge::write(uint32_t addr, uint8_t value)
         return;
     }
     if (chipType == CX4 && !(bank & 0x40) && a >= 0x6000 && a < 0x8000) { cx4.write(a, value); return; }
+    if (chipType == SA1) {
+        if (missingAt >= 0) return;       // (see noteData)
+        if ((!(bank & 0x40) && a >= 0x6000 && a < 0x8000) || (bank & 0xF0) == 0x40) sa1.cpuBWRAMWrite(addr, value);
+        return;
+    }
     if (chipType == SUPERFX) {
         std::vector<uint8_t>& ram = fxRAM();
         if (ram.empty()) return;
@@ -291,4 +323,5 @@ void SNESCartridge::serialize(StateIO& s)
         if (!fxRam.empty()) s.bytes(fxRam.data(), fxRam.size());
         superfx.serialize(s);
     }
+    if (chipType == SA1) sa1.serialize(s);
 }

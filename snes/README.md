@@ -29,11 +29,11 @@ as for NES games; Export assembly (trace2asm) is NES only.
 What it takes so far: LoROM, HiROM and ExHiROM cartridges with or without
 battery RAM, and of the enhancement chips the DSP-1 (Super Mario Kart, Pilotwings,
 ...), the S-DD1 (Street Fighter Alpha 2, Star Ocean), the Cx4 (Mega Man X2
-and X3) and the Super FX (Star Fox, Yoshi's Island, ...); not yet the DSP-2/3/4,
-SA-1, ... The runtime is
+and X3), the Super FX (Star Fox, Yoshi's Island, ...) and the SA-1 (Super Mario
+RPG, Kirby Super Star, ...); not yet the DSP-2/3/4, SPC7110, ... The runtime is
 WarpSNES (from [WarpNES](https://github.com/jasonbrianhall/warpnes)): its
 cartridge (with the DSP-1, DSP1.cpp, the S-DD1's banks and graphics
-decompression, SDD1.cpp, the Cx4, Cx4.cpp, and the Super FX, SuperFX.cpp), bus, DMA and HDMA, PPU, SPC700 and DSP, and its 65C816
+decompression, SDD1.cpp, the Cx4, Cx4.cpp, the Super FX, SuperFX.cpp, and the SA-1, SA1.cpp), bus, DMA and HDMA, PPU, SPC700 and DSP, and its 65C816
 interpreter for code that has no translation. The sound CPU is always
 emulated: games upload its program at boot.
 
@@ -272,12 +272,16 @@ turns that off. Battery RAM is kept in `<program>.srm`.
 ## Not yet
 
 - No MS-DOS build (`make dos` says so), and no `make asm`.
-- Enhancement chips other than the DSP-1, the S-DD1, the Cx4 and the Super FX; the WarpSNES limits (no interlace, a line
+- Enhancement chips other than the DSP-1, the S-DD1, the Cx4, the Super FX and the SA-1; the WarpSNES limits (no interlace, a line
   is drawn whole at H = 276) apply.
 - S-DD1 games run code from the chip's banks $C0-$FF too. The converter translates those banks as
   the console starts them; if a game moves one (its bank registers, or bit 7 of $4805/$4807), the
   code there runs on the interpreter while it's moved (a standalone build stops there). Street
   Fighter Alpha 2 doesn't move them.
+- The SA-1 is a second 65C816, and its code runs on the interpreter (the program's own counts are
+  the console CPU's). Its ROM reads go in the code record as data, so standalone builds have its
+  program. As with the S-DD1, banks the game switches with the Super MMC ($2220-$2223) run on the
+  interpreter.
 - Code in RAM is only translated in its own bank and only while it runs from
   RAM: a routine that jumps from RAM into another bank of RAM, or through an
   indirect jump, continues on the interpreter there (and is logged, so the

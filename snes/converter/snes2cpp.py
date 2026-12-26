@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""snes2cpp: SNES ROM -> C++ (LoROM, HiROM and ExHiROM; of the enhancement chips, the DSP-1, the S-DD1, the Cx4 and the Super FX)
+"""snes2cpp: SNES ROM -> C++ (LoROM, HiROM and ExHiROM; of the enhancement chips, the DSP-1, the S-DD1, the Cx4, the Super FX and the SA-1)
 
     snes2cpp.py game.sfc gen/ [--trace game.trace ...] [--trace-list list.txt]
 
@@ -59,11 +59,12 @@ class Rom:
         self.chipset = h[0x16]
         self.fast = bool(h[0x15] & 0x10)
         self.chip = self.chip_name(self.chipset, self.title, self.mapping, h[0x15], data[self.header - 1])
-        if self.chip not in (None, 'DSP-1', 'S-DD1', 'Cx4', 'Super FX'):
+        if self.chip not in (None, 'DSP-1', 'S-DD1', 'Cx4', 'Super FX', 'SA-1'):
             raise SystemExit(f"\"{self.title}\" has {self.chip}: snes2cpp handles ROM-only cartridges "
-                             f"(with or without SRAM), the DSP-1, the S-DD1, the Cx4 and the Super FX so far")
+                             f"(with or without SRAM), the DSP-1, the S-DD1, the Cx4, the Super FX and the SA-1 so far")
         self.sdd1 = self.chip == 'S-DD1'
         self.superfx = self.chip == 'Super FX'
+        self.sa1 = self.chip == 'SA-1'
 
     @staticmethod
     def chip_name(chipset, title, mapping=LOROM, mode=0x20, subtype=None):
@@ -72,7 +73,8 @@ class Rom:
         them the DSP-1, and the few DSP-2/3/4 games go by their title. $43
         and $45 on a LoROM board with map mode $22 are the S-DD1. $F3 (a custom
         chip) on LoROM with subtype $10 (the byte before the header) is the
-        Cx4. $13-$1A on LoROM ($13, $14, $15, $1A) are the Super FX."""
+        Cx4. $13-$1A on LoROM ($13, $14, $15, $1A) are the Super FX. $32-$35
+        on LoROM with map mode $23 are the SA-1."""
         if chipset <= 0x02:
             return None
         if chipset in (0x43, 0x45) and mapping == Rom.LOROM and (mode & ~0x10) == 0x22:
@@ -81,6 +83,8 @@ class Rom:
             return 'Cx4'
         if chipset & 0xF0 == 0x10 and mapping == Rom.LOROM:
             return 'Super FX'
+        if chipset & 0xF0 == 0x30 and mapping == Rom.LOROM and (mode & ~0x10) == 0x23:
+            return 'SA-1'
         if chipset > 0x05:
             return f"an enhancement chip (chipset byte ${chipset:02X})"
         if title.startswith("DUNGEON MASTER"):
@@ -102,7 +106,7 @@ class Rom:
         if (check + comp) & 0xFFFF == 0xFFFF:
             score += 8
         mode = h[0x15] & ~0x10
-        if at == 0x7FC0 and mode in (0x20, 0x22): score += 4   # ($22: LoROM with the S-DD1)
+        if at == 0x7FC0 and mode in (0x20, 0x22, 0x23): score += 4   # ($22: the S-DD1, $23: the SA-1)
         if at == 0xFFC0 and mode == 0x21: score += 4
         if at == 0x40FFC0 and mode == 0x25: score += 4
         reset = h[0x3C] | (h[0x3D] << 8)
@@ -145,6 +149,18 @@ class Rom:
                 return None
             else:
                 off = ((bank & 0x3F) << 15) | (a & 0x7FFF)
+        elif self.sa1:
+            # Cartridge.cpp's SA-1 map as the console starts it (the Super
+            # MMC's blocks at 0-3, LoROM banks not switched): $00-$3F and
+            # $80-$BF:$8000-$FFFF the 4 MB in 32 KB banks, $C0-$FF in 64 KB
+            # banks. (SnesEngine runs no translation in a bank the game has
+            # switched.) I-RAM and BW-RAM aren't ROM.
+            if bank >= 0xC0:
+                off = ((bank & 0x3F) << 16) | a
+            elif bank & 0x40 or a < 0x8000:
+                return None
+            else:
+                off = ((bank & 0x80) << 14) | ((bank & 0x3F) << 15) | (a & 0x7FFF)
         elif self.superfx:
             # Cartridge.cpp's Super FX map: $00-$3F/$80-$BF:$8000-$FFFF LoROM,
             # $40-$5F/$C0-$DF the ROM in 64 KB banks; the rest isn't ROM
@@ -175,7 +191,7 @@ class Rom:
         the S-DD1, $C0-$FF:$0000-$7FFF is ROM too, but a guess read on into
         data there reaches every bank, so guesses stay at $8000 and up, as
         in LoROM: the code record has the targets the game really uses."""
-        return self.offset(addr) is not None and (not self.sdd1 or addr & 0xFFFF >= 0x8000)
+        return self.offset(addr) is not None and (not (self.sdd1 or self.sa1) or addr & 0xFFFF >= 0x8000)
 
     def byte(self, addr):
         off = self.offset(addr, mirrors=True)
@@ -359,7 +375,7 @@ class Analysis:
             w = self.rom.word(a)
             if w is None or self.rom.offset(bank << 16 | w) is None:
                 break
-            if self.rom.mapping == Rom.LOROM and w < 0x8000:   # (S-DD1 too: see guess_ok)
+            if self.rom.mapping == Rom.LOROM and w < 0x8000:   # (S-DD1 and SA-1 too: see guess_ok)
                 break
             out.append(bank << 16 | w)
         if out:

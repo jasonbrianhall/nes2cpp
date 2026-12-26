@@ -33,7 +33,7 @@ int SNESBus::speed(uint32_t addr) const
 
 void SNESBus::syncChip()
 {
-    if (cart.chip() != SNESCartridge::SUPERFX) return;
+    if (!cart.chipRuns()) return;
     cart.chipRun(clock);
     bool i = cart.chipIRQ();
     if (i != chipIRQ) {
@@ -62,9 +62,15 @@ uint8_t SNESBus::read(uint32_t addr)
             syncChip();                      // ($3031 clears its IRQ)
             return mdr;
         }
+        if (cart.chip() == SNESCartridge::SA1) {
+            if (a >= 0x2200 && a < 0x2400) { syncChip(); return mdr = cart.sa1IORead(a, mdr); }
+            if (a >= 0x3000 && a < 0x3800) { syncChip(); return mdr = cart.sa1IRAMRead(a); }
+        }
         if (a < 0x6000) return mdr;                  // unmapped: open bus
     }
-    syncChip();
+    // (SA-1: not on the interpreter's opcode fetches, which translated code
+    // doesn't make, so both see the SA-1 at the same times)
+    if (!cpuFetch || cart.chip() != SNESCartridge::SA1) syncChip();
     bool mapped;
     cart.lastRom = -1;
     uint8_t v = cart.read(addr, mapped);
@@ -91,6 +97,10 @@ void SNESBus::write(uint32_t addr, uint8_t v)
             cart.fxIOWrite(a, v);
             syncChip();
             return;
+        }
+        if (cart.chip() == SNESCartridge::SA1) {
+            if (a >= 0x2200 && a < 0x2400) { syncChip(); cart.sa1IOWrite(a, v); syncChip(); return; }
+            if (a >= 0x3000 && a < 0x3800) { syncChip(); cart.sa1IRAMWrite(a, v); return; }
         }
         if (a < 0x6000) return;
     }

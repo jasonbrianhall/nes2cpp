@@ -1,4 +1,8 @@
 #include "CPU65816.hpp"
+#ifndef CPU65816_TEST_BUS
+#include "Bus.hpp"
+#include "SA1.hpp"
+#endif
 
 // Addressing modes for ea<MODE>()
 enum {
@@ -10,7 +14,7 @@ enum {
 // into the next bank
 static constexpr bool bank0Mode(int m) { return m == AM_DP || m == AM_DPX || m == AM_DPY || m == AM_SR; }
 
-void CPU65816::reset()
+template <class BUS> void CPU65816T<BUS>::reset()
 {
     r = Regs{};
     r.E = true;
@@ -22,19 +26,19 @@ void CPU65816::reset()
 }
 
 // After anything that can change E, M or X
-void CPU65816::flagsChanged()
+template <class BUS> void CPU65816T<BUS>::flagsChanged()
 {
     if (r.E) { r.P |= FM | FX; r.S = 0x0100 | (r.S & 0xFF); }
     if (x8()) { r.X &= 0xFF; r.Y &= 0xFF; }
 }
 
-void CPU65816::push(uint8_t v)
+template <class BUS> void CPU65816T<BUS>::push(uint8_t v)
 {
     wr(r.S, v);
     r.S = r.E ? (uint16_t)((r.S & 0xFF00) | ((r.S - 1) & 0xFF)) : (uint16_t)(r.S - 1);
 }
 
-uint8_t CPU65816::pull()
+template <class BUS> uint8_t CPU65816T<BUS>::pull()
 {
     r.S = r.E ? (uint16_t)((r.S & 0xFF00) | ((r.S + 1) & 0xFF)) : (uint16_t)(r.S + 1);
     return rd(r.S);
@@ -42,25 +46,25 @@ uint8_t CPU65816::pull()
 
 // Direct page address: in emulation mode with DL = 0 the page wraps like
 // the 6502's zero page
-uint32_t CPU65816::dpAddr(uint32_t off) const
+template <class BUS> uint32_t CPU65816T<BUS>::dpAddr(uint32_t off) const
 {
     if (r.E && !(r.D & 0xFF)) return (r.D & 0xFF00) | (off & 0xFF);
     return (r.D + off) & 0xFFFF;
 }
 
-void CPU65816::setNZ(uint16_t v, bool w8)
+template <class BUS> void CPU65816T<BUS>::setNZ(uint16_t v, bool w8)
 {
     r.P &= ~(FN | FZ);
     if (w8) { if (!(v & 0xFF)) r.P |= FZ; if (v & 0x80) r.P |= FN; }
     else    { if (!v) r.P |= FZ; if (v & 0x8000) r.P |= FN; }
 }
 
-void CPU65816::setA(uint16_t v)
+template <class BUS> void CPU65816T<BUS>::setA(uint16_t v)
 {
     r.A = m8() ? (uint16_t)((r.A & 0xFF00) | (v & 0xFF)) : v;
 }
 
-template <int MODE> uint32_t CPU65816::ea(bool write)
+template <class BUS> template <int MODE> uint32_t CPU65816T<BUS>::ea(bool write)
 {
     uint32_t o, p;
     switch (MODE) {
@@ -118,7 +122,7 @@ template <int MODE> uint32_t CPU65816::ea(bool write)
     return 0;
 }
 
-template <int MODE> uint16_t CPU65816::ld(bool w8)
+template <class BUS> template <int MODE> uint16_t CPU65816T<BUS>::ld(bool w8)
 {
     uint32_t a = ea<MODE>(false);
     uint16_t v = rd(a);
@@ -126,14 +130,14 @@ template <int MODE> uint16_t CPU65816::ld(bool w8)
     return v;
 }
 
-template <int MODE> void CPU65816::st(uint16_t v, bool w8)
+template <class BUS> template <int MODE> void CPU65816T<BUS>::st(uint16_t v, bool w8)
 {
     uint32_t a = ea<MODE>(true);
     wr(a, v & 0xFF);
     if (!w8) wr(second(a, bank0Mode(MODE)), v >> 8);
 }
 
-template <int MODE> void CPU65816::rmw(uint16_t (CPU65816::*op)(uint16_t, bool))
+template <class BUS> template <int MODE> void CPU65816T<BUS>::rmw(uint16_t (CPU65816T::*op)(uint16_t, bool))
 {
     bool w8 = m8();
     uint32_t a = ea<MODE>(true);
@@ -148,11 +152,11 @@ template <int MODE> void CPU65816::rmw(uint16_t (CPU65816::*op)(uint16_t, bool))
 
 // ---- ALU ----
 
-void CPU65816::opORA(uint16_t v) { setA(r.A | v); setNZ(r.A, m8()); }
-void CPU65816::opAND(uint16_t v) { setA(r.A & v); setNZ(r.A, m8()); }
-void CPU65816::opEOR(uint16_t v) { setA(r.A ^ v); setNZ(r.A, m8()); }
+template <class BUS> void CPU65816T<BUS>::opORA(uint16_t v) { setA(r.A | v); setNZ(r.A, m8()); }
+template <class BUS> void CPU65816T<BUS>::opAND(uint16_t v) { setA(r.A & v); setNZ(r.A, m8()); }
+template <class BUS> void CPU65816T<BUS>::opEOR(uint16_t v) { setA(r.A ^ v); setNZ(r.A, m8()); }
 
-void CPU65816::opADC(uint16_t v)
+template <class BUS> void CPU65816T<BUS>::opADC(uint16_t v)
 {
     int c = r.P & FC, res;
     if (m8()) {
@@ -190,7 +194,7 @@ void CPU65816::opADC(uint16_t v)
     }
 }
 
-void CPU65816::opSBC(uint16_t v)
+template <class BUS> void CPU65816T<BUS>::opSBC(uint16_t v)
 {
     int c = r.P & FC, res;
     if (m8()) {
@@ -228,7 +232,7 @@ void CPU65816::opSBC(uint16_t v)
     }
 }
 
-void CPU65816::opBIT(uint16_t v, bool imm)
+template <class BUS> void CPU65816T<BUS>::opBIT(uint16_t v, bool imm)
 {
     bool w8 = m8();
     uint16_t m = w8 ? 0xFF : 0xFFFF;
@@ -239,49 +243,49 @@ void CPU65816::opBIT(uint16_t v, bool imm)
     r.P = (v & o) ? (r.P | FV) : (r.P & ~FV);
 }
 
-void CPU65816::compare(uint16_t reg, uint16_t v, bool w8)
+template <class BUS> void CPU65816T<BUS>::compare(uint16_t reg, uint16_t v, bool w8)
 {
     if (w8) { reg &= 0xFF; v &= 0xFF; }
     r.P = (reg >= v) ? (r.P | FC) : (r.P & ~FC);
     setNZ((uint16_t)(reg - v), w8);
 }
 
-uint16_t CPU65816::opASL(uint16_t v, bool w8)
+template <class BUS> uint16_t CPU65816T<BUS>::opASL(uint16_t v, bool w8)
 {
     uint16_t top = w8 ? 0x80 : 0x8000;
     r.P = (v & top) ? (r.P | FC) : (r.P & ~FC);
     v <<= 1; if (w8) v &= 0xFF;
     setNZ(v, w8); return v;
 }
-uint16_t CPU65816::opLSR(uint16_t v, bool w8)
+template <class BUS> uint16_t CPU65816T<BUS>::opLSR(uint16_t v, bool w8)
 {
     r.P = (v & 1) ? (r.P | FC) : (r.P & ~FC);
     v >>= 1;
     setNZ(v, w8); return v;
 }
-uint16_t CPU65816::opROL(uint16_t v, bool w8)
+template <class BUS> uint16_t CPU65816T<BUS>::opROL(uint16_t v, bool w8)
 {
     uint16_t top = w8 ? 0x80 : 0x8000, c = r.P & FC;
     r.P = (v & top) ? (r.P | FC) : (r.P & ~FC);
     v = (v << 1) | c; if (w8) v &= 0xFF;
     setNZ(v, w8); return v;
 }
-uint16_t CPU65816::opROR(uint16_t v, bool w8)
+template <class BUS> uint16_t CPU65816T<BUS>::opROR(uint16_t v, bool w8)
 {
     uint16_t top = w8 ? 0x80 : 0x8000, c = r.P & FC;
     r.P = (v & 1) ? (r.P | FC) : (r.P & ~FC);
     v = (v >> 1) | (c ? top : 0);
     setNZ(v, w8); return v;
 }
-uint16_t CPU65816::opINC(uint16_t v, bool w8) { v++; if (w8) v &= 0xFF; setNZ(v, w8); return v; }
-uint16_t CPU65816::opDEC(uint16_t v, bool w8) { v--; if (w8) v &= 0xFF; setNZ(v, w8); return v; }
-uint16_t CPU65816::opTSB(uint16_t v, bool w8)
+template <class BUS> uint16_t CPU65816T<BUS>::opINC(uint16_t v, bool w8) { v++; if (w8) v &= 0xFF; setNZ(v, w8); return v; }
+template <class BUS> uint16_t CPU65816T<BUS>::opDEC(uint16_t v, bool w8) { v--; if (w8) v &= 0xFF; setNZ(v, w8); return v; }
+template <class BUS> uint16_t CPU65816T<BUS>::opTSB(uint16_t v, bool w8)
 {
     uint16_t m = w8 ? 0xFF : 0xFFFF;
     r.P = (r.A & v & m) ? (r.P & ~FZ) : (r.P | FZ);
     return (v | r.A) & m;
 }
-uint16_t CPU65816::opTRB(uint16_t v, bool w8)
+template <class BUS> uint16_t CPU65816T<BUS>::opTRB(uint16_t v, bool w8)
 {
     uint16_t m = w8 ? 0xFF : 0xFFFF;
     r.P = (r.A & v & m) ? (r.P & ~FZ) : (r.P | FZ);
@@ -290,7 +294,7 @@ uint16_t CPU65816::opTRB(uint16_t v, bool w8)
 
 // ---- control flow ----
 
-void CPU65816::branch(bool take)
+template <class BUS> void CPU65816T<BUS>::branch(bool take)
 {
     int8_t rel = (int8_t)fetch();
     if (!take) return;
@@ -301,7 +305,7 @@ void CPU65816::branch(bool take)
 }
 
 // BRK and COP: the signature byte, then the same entry as a hardware interrupt
-void CPU65816::softInterrupt(uint16_t nativeVector, uint16_t emuVector)
+template <class BUS> void CPU65816T<BUS>::softInterrupt(uint16_t nativeVector, uint16_t emuVector)
 {
     fetch();
     if (!r.E) push(r.PB);
@@ -315,7 +319,7 @@ void CPU65816::softInterrupt(uint16_t nativeVector, uint16_t emuVector)
     r.PC = pc | (rd(v + 1) << 8);
 }
 
-void CPU65816::interrupt(uint16_t nativeVector, uint16_t emuVector)
+template <class BUS> void CPU65816T<BUS>::interrupt(uint16_t nativeVector, uint16_t emuVector)
 {
     rd(((uint32_t)r.PB << 16) | r.PC);  // the opcode fetch that's thrown away
     io();
@@ -330,9 +334,22 @@ void CPU65816::interrupt(uint16_t nativeVector, uint16_t emuVector)
     r.PC = pc | (rd(v + 1) << 8);
 }
 
+template <class BUS> void CPU65816T<BUS>::interruptTo(uint16_t pc)
+{
+    rd(((uint32_t)r.PB << 16) | r.PC);
+    io();
+    if (!r.E) push(r.PB);
+    push(r.PC >> 8);
+    push(r.PC & 0xFF);
+    push(r.E ? (r.P & ~0x10) : r.P);
+    r.P = (r.P | FI) & ~FD;
+    r.PB = 0;
+    r.PC = pc;
+}
+
 // MVN (+1) and MVP (-1): one byte per execution; the instruction repeats
 // itself (PC back by 3) until A wraps to $FFFF, so interrupts get in
-void CPU65816::blockMove(int dir)
+template <class BUS> void CPU65816T<BUS>::blockMove(int dir)
 {
     uint8_t dst = fetch();
     uint8_t src = fetch();
@@ -367,12 +384,12 @@ void CPU65816::blockMove(int dir)
 
 #define RMW_GROUP(acc, dp, abs, dpx, absx, OP) \
     case acc:  io(); setA(OP(m8() ? (r.A & 0xFF) : r.A, m8())); break; \
-    case dp:   rmw<AM_DP>(&CPU65816::OP); break; \
-    case abs:  rmw<AM_ABS>(&CPU65816::OP); break; \
-    case dpx:  rmw<AM_DPX>(&CPU65816::OP); break; \
-    case absx: rmw<AM_ABSX>(&CPU65816::OP); break;
+    case dp:   rmw<AM_DP>(&CPU65816T::OP); break; \
+    case abs:  rmw<AM_ABS>(&CPU65816T::OP); break; \
+    case dpx:  rmw<AM_DPX>(&CPU65816T::OP); break; \
+    case absx: rmw<AM_ABSX>(&CPU65816T::OP); break;
 
-void CPU65816::step()
+template <class BUS> void CPU65816T<BUS>::step()
 {
     if (stp) { bus.idle(); return; }
     if (bus.nmiPending) { bus.nmiPending = false; wai = false; interrupt(0xFFEA, 0xFFFA); return; }
@@ -415,10 +432,10 @@ void CPU65816::step()
     RMW_GROUP(0x6A, 0x66, 0x6E, 0x76, 0x7E, opROR)
     RMW_GROUP(0x1A, 0xE6, 0xEE, 0xF6, 0xFE, opINC)
     RMW_GROUP(0x3A, 0xC6, 0xCE, 0xD6, 0xDE, opDEC)
-    case 0x04: rmw<AM_DP>(&CPU65816::opTSB); break;
-    case 0x0C: rmw<AM_ABS>(&CPU65816::opTSB); break;
-    case 0x14: rmw<AM_DP>(&CPU65816::opTRB); break;
-    case 0x1C: rmw<AM_ABS>(&CPU65816::opTRB); break;
+    case 0x04: rmw<AM_DP>(&CPU65816T::opTSB); break;
+    case 0x0C: rmw<AM_ABS>(&CPU65816T::opTSB); break;
+    case 0x14: rmw<AM_DP>(&CPU65816T::opTRB); break;
+    case 0x1C: rmw<AM_ABS>(&CPU65816T::opTRB); break;
 
     // BIT
     case 0x24: opBIT(ld<AM_DP>(m8()), false); break;
@@ -596,3 +613,8 @@ void CPU65816::step()
     case 0xDB: io(); io(); io(); stp = true; break;                                  // STP
     }
 }
+
+template class CPU65816T<SNESBus>;
+#ifndef CPU65816_TEST_BUS
+template class CPU65816T<SNESSA1>;
+#endif

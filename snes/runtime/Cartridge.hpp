@@ -8,8 +8,8 @@
  *
  * Mapping covered so far: LoROM, HiROM and ExHiROM, with SRAM, the DSP-1
  * math chip (DSP1.hpp), the S-DD1 decompression chip (SDD1.hpp), Capcom's
- * Cx4 (Cx4.hpp) and the Super FX (SuperFX.hpp). Other coprocessor boards
- * (DSP-2..4, SA-1, ...) are not; they get their
+ * Cx4 (Cx4.hpp), the Super FX (SuperFX.hpp) and the SA-1 (SA1.hpp). Other
+ * coprocessor boards (DSP-2..4, SPC7110, ...) are not; they get their
  * own classes later and plug in through read()/write() here.
  */
 
@@ -21,6 +21,7 @@
 #include "SDD1.hpp"
 #include "Cx4.hpp"
 #include "SuperFX.hpp"
+#include "SA1.hpp"
 
 class SNESCartridge
 {
@@ -28,7 +29,7 @@ public:
     enum Mapping { LOROM, HIROM, EXHIROM };
     // The chip on the board. OTHER_CHIP: one this code doesn't have (the
     // game runs without it, and won't get far)
-    enum Chip { NO_CHIP, DSP1, SDD1, CX4, SUPERFX, OTHER_CHIP };
+    enum Chip { NO_CHIP, DSP1, SDD1, CX4, SUPERFX, SA1, OTHER_CHIP };
 
     bool load(const std::string& filename);
     bool loadData(const uint8_t* data, size_t size);   // snes2cpp: the ROM built into the program
@@ -57,11 +58,26 @@ public:
     // and its IRQ
     uint8_t fxIORead(uint16_t a) { return superfx.ioRead(a); }
     void fxIOWrite(uint16_t a, uint8_t v) { superfx.ioWrite(a, v); }
-    void chipRun(uint64_t clock) { if (chipType == SUPERFX) superfx.run(clock); }
-    bool chipIRQ() const { return chipType == SUPERFX && superfx.irq(); }
+    void chipRun(uint64_t clock)
+    {
+        if (chipType == SUPERFX) superfx.run(clock);
+        else if (chipType == SA1) sa1.run(clock);
+    }
+    bool chipIRQ() const { return (chipType == SUPERFX && superfx.irq()) || (chipType == SA1 && sa1.irq()); }
+    bool chipRuns() const { return chipType == SUPERFX || chipType == SA1; }   // (a chip run alongside)
+    // SA-1: its registers ($2200-$23FF) and I-RAM ($3000-$37FF)
+    uint8_t sa1IORead(uint16_t a, uint8_t openBus) { return sa1.cpuIORead(a, openBus); }
+    void sa1IOWrite(uint16_t a, uint8_t v) { sa1.cpuIOWrite(a, v); }
+    uint8_t sa1IRAMRead(uint16_t a) const { return sa1.cpuIRAM(a); }
+    void sa1IRAMWrite(uint16_t a, uint8_t v) { sa1.cpuIRAMWrite(a, v); }
     // snes2cpp: whether the bank's ROM is where the converter took it from
     // (an S-DD1 game can move its banks)
-    bool codeAtStart(uint8_t bank) const { return chipType != SDD1 || sdd1.startMap(bank); }
+    bool codeAtStart(uint8_t bank) const
+    {
+        if (chipType == SDD1) return sdd1.startMap(bank);
+        if (chipType == SA1) return sa1.startMap(bank);
+        return true;
+    }
     uint32_t romSize() const { return (uint32_t)rom.size(); }
     uint32_t sramSize() const { return (uint32_t)sram.size(); }
     uint8_t* sramData() { return sram.empty() ? nullptr : sram.data(); }
@@ -105,6 +121,8 @@ private:
     std::vector<uint8_t>& fxRAM() { return sram.empty() ? fxRam : sram; }
     static uint8_t fxRom(void* self, uint32_t offset);   // the Super FX's ROM reads
     static uint8_t cx4Rom(void* self, uint32_t offset);   // the Cx4's ROM reads
+    mutable SNESSA1 sa1;
+    static uint8_t sa1Rom(void* self, uint32_t offset);   // the SA-1's ROM reads
 
     int scoreHeader(uint32_t at) const;
     uint8_t romAt(uint32_t offset) const;
