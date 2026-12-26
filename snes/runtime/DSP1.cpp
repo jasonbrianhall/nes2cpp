@@ -8,18 +8,26 @@
 // Products of a fraction and a value drop 15 bits, rounding down, as the
 // chip does.
 
-static const double PI = 3.14159265358979323846;
+// (kPi, not kPi: DJGPP's <math.h> defines kPi as a macro)
+static const double kPi = 3.14159265358979323846;
+
+// Round half away from zero, as std::lround does (DJGPP's C++ library, gcc
+// 7.2's, doesn't have std::lround)
+static int roundHalfAway(double x)
+{
+    return x < 0 ? -(int)(0.5 - x) : (int)(x + 0.5);
+}
 
 static int16_t sinA(int16_t a)
 {
     if (a == -32768) return 0;
-    int v = (int)std::lround(32768.0 * std::sin(a * PI / 32768.0));
+    int v = roundHalfAway(32768.0 * std::sin(a * kPi / 32768.0));
     return (int16_t)(v > 32767 ? 32767 : v < -32767 ? -32767 : v);
 }
 
 static int16_t cosA(int16_t a)
 {
-    int v = (int)std::lround(32768.0 * std::cos(a * PI / 32768.0));
+    int v = roundHalfAway(32768.0 * std::cos(a * kPi / 32768.0));
     return (int16_t)(v > 32767 ? 32767 : v);   // cos(180 degrees) = -32768
 }
 
@@ -330,7 +338,7 @@ void SNESDSP1::parameter(int16_t fx, int16_t fy, int16_t fz, int16_t lfe, int16_
     st.vof = 0;
     st.cosAZS1 = st.cosAZS;
     if (clipped != azs) {
-        double over = ((azs == -32768 ? -32767 : azs) - clipped) * PI / 32768.0;
+        double over = ((azs == -32768 ? -32767 : azs) - clipped) * kPi / 32768.0;
         // (the chip's short series for tan and 1/cos of the difference)
         double o2 = over * over;
         st.vof = clamp16(les * over * (1 + o2 / 3));

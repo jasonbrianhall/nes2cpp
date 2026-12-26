@@ -10,11 +10,12 @@
 // Angles for sprites and the trapezoid: a full turn is 512, and sines are
 // fractions of 32768. Angles for the wireframes: a full turn is 128.
 
-static const double PI = 3.14159265358979323846;
+// (kPi, not kPi: DJGPP's <math.h> defines kPi as a macro)
+static const double kPi = 3.14159265358979323846;
 
 static int16_t sine512(int a)
 {
-    int v = (int)(32768.0 * std::sin((a & 511) * PI / 256.0));   // (cut, not rounded)
+    int v = (int)(32768.0 * std::sin((a & 511) * kPi / 256.0));   // (cut, not rounded)
     return (int16_t)(v > 32767 ? 32767 : v < -32767 ? -32767 : v);
 }
 
@@ -35,13 +36,13 @@ static int32_t wrap32(int64_t v) { return (int32_t)(uint32_t)(uint64_t)v; }
 // clockwise as the chip has them)
 static void turn(double& x, double& y, double& z, int ax, int ay, int az)
 {
-    double t = -ax * PI * 2 / 128;
+    double t = -ax * kPi * 2 / 128;
     double y1 = y * std::cos(t) - z * std::sin(t);
     double z1 = y * std::sin(t) + z * std::cos(t);
-    t = -ay * PI * 2 / 128;
+    t = -ay * kPi * 2 / 128;
     double x1 = x * std::cos(t) + z1 * std::sin(t);
     z = x * -std::sin(t) + z1 * std::cos(t);
-    t = -az * PI * 2 / 128;
+    t = -az * kPi * 2 / 128;
     x = x1 * std::cos(t) - y1 * std::sin(t);
     y = x1 * std::sin(t) + y1 * std::cos(t);
 }
@@ -187,7 +188,7 @@ void SNESCx4::command(uint8_t c)
         int16_t a;
         if (x == 0) a = y > 0 ? 0x80 : 0x180;
         else {
-            a = whole16(std::atan((double)y / x) / (PI * 2) * 512);
+            a = whole16(std::atan((double)y / x) / (kPi * 2) * 512);
             if (x < 0) a += 0x100;
             a &= 0x1FF;
         }
