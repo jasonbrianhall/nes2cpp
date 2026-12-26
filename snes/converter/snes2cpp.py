@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""snes2cpp: SNES ROM -> C++ (LoROM, HiROM and ExHiROM; of the enhancement chips, the DSP-1 and the S-DD1)
+"""snes2cpp: SNES ROM -> C++ (LoROM, HiROM and ExHiROM; of the enhancement chips, the DSP-1, the S-DD1 and the Cx4)
 
     snes2cpp.py game.sfc gen/ [--trace game.trace ...] [--trace-list list.txt]
 
@@ -58,22 +58,26 @@ class Rom:
         self.title = bytes(c if 0x20 <= c < 0x7F else 0x20 for c in h[:21]).decode().rstrip()
         self.chipset = h[0x16]
         self.fast = bool(h[0x15] & 0x10)
-        self.chip = self.chip_name(self.chipset, self.title, self.mapping, h[0x15])
-        if self.chip not in (None, 'DSP-1', 'S-DD1'):
+        self.chip = self.chip_name(self.chipset, self.title, self.mapping, h[0x15], data[self.header - 1])
+        if self.chip not in (None, 'DSP-1', 'S-DD1', 'Cx4'):
             raise SystemExit(f"\"{self.title}\" has {self.chip}: snes2cpp handles ROM-only cartridges "
-                             f"(with or without SRAM), the DSP-1 and the S-DD1 so far")
+                             f"(with or without SRAM), the DSP-1, the S-DD1 and the Cx4 so far")
         self.sdd1 = self.chip == 'S-DD1'
 
     @staticmethod
-    def chip_name(chipset, title, mapping=LOROM, mode=0x20):
+    def chip_name(chipset, title, mapping=LOROM, mode=0x20, subtype=None):
         """Cartridge.cpp's chip test: None (no chip), 'DSP-1', 'S-DD1', or
         what the other chip is. Chipset bytes $03-$05 are a DSP; nearly all of
         them the DSP-1, and the few DSP-2/3/4 games go by their title. $43
-        and $45 on a LoROM board with map mode $22 are the S-DD1."""
+        and $45 on a LoROM board with map mode $22 are the S-DD1. $F3 (a custom
+        chip) on LoROM with subtype $10 (the byte before the header) is the
+        Cx4."""
         if chipset <= 0x02:
             return None
         if chipset in (0x43, 0x45) and mapping == Rom.LOROM and (mode & ~0x10) == 0x22:
             return 'S-DD1'
+        if chipset == 0xF3 and mapping == Rom.LOROM and subtype == 0x10:
+            return 'Cx4'
         if chipset > 0x05:
             return f"an enhancement chip (chipset byte ${chipset:02X})"
         if title.startswith("DUNGEON MASTER"):

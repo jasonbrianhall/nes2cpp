@@ -102,6 +102,8 @@ bool SNESCartridge::loadData(const uint8_t* data, size_t size)
         chipType = other ? OTHER_CHIP : DSP1;
     } else if ((chipsetByte == 0x43 || chipsetByte == 0x45) && map == LOROM && (h[0x15] & ~0x10) == 0x22) {
         chipType = SDD1;                 // (+ RAM + battery: $45, Star Ocean)
+    } else if (chipsetByte == 0xF3 && map == LOROM && headerAt >= 1 && rom[headerAt - 1] == 0x10) {
+        chipType = CX4;                  // (chipset $F3: a custom chip; $10 in the extended header: the Cx4)
     } else if (chipsetByte > 0x02) chipType = OTHER_CHIP;
     if (chipType == DSP1) {
         // Where the board puts it: HiROM banks $00-$1F $6000-$7FFF; LoROM
@@ -112,10 +114,11 @@ bool SNESCartridge::loadData(const uint8_t* data, size_t size)
         else                            { dspBanks = 0x30; dspBanksEnd = 0x3F; dspFrom = 0x8000; dspTo = 0xFFFF; dspStatus = 0xC000; }
     }
     sdd1.connect(sdd1Rom, this);
+    cx4.connect(cx4Rom, this);
     resetChip();
 
     static const char* maps[] = { "LoROM", "HiROM", "ExHiROM" };
-    static const char* chips[] = { "", ", DSP-1", ", S-DD1", ", unsupported chip" };
+    static const char* chips[] = { "", ", DSP-1", ", S-DD1", ", Cx4", ", unsupported chip" };
     printf("SNES ROM: \"%s\", %s%s, %u KB ROM, %u KB SRAM, %s%s\n", name.c_str(),
            maps[map], fast ? " (FastROM)" : "", (unsigned)(rom.size() / 1024),
            (unsigned)(sram.size() / 1024), isPAL ? "PAL" : "NTSC", chips[chipType]);
@@ -126,6 +129,7 @@ void SNESCartridge::resetChip()
 {
     dsp1.reset();
     sdd1.reset();
+    cx4.reset();
 }
 
 // The S-DD1's decompressor reading the compressed data, at $C0-$FF
@@ -134,6 +138,15 @@ uint8_t SNESCartridge::sdd1Rom(void* self, uint32_t addr)
 {
     SNESCartridge* c = (SNESCartridge*)self;
     uint8_t v = c->romAt(c->sdd1.bankedOffset(addr));
+    c->noteData();                        // (snes2cpp: the code record keeps it, as ROM data)
+    return v;
+}
+
+// The Cx4 reading the ROM (its copies, sprite lists and wireframes)
+uint8_t SNESCartridge::cx4Rom(void* self, uint32_t offset)
+{
+    SNESCartridge* c = (SNESCartridge*)self;
+    uint8_t v = c->romAt(offset);
     c->noteData();                        // (snes2cpp: the code record keeps it, as ROM data)
     return v;
 }
@@ -159,6 +172,8 @@ uint8_t SNESCartridge::read(uint32_t addr, bool& mapped) const
     uint16_t a = addr & 0xFFFF;
     if (chipType == DSP1 && (bank & 0x7F) >= dspBanks && (bank & 0x7F) <= dspBanksEnd && a >= dspFrom && a <= dspTo)
         return a >= dspStatus ? dsp1.readSR() : dsp1.readDR();
+    if (chipType == CX4 && !(bank & 0x40) && a >= 0x6000 && a < 0x8000)
+        return cx4.read(a);               // its RAM and registers (not ROM data: lastRom stays -1)
     if (chipType == SDD1) {
         // $C0-$FF: the chip's four 1 MB banks, or the bytes it decompresses
         // for a DMA; $00-$3F/$80-$BF:$8000-$FFFF: the first 2 MB
@@ -201,6 +216,7 @@ void SNESCartridge::write(uint32_t addr, uint8_t value)
         if (a < dspStatus) dsp1.writeDR(value);
         return;
     }
+    if (chipType == CX4 && !(bank & 0x40) && a >= 0x6000 && a < 0x8000) { cx4.write(a, value); return; }
     if (sram.empty() || missingAt >= 0) return;   // (after a read of data the build hasn't: see noteData)
     if (map == LOROM) {
         if ((bank & 0x7F) >= 0x70 && (bank & 0x7F) < 0x7E && a < 0x8000)
@@ -215,4 +231,5 @@ void SNESCartridge::serialize(StateIO& s)
     if (!sram.empty()) s.bytes(sram.data(), sram.size());
     if (chipType == DSP1) dsp1.serialize(s);
     if (chipType == SDD1) sdd1.serialize(s);
+    if (chipType == CX4) cx4.serialize(s);
 }

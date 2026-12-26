@@ -924,7 +924,7 @@ struct Builder
         const int steps = 5;
         if (!info.supported)
             return fail(format("\"%s\" has %s: snes2cpp handles ROM-only cartridges (with or without "
-                               "battery RAM), the DSP-1 and the S-DD1 so far.",
+                               "battery RAM), the DSP-1, the S-DD1 and the Cx4 so far.",
                                info.snesTitle.c_str(), info.snesChip.c_str()));
         if (!fileExists(joinPath(tc.repo, "snes/runtime/SnesEngine.cpp")))
             return fail("The SNES runtime (snes/runtime) wasn't found in " + tc.repo + ".");
@@ -1039,7 +1039,7 @@ struct Builder
             }
             bool none = ranges.empty();
             for (size_t h : {0x7FC0u, 0xFFC0u, 0x40FFC0u})
-                if (h + 0x40 <= rom.size()) ranges.push_back({h, h + 0x40});
+                if (h + 0x40 <= rom.size()) ranges.push_back({h - 0x10, h + 0x40});   // (with the extended header)
             std::sort(ranges.begin(), ranges.end());
             std::vector<std::pair<size_t, size_t>> pieces;
             for (auto& r : ranges)

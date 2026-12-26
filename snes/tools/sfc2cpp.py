@@ -6,7 +6,8 @@ ROM's SHA-256 (what code records name their ROM by) is that of the rest.
 
 --standalone [--trace F ...] [--trace-list F]: a standalone build. Instead
 of the whole ROM, the program gets the ROM's header (the three places the
-cartridge loader looks) and the bytes the game read as data in earlier
+cartridge loader looks, with the 16 bytes before each: the chip's subtype
+is there) and the bytes the game read as data in earlier
 sessions: the code record's "D START-END" lines (ROM offsets, END included)
 of records made with this ROM. The translated code doesn't need the rest."""
 import argparse
@@ -84,8 +85,9 @@ if args.standalone:
     if args.trace_list and os.path.exists(args.trace_list):
         traces += [l.rstrip('\n').split('\t')[0] for l in open(args.trace_list) if l.strip()]
     read = data_ranges(traces)
-    # the header, wherever the loader looks (and the vectors in it)
-    ranges = read + [(h, h + 0x40) for h in (0x7FC0, 0xFFC0, 0x40FFC0) if h + 0x40 <= len(data)]
+    # the header, wherever the loader looks (and the vectors in it, and the
+    # extended header before it)
+    ranges = read + [(h - 0x10, h + 0x40) for h in (0x7FC0, 0xFFC0, 0x40FFC0) if h + 0x40 <= len(data)]
     ps = pieces(ranges)
     total = sum(b - a for a, b in ps)
     lines.append("// standalone: only the ROM's header and the data the game read in earlier sessions")
