@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""snes2cpp: SNES ROM -> C++ (LoROM, HiROM and ExHiROM; the DSP-1 is the one enhancement chip so far)
+"""snes2cpp: SNES ROM -> C++ (LoROM, HiROM and ExHiROM; of the enhancement chips, the DSP-1 and the S-DD1)
 
     snes2cpp.py game.sfc gen/ [--trace game.trace ...] [--trace-list list.txt]
 
@@ -58,18 +58,22 @@ class Rom:
         self.title = bytes(c if 0x20 <= c < 0x7F else 0x20 for c in h[:21]).decode().rstrip()
         self.chipset = h[0x16]
         self.fast = bool(h[0x15] & 0x10)
-        self.chip = self.chip_name(self.chipset, self.title)
-        if self.chip not in (None, 'DSP-1'):
+        self.chip = self.chip_name(self.chipset, self.title, self.mapping, h[0x15])
+        if self.chip not in (None, 'DSP-1', 'S-DD1'):
             raise SystemExit(f"\"{self.title}\" has {self.chip}: snes2cpp handles ROM-only cartridges "
-                             f"(with or without SRAM) and the DSP-1 chip so far")
+                             f"(with or without SRAM), the DSP-1 and the S-DD1 so far")
+        self.sdd1 = self.chip == 'S-DD1'
 
     @staticmethod
-    def chip_name(chipset, title):
-        """Cartridge.cpp's chip test: None (no chip), 'DSP-1', or what the
-        other chip is. Chipset bytes $03-$05 are a DSP; nearly all of them
-        the DSP-1, and the few DSP-2/3/4 games go by their title."""
+    def chip_name(chipset, title, mapping=LOROM, mode=0x20):
+        """Cartridge.cpp's chip test: None (no chip), 'DSP-1', 'S-DD1', or
+        what the other chip is. Chipset bytes $03-$05 are a DSP; nearly all of
+        them the DSP-1, and the few DSP-2/3/4 games go by their title. $43
+        and $45 on a LoROM board with map mode $22 are the S-DD1."""
         if chipset <= 0x02:
             return None
+        if chipset in (0x43, 0x45) and mapping == Rom.LOROM and (mode & ~0x10) == 0x22:
+            return 'S-DD1'
         if chipset > 0x05:
             return f"an enhancement chip (chipset byte ${chipset:02X})"
         if title.startswith("DUNGEON MASTER"):
@@ -91,7 +95,7 @@ class Rom:
         if (check + comp) & 0xFFFF == 0xFFFF:
             score += 8
         mode = h[0x15] & ~0x10
-        if at == 0x7FC0 and mode == 0x20: score += 4
+        if at == 0x7FC0 and mode in (0x20, 0x22): score += 4   # ($22: LoROM with the S-DD1)
         if at == 0xFFC0 and mode == 0x21: score += 4
         if at == 0x40FFC0 and mode == 0x25: score += 4
         reset = h[0x3C] | (h[0x3D] << 8)
@@ -122,7 +126,19 @@ class Rom:
         bank, a = addr >> 16, addr & 0xFFFF
         if bank in (0x7E, 0x7F):
             return None
-        if self.mapping == self.LOROM:
+        if self.sdd1:
+            # Cartridge.cpp's S-DD1 map as the console starts it (its bank
+            # registers $4804-$4807 at 0-3, nothing moved by bit 7): $C0-$FF
+            # are the ROM a 64 KB bank at a time, $00-$3F/$80-$BF:$8000-$FFFF
+            # the first 2 MB. (SnesEngine runs no translation in a bank the
+            # game has moved.)
+            if bank >= 0xC0:
+                off = ((bank & 0x3F) << 16) | a
+            elif bank & 0x40 or a < 0x8000:
+                return None
+            else:
+                off = ((bank & 0x3F) << 15) | (a & 0x7FFF)
+        elif self.mapping == self.LOROM:
             if a < 0x8000:
                 return None
             off = ((bank & 0x7F) << 15) | (a & 0x7FFF)
@@ -135,6 +151,13 @@ class Rom:
         if off < len(self.data):
             return off
         return self.mirror(off) if mirrors else None
+
+    def guess_ok(self, addr):
+        """Whether a guessed pointer (a table's) can be a code address. On
+        the S-DD1, $C0-$FF:$0000-$7FFF is ROM too, but a guess read on into
+        data there reaches every bank, so guesses stay at $8000 and up, as
+        in LoROM: the code record has the targets the game really uses."""
+        return self.offset(addr) is not None and (not self.sdd1 or addr & 0xFFFF >= 0x8000)
 
     def byte(self, addr):
         off = self.offset(addr, mirrors=True)
@@ -318,7 +341,7 @@ class Analysis:
             w = self.rom.word(a)
             if w is None or self.rom.offset(bank << 16 | w) is None:
                 break
-            if self.rom.mapping == Rom.LOROM and w < 0x8000:
+            if self.rom.mapping == Rom.LOROM and w < 0x8000:   # (S-DD1 too: see guess_ok)
                 break
             out.append(bank << 16 | w)
         if out:
@@ -333,13 +356,13 @@ class Analysis:
         short, long_ = [], []
         for i in range(64):
             w = self.rom.word(bank << 16 | ((at + 2 * i) & 0xFFFF))
-            if w is None or self.rom.offset(bank << 16 | w) is None:
+            if w is None or not self.rom.guess_ok(bank << 16 | w):
                 break
             short.append(bank << 16 | w)
         for i in range(64):
             a = bank << 16 | ((at + 3 * i) & 0xFFFF)
             w, b = self.rom.word(a), self.rom.byte(bank << 16 | ((at + 3 * i + 2) & 0xFFFF))
-            if w is None or b is None or self.rom.offset(b << 16 | w) is None:
+            if w is None or b is None or not self.rom.guess_ok(b << 16 | w):
                 break
             long_.append(b << 16 | w)
         out = long_ if len(long_) > len(short) else short

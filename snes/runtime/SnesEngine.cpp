@@ -41,6 +41,12 @@ bool SnesEngine::romCode(uint32_t addr) const
     uint8_t bank = addr >> 16;
     uint16_t a = addr & 0xFFFF;
     if (bank == 0x7E || bank == 0x7F) return false;
+    if (cart.chip() == SNESCartridge::SDD1) {
+        // ($C0-$FF: 64 KB banks; code in a bank the game moved isn't logged:
+        // the converter translates the banks where the console starts them)
+        if (!cart.codeAtStart(bank)) return false;
+        return bank >= 0xC0 || (!(bank & 0x40) && a >= 0x8000);
+    }
     if (cart.mapping() == SNESCartridge::LOROM) return a >= 0x8000;
     return bank >= 0xC0 || ((bank & 0x7F) >= 0x40 && (bank & 0x7F) < 0x7E) || a >= 0x8000;
 }
@@ -70,6 +76,7 @@ void SnesEngine::startLine()
     bus.beginLine(line, lineStart);
     if (line == 0) { bus.endVBlank(); ppu.frameStart(); }
     if (line == visible + 1) { bus.startVBlank(); ppu.startVBlank(); }
+    if (line == visible) bus.vblankDueAt(lineStart + CLOCKS_PER_LINE);
     if (line == visible + 4) bus.endAutoRead();
 
     int n = 0;
@@ -180,7 +187,7 @@ void SnesEngine::runFrame()
         }
         if (native) {
             BankFn f = native[r.PB];
-            if (f && f(*this, s2c::keyOf(r))) {
+            if (f && cart.codeAtStart(r.PB) && f(*this, s2c::keyOf(r))) {
                 nativeEntries++;
                 continue;
             }

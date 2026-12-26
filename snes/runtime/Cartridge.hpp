@@ -6,10 +6,10 @@
  * dropped), its internal header, and where ROM and battery RAM (SRAM) sit in
  * the 24-bit address space.
  *
- * Mapping covered so far: LoROM, HiROM and ExHiROM, with SRAM, and the
- * DSP-1 math chip (DSP1.hpp). Other coprocessor boards (DSP-2..4, SuperFX,
- * SA-1, S-DD1, ...) are not; they get their own classes later and plug in
- * through read()/write() here.
+ * Mapping covered so far: LoROM, HiROM and ExHiROM, with SRAM, the DSP-1
+ * math chip (DSP1.hpp) and the S-DD1 decompression chip (SDD1.hpp). Other
+ * coprocessor boards (DSP-2..4, SuperFX, SA-1, ...) are not; they get their
+ * own classes later and plug in through read()/write() here.
  */
 
 #include <cstdint>
@@ -17,6 +17,7 @@
 #include <vector>
 #include "StateIO.hpp"
 #include "DSP1.hpp"
+#include "SDD1.hpp"
 
 class SNESCartridge
 {
@@ -24,7 +25,7 @@ public:
     enum Mapping { LOROM, HIROM, EXHIROM };
     // The chip on the board. OTHER_CHIP: one this code doesn't have (the
     // game runs without it, and won't get far)
-    enum Chip { NO_CHIP, DSP1, OTHER_CHIP };
+    enum Chip { NO_CHIP, DSP1, SDD1, OTHER_CHIP };
 
     bool load(const std::string& filename);
     bool loadData(const uint8_t* data, size_t size);   // snes2cpp: the ROM built into the program
@@ -43,6 +44,14 @@ public:
     Chip chip() const { return chipType; }
     uint8_t chipset() const { return chipsetByte; }
     void resetChip();                     // the console's reset
+    // S-DD1: its registers ($4800-$480F) and the DMA registers it watches
+    // ($43xx writes); the bus passes them on for an S-DD1 cartridge
+    uint8_t chipIORead(uint16_t a, uint8_t openBus) const { return sdd1.ioRead(a, openBus); }
+    void chipIOWrite(uint16_t a, uint8_t v) { sdd1.ioWrite(a, v); }
+    void dmaRegWrite(uint16_t a, uint8_t v) { if (chipType == SDD1) sdd1.dmaWrite(a, v); }
+    // snes2cpp: whether the bank's ROM is where the converter took it from
+    // (an S-DD1 game can move its banks)
+    bool codeAtStart(uint8_t bank) const { return chipType != SDD1 || sdd1.startMap(bank); }
     uint32_t romSize() const { return (uint32_t)rom.size(); }
     uint32_t sramSize() const { return (uint32_t)sram.size(); }
     uint8_t* sramData() { return sram.empty() ? nullptr : sram.data(); }
@@ -78,6 +87,8 @@ private:
     mutable SNESDSP1 dsp1;
     uint8_t dspBanks = 0, dspBanksEnd = 0;   // DSP-1: banks (and the same +$80)
     uint16_t dspFrom = 0, dspTo = 0, dspStatus = 0;   // its addresses; SR from dspStatus
+    mutable SNESSDD1 sdd1;
+    static uint8_t sdd1Rom(void* self, uint32_t addr);   // its decompressor's ROM reads
 
     int scoreHeader(uint32_t at) const;
     uint8_t romAt(uint32_t offset) const;

@@ -9,6 +9,7 @@ void SNESBus::reset()
     mdr = 0; wramAddr = 0;
     nmitimen = 0; wrio = 0xFF; memsel = 0; hdmaen = 0;
     nmiFlag = timeUp = vblank = autoReadBusy = false;
+    vblankClock = ~(uint64_t)0; nmiReadEarly = false;
     memset(joy, 0, sizeof joy);
     for (auto& d : dma) d = DMAChannel();
     vcounter = 0; lineStartClock = 0;
@@ -42,6 +43,7 @@ uint8_t SNESBus::read(uint32_t addr)
         if (a < 0x2000) return mdr = wram[a];
         if (a >= 0x2100 && a < 0x2200) return mdr = readB((uint8_t)a);
         if (a >= 0x4000 && a < 0x4400) return mdr = readIO(a);
+        if (a >= 0x4800 && a < 0x4810 && cart.chip() == SNESCartridge::SDD1) return mdr = cart.chipIORead(a, mdr);
         if (a < 0x6000) return mdr;                  // unmapped: open bus
     }
     bool mapped;
@@ -64,6 +66,7 @@ void SNESBus::write(uint32_t addr, uint8_t v)
         if (a < 0x2000) { wramWrite(a, v); return; }
         if (a >= 0x2100 && a < 0x2200) { writeB((uint8_t)a, v); return; }
         if (a >= 0x4000 && a < 0x4400) { writeIO(a, v); return; }
+        if (a >= 0x4800 && a < 0x4810 && cart.chip() == SNESCartridge::SDD1) { cart.chipIOWrite(a, v); return; }
         if (a < 0x6000) return;
     }
     cart.write(addr, v);
@@ -114,7 +117,13 @@ uint8_t SNESBus::readIO(uint16_t a)
         return mdr;
     }
     switch (a) {
-    case 0x4210: { uint8_t v = (mdr & 0x70) | (nmiFlag ? 0x80 : 0) | 0x02; nmiFlag = false; return v; }
+    case 0x4210: {
+        bool flag = nmiFlag;
+        if (!vblank && !nmiReadEarly && clock >= vblankClock) { flag = true; nmiReadEarly = true; }
+        uint8_t v = (mdr & 0x70) | (flag ? 0x80 : 0) | 0x02;
+        nmiFlag = false;
+        return v;
+    }
     case 0x4211: { uint8_t v = (mdr & 0x7F) | (timeUp ? 0x80 : 0); timeUp = false; irqLine = false; return v; }
     case 0x4212: {
         int h = hcounter();
@@ -138,6 +147,7 @@ void SNESBus::writeIO(uint16_t a, uint8_t v)
 {
     if (a == 0x4016) { pad1.strobe(v & 1); pad2.strobe(v & 1); return; }
     if (a >= 0x4300) {
+        cart.dmaRegWrite(a, v);                      // (the S-DD1 watches these)
         DMAChannel& d = dma[(a >> 4) & 7];
         switch (a & 0x0F) {
         case 0x0: d.ctrl = v; break;
@@ -218,7 +228,9 @@ void SNESBus::runDMA(uint8_t channels)
 void SNESBus::startVBlank()
 {
     vblank = true;
-    nmiFlag = true;
+    nmiFlag = !nmiReadEarly;             // (already read: see vblankDueAt)
+    nmiReadEarly = false;
+    vblankClock = ~(uint64_t)0;
     if (nmitimen & 0x80) { nmiPending = true; stopClock = 0; }
     if (nmitimen & 0x01) {   // joypad auto-read: about 3 lines, $4212 bit 0 meanwhile
         joy[0] = pad1.bits();

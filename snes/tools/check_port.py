@@ -26,14 +26,16 @@ from opcodes65816 import STATE_NAMES  # noqa: E402
 def random_rom(rng, path, mapping):
     # small, and mostly zeros past the first part: random bytes decode as code
     # everywhere, and a big random ROM takes the Python converter minutes
+    # (sd: LoROM with the S-DD1, whose banks $C0-$FF are ROM from $0000)
     size = 0x410000 if mapping == 'ex' else rng.choice([0x10000, 0x18000]) if mapping == 'lo' else 0x20000
     d = bytearray(size)
-    for start in ((0x8000, 0x408000) if mapping == 'ex' else (0x8000,)):
+    starts = (0x8000, 0x408000) if mapping == 'ex' else (0x0000, 0x8000) if mapping == 'sd' else (0x8000,)
+    for start in starts:
         d[start:start + 0x3000] = bytes(rng.getrandbits(8) for _ in range(0x3000))
-    header = {'lo': 0x7FC0, 'hi': 0xFFC0, 'ex': 0x40FFC0}[mapping]
+    header = {'lo': 0x7FC0, 'hi': 0xFFC0, 'ex': 0x40FFC0, 'sd': 0x7FC0}[mapping]
     d[header:header + 21] = b'RANDOM TEST ROM      '
-    d[header + 0x15] = {'lo': 0x30, 'hi': 0x31, 'ex': 0x35}[mapping]
-    d[header + 0x16] = 0
+    d[header + 0x15] = {'lo': 0x30, 'hi': 0x31, 'ex': 0x35, 'sd': 0x32}[mapping]
+    d[header + 0x16] = 0x43 if mapping == 'sd' else 0
     for v in (0x3C, 0x2A, 0x2E):        # reset, NMI, IRQ into the random part
         a = rng.randrange(0x8000, 0xB000)
         d[header + v] = a & 0xFF
@@ -49,6 +51,9 @@ def random_trace(rng, path, sha, mapping):
     for _ in range(rng.randrange(20, 200)):
         if mapping == 'lo':
             bank, a = rng.choice([0x00, 0x80, 0x81, 0x01]), rng.randrange(0x8000, 0xB000)
+        elif mapping == 'sd':
+            bank = rng.choice([0x00, 0x80, 0xC0, 0xC1])
+            a = rng.randrange(0x8000, 0xB000) if bank < 0xC0 or rng.random() < 0.5 else rng.randrange(0, 0x3000)
         else:
             bank, a = rng.choice([0xC0, 0x00, 0x40, 0x80]), rng.randrange(0x8000, 0xB000)
         lines.append(f"{bank << 16 | a:06X} {rng.choice(STATE_NAMES)}")
@@ -135,6 +140,12 @@ def main():
             tr = os.path.join(tmp, f'random{k}.trace')
             random_trace(rng, tr, sha, mapping)
             ok &= compare(a.nes2cpp, rom, [tr], tmp, f'random {k} ({mapping})')
+        for k in range(max(1, a.random // 4)):     # the S-DD1's map
+            rom = os.path.join(tmp, f'random-sd{k}.sfc')
+            sha, _ = random_rom(rng, rom, 'sd')
+            tr = os.path.join(tmp, f'random-sd{k}.trace')
+            random_trace(rng, tr, sha, 'sd')
+            ok &= compare(a.nes2cpp, rom, [tr], tmp, f'random S-DD1 {k}')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     sys.exit(0 if ok else 1)

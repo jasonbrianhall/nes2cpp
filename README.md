@@ -30,7 +30,8 @@ files next to it.
 ## SNES games (snes2cpp)
 
 SNES ROMs (`.sfc`, `.smc`: LoROM, HiROM or ExHiROM; of the enhancement chips,
-the DSP-1, as in Super Mario Kart and Pilotwings) go
+the DSP-1, as in Super Mario Kart and Pilotwings, and the S-DD1, as in Street
+Fighter Alpha 2 and Star Ocean) go
 through the same `make` (`make ROM=game.sfc`, `make run`, `make windows`,
 `STANDALONE=1`) and the builder, and get the same front end (menus,
 rewind, save states, key remapping). The

@@ -60,6 +60,12 @@ public:
     // the H/V timer IRQ when irqTime says.
     void beginLine(int line, uint64_t start) { vcounter = line; lineStartClock = start; }
     void startVBlank();
+    // The clock vblank starts at, set on the line before. The frame loop
+    // starts vblank between instructions, but on the console an instruction
+    // under way then that reads $4210 already sees the flag (and clears it),
+    // and the NMI still comes after it. Games that wait on $4210 with NMI on
+    // (Street Fighter Alpha 2) rely on that.
+    void vblankDueAt(uint64_t c) { vblankClock = c; }
     void endVBlank();
     void endAutoRead() { autoReadBusy = false; }
     void hdmaInit();
@@ -112,6 +118,9 @@ private:
     uint16_t rddiv = 0, rdmpy = 0;
     uint8_t memsel = 0, hdmaen = 0;
     bool nmiFlag = false, timeUp = false, vblank = false, autoReadBusy = false;
+    // (always these between frames, so not in save states)
+    uint64_t vblankClock = ~(uint64_t)0;
+    bool nmiReadEarly = false;           // $4210 read the flag before vblank's event
     uint16_t joy[4] = {};
 
     struct DMAChannel {

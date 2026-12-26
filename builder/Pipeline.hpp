@@ -81,7 +81,7 @@ struct RomInfo
     bool snes = false;
     std::string snesTitle, snesMapping;   // LoROM, HiROM, ExHiROM
     int romKB = 0, sramKB = 0, chipset = 0;
-    std::string snesChip;                 // "" (none), "DSP-1", or what the other chip is
+    std::string snesChip;                 // "" (none), "DSP-1", "S-DD1", or what the other chip is
     bool fast = false;
 };
 

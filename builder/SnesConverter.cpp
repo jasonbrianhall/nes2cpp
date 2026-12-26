@@ -133,11 +133,14 @@ enum Mapping { LOROM, HIROM, EXHIROM };
 const char* const kMappingNames[] = { "LoROM", "HiROM", "ExHiROM" };
 
 // The enhancement chip (snes2cpp.py's Rom.chip_name, Cartridge.cpp's test):
-// "" (none), "DSP-1", or what the other chip is. Chipset bytes $03-$05 are a
-// DSP; nearly all of them the DSP-1, and the few DSP-2/3/4 games go by title.
-std::string snesChipName(int chipset, const std::string& title)
+// "" (none), "DSP-1", "S-DD1", or what the other chip is. Chipset bytes
+// $03-$05 are a DSP; nearly all of them the DSP-1, and the few DSP-2/3/4
+// games go by title. $43 and $45 on a LoROM board with map mode $22 are the
+// S-DD1.
+std::string snesChipName(int chipset, const std::string& title, bool lorom, int mode)
 {
     if (chipset <= 0x02) return "";
+    if ((chipset == 0x43 || chipset == 0x45) && lorom && (mode & ~0x10) == 0x22) return "S-DD1";
     if (chipset > 0x05) return fmt("an enhancement chip (chipset byte $%02X)", chipset);
     if (title.compare(0, 14, "DUNGEON MASTER") == 0) return "a DSP-2 chip";
     if (title.compare(0, 2, "SD") == 0 && title.size() >= 4 && title.compare(title.size() - 2, 2, "GX") == 0)
@@ -164,7 +167,7 @@ struct Rom
         int check = hd[0x1E] | (hd[0x1F] << 8), comp = hd[0x1C] | (hd[0x1D] << 8);
         if (((check + comp) & 0xFFFF) == 0xFFFF) s += 8;
         int mode = hd[0x15] & ~0x10;
-        if (at == 0x7FC0 && mode == 0x20) s += 4;
+        if (at == 0x7FC0 && (mode == 0x20 || mode == 0x22)) s += 4;   // ($22: LoROM with the S-DD1)
         if (at == 0xFFC0 && mode == 0x21) s += 4;
         if (at == 0x40FFC0 && mode == 0x25) s += 4;
         int reset = hd[0x3C] | (hd[0x3D] << 8);
@@ -186,10 +189,12 @@ struct Rom
         while (!title.empty() && isspace((unsigned char)title.back())) title.pop_back();
         chipset = hd[0x16];
         fast = (hd[0x15] & 0x10) != 0;
-        chip = snesChipName(chipset, title);
+        chip = snesChipName(chipset, title, mapping == LOROM, hd[0x15]);
+        sdd1 = chip == "S-DD1";
     }
 
-    std::string chip;   // "" (none), "DSP-1", or what the other chip is
+    std::string chip;   // "" (none), "DSP-1", "S-DD1", or what the other chip is
+    bool sdd1 = false;
 
     uint32_t mirror(uint32_t off) const
     {
@@ -208,7 +213,14 @@ struct Rom
     {
         uint32_t bank = addr >> 16, a = addr & 0xFFFF, off;
         if (bank == 0x7E || bank == 0x7F) return -1;
-        if (mapping == LOROM) {
+        if (sdd1) {
+            // Cartridge.cpp's S-DD1 map as the console starts it (bank
+            // registers at 0-3): $C0-$FF the ROM 64 KB a bank, $00-$3F/$80-$BF:
+            // $8000-$FFFF the first 2 MB
+            if (bank >= 0xC0) off = ((bank & 0x3F) << 16) | a;
+            else if ((bank & 0x40) || a < 0x8000) return -1;
+            else off = ((bank & 0x3F) << 15) | (a & 0x7FFF);
+        } else if (mapping == LOROM) {
             if (a < 0x8000) return -1;
             off = ((bank & 0x7F) << 15) | (a & 0x7FFF);
         } else if (bank >= 0xC0 || ((bank & 0x7F) >= 0x40 && (bank & 0x7F) < 0x7E) || a >= 0x8000) {
@@ -219,6 +231,11 @@ struct Rom
         if (off < data.size()) return off;
         return mirrors ? (long)mirror(off) : -1;
     }
+    // A guessed pointer (a table's) that can be a code address. On the
+    // S-DD1, $C0-$FF:$0000-$7FFF is ROM too, but a guess read on into data
+    // there reaches every bank, so guesses stay at $8000 and up, as in LoROM
+    // (snes2cpp.py's guess_ok)
+    bool guessOk(uint32_t addr) const { return offset(addr) >= 0 && (!sdd1 || (addr & 0xFFFF) >= 0x8000); }
     int byte(uint32_t addr) const
     {
         long o = offset(addr, true);
@@ -425,7 +442,7 @@ struct Analysis
             uint32_t a = bank << 16 | ((at + 2 * i) & 0xFFFF);
             int w = rom.word(a);
             if (w < 0 || rom.offset(bank << 16 | w) < 0) break;
-            if (rom.mapping == LOROM && w < 0x8000) break;
+            if (rom.mapping == LOROM && w < 0x8000) break;   // (S-DD1 too: see guessOk)
             out.push_back(bank << 16 | w);
         }
         if (!out.empty()) tables++;
@@ -438,13 +455,13 @@ struct Analysis
         std::vector<uint32_t> shrt, lng;
         for (int i = 0; i < 64; i++) {
             int w = rom.word(bank << 16 | ((at + 2 * i) & 0xFFFF));
-            if (w < 0 || rom.offset(bank << 16 | w) < 0) break;
+            if (w < 0 || !rom.guessOk(bank << 16 | w)) break;
             shrt.push_back(bank << 16 | w);
         }
         for (int i = 0; i < 64; i++) {
             uint32_t a = bank << 16 | ((at + 3 * i) & 0xFFFF);
             int w = rom.word(a), b = rom.byte(bank << 16 | ((at + 3 * i + 2) & 0xFFFF));
-            if (w < 0 || b < 0 || rom.offset((uint32_t)b << 16 | w) < 0) break;
+            if (w < 0 || b < 0 || !rom.guessOk((uint32_t)b << 16 | w)) break;
             lng.push_back((uint32_t)b << 16 | w);
         }
         std::vector<uint32_t> out = lng.size() > shrt.size() ? lng : shrt;
@@ -1303,7 +1320,7 @@ SnesRomInfo readSnesRomInfo(const std::string& path)
     info.sramKB = ramSize > 0 && ramSize <= 7 ? (1 << ramSize) : 0;
     info.chipset = rom.chipset;
     info.chip = rom.chip;
-    info.supported = rom.chip.empty() || rom.chip == "DSP-1";
+    info.supported = rom.chip.empty() || rom.chip == "DSP-1" || rom.chip == "S-DD1";
     return info;
 }
 
@@ -1314,9 +1331,9 @@ SnesConvertResult convertSnesRom(const SnesConvertOptions& o, std::ostream& log)
     if (rom.data.size() < 0x8000) throw ConvertError(o.rom + ": too small for a SNES ROM");
     rom.sha256 = nes2cpp_sha256::sha256Hex(rom.data.data(), rom.data.size());
     rom.detect();
-    if (!rom.chip.empty() && rom.chip != "DSP-1")
-        throw ConvertError(fmt("\"%s\" has %s: snes2cpp handles ROM-only cartridges (with or without SRAM) "
-                               "and the DSP-1 chip so far", rom.title.c_str(), rom.chip.c_str()));
+    if (!rom.chip.empty() && rom.chip != "DSP-1" && rom.chip != "S-DD1")
+        throw ConvertError(fmt("\"%s\" has %s: snes2cpp handles ROM-only cartridges (with or without SRAM), "
+                               "the DSP-1 and the S-DD1 so far", rom.title.c_str(), rom.chip.c_str()));
     std::vector<std::string> optLines;
     if (o.opt != "build")
         optLines = { "#if defined(__GNUC__) && !defined(__clang__)", "#pragma GCC optimize(\"O" + o.opt + "\")", "#endif" };
