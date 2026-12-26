@@ -133,16 +133,17 @@ enum Mapping { LOROM, HIROM, EXHIROM };
 const char* const kMappingNames[] = { "LoROM", "HiROM", "ExHiROM" };
 
 // The enhancement chip (snes2cpp.py's Rom.chip_name, Cartridge.cpp's test):
-// "" (none), "DSP-1", "S-DD1", "Cx4", or what the other chip is. Chipset bytes
+// "" (none), "DSP-1", "S-DD1", "Cx4", "Super FX", or what the other chip is. Chipset bytes
 // $03-$05 are a DSP; nearly all of them the DSP-1, and the few DSP-2/3/4
 // games go by title. $43 and $45 on a LoROM board with map mode $22 are the
 // S-DD1. $F3 (a custom chip) on LoROM with subtype $10 (the byte before the
-// header) is the Cx4.
+// header) is the Cx4. $13-$1A on LoROM ($13, $14, $15, $1A) are the Super FX.
 std::string snesChipName(int chipset, const std::string& title, bool lorom, int mode, int subtype)
 {
     if (chipset <= 0x02) return "";
     if ((chipset == 0x43 || chipset == 0x45) && lorom && (mode & ~0x10) == 0x22) return "S-DD1";
     if (chipset == 0xF3 && lorom && subtype == 0x10) return "Cx4";
+    if ((chipset & 0xF0) == 0x10 && lorom) return "Super FX";
     if (chipset > 0x05) return fmt("an enhancement chip (chipset byte $%02X)", chipset);
     if (title.compare(0, 14, "DUNGEON MASTER") == 0) return "a DSP-2 chip";
     if (title.compare(0, 2, "SD") == 0 && title.size() >= 4 && title.compare(title.size() - 2, 2, "GX") == 0)
@@ -193,10 +194,12 @@ struct Rom
         fast = (hd[0x15] & 0x10) != 0;
         chip = snesChipName(chipset, title, mapping == LOROM, hd[0x15], data[header - 1]);
         sdd1 = chip == "S-DD1";
+        superfx = chip == "Super FX";
     }
 
-    std::string chip;   // "" (none), "DSP-1", "S-DD1", "Cx4", or what the other chip is
+    std::string chip;   // "" (none), "DSP-1", "S-DD1", "Cx4", "Super FX", or what the other chip is
     bool sdd1 = false;
+    bool superfx = false;
 
     uint32_t mirror(uint32_t off) const
     {
@@ -222,6 +225,15 @@ struct Rom
             if (bank >= 0xC0) off = ((bank & 0x3F) << 16) | a;
             else if ((bank & 0x40) || a < 0x8000) return -1;
             else off = ((bank & 0x3F) << 15) | (a & 0x7FFF);
+        } else if (superfx) {
+            // Cartridge.cpp's Super FX map: $00-$3F/$80-$BF:$8000-$FFFF LoROM,
+            // $40-$5F/$C0-$DF the ROM in 64 KB banks; the rest isn't ROM
+            if (a < 0x8000) return -1;
+            if (bank & 0x40) {
+                if (bank & 0x20) return -1;
+                off = ((bank & 0x1F) << 16) | a;
+            } else
+                off = ((bank & 0x3F) << 15) | (a & 0x7FFF);
         } else if (mapping == LOROM) {
             if (a < 0x8000) return -1;
             off = ((bank & 0x7F) << 15) | (a & 0x7FFF);
@@ -1322,7 +1334,7 @@ SnesRomInfo readSnesRomInfo(const std::string& path)
     info.sramKB = ramSize > 0 && ramSize <= 7 ? (1 << ramSize) : 0;
     info.chipset = rom.chipset;
     info.chip = rom.chip;
-    info.supported = rom.chip.empty() || rom.chip == "DSP-1" || rom.chip == "S-DD1" || rom.chip == "Cx4";
+    info.supported = rom.chip.empty() || rom.chip == "DSP-1" || rom.chip == "S-DD1" || rom.chip == "Cx4" || rom.chip == "Super FX";
     return info;
 }
 
@@ -1333,9 +1345,9 @@ SnesConvertResult convertSnesRom(const SnesConvertOptions& o, std::ostream& log)
     if (rom.data.size() < 0x8000) throw ConvertError(o.rom + ": too small for a SNES ROM");
     rom.sha256 = nes2cpp_sha256::sha256Hex(rom.data.data(), rom.data.size());
     rom.detect();
-    if (!rom.chip.empty() && rom.chip != "DSP-1" && rom.chip != "S-DD1" && rom.chip != "Cx4")
+    if (!rom.chip.empty() && rom.chip != "DSP-1" && rom.chip != "S-DD1" && rom.chip != "Cx4" && rom.chip != "Super FX")
         throw ConvertError(fmt("\"%s\" has %s: snes2cpp handles ROM-only cartridges (with or without SRAM), "
-                               "the DSP-1, the S-DD1 and the Cx4 so far", rom.title.c_str(), rom.chip.c_str()));
+                               "the DSP-1, the S-DD1, the Cx4 and the Super FX so far", rom.title.c_str(), rom.chip.c_str()));
     std::vector<std::string> optLines;
     if (o.opt != "build")
         optLines = { "#if defined(__GNUC__) && !defined(__clang__)", "#pragma GCC optimize(\"O" + o.opt + "\")", "#endif" };

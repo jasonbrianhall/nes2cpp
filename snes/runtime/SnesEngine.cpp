@@ -47,6 +47,8 @@ bool SnesEngine::romCode(uint32_t addr) const
         if (!cart.codeAtStart(bank)) return false;
         return bank >= 0xC0 || (!(bank & 0x40) && a >= 0x8000);
     }
+    if (cart.chip() == SNESCartridge::SUPERFX)   // ($40-$5F/$C0-$DF: 64 KB banks; $60-$7D, $E0-$FF aren't ROM)
+        return a >= 0x8000 && (!(bank & 0x40) || !(bank & 0x20));
     if (cart.mapping() == SNESCartridge::LOROM) return a >= 0x8000;
     return bank >= 0xC0 || ((bank & 0x7F) >= 0x40 && (bank & 0x7F) < 0x7E) || a >= 0x8000;
 }
@@ -102,6 +104,7 @@ void SnesEngine::runEvents()
 {
     while (!frameDone && bus.clock >= nextEvent) {
         const Event e = ev[evIndex++];
+        bus.syncChip();                   // (the Super FX: its IRQ; WarpSNES::update does the same)
         switch (e.kind) {
         case EV_HDMA_INIT: bus.hdmaInit(); break;
         case EV_IRQ: bus.raiseTimerIRQ(); break;

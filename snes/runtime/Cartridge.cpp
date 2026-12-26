@@ -1,4 +1,5 @@
 #include "Cartridge.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -102,6 +103,8 @@ bool SNESCartridge::loadData(const uint8_t* data, size_t size)
         chipType = other ? OTHER_CHIP : DSP1;
     } else if ((chipsetByte == 0x43 || chipsetByte == 0x45) && map == LOROM && (h[0x15] & ~0x10) == 0x22) {
         chipType = SDD1;                 // (+ RAM + battery: $45, Star Ocean)
+    } else if ((chipsetByte & 0xF0) == 0x10 && map == LOROM) {
+        chipType = SUPERFX;              // ($13-$15, $1A: ROM + Super FX + RAM (+ battery))
     } else if (chipsetByte == 0xF3 && map == LOROM && headerAt >= 1 && rom[headerAt - 1] == 0x10) {
         chipType = CX4;                  // (chipset $F3: a custom chip; $10 in the extended header: the Cx4)
     } else if (chipsetByte > 0x02) chipType = OTHER_CHIP;
@@ -113,12 +116,25 @@ bool SNESCartridge::loadData(const uint8_t* data, size_t size)
         else if (rom.size() > 0x100000) { dspBanks = 0x60; dspBanksEnd = 0x6F; dspFrom = 0x0000; dspTo = 0x7FFF; dspStatus = 0x4000; }
         else                            { dspBanks = 0x30; dspBanksEnd = 0x3F; dspFrom = 0x8000; dspTo = 0xFFFF; dspStatus = 0xC000; }
     }
+    if (chipType == SUPERFX) {
+        // Its RAM: the size from the extended header when there is one
+        // (maker code $33), else 32 KB (Star Fox). Battery boards ($15,
+        // $1A) keep it as SRAM, so it's saved.
+        uint32_t size = 0x8000;
+        if (h[0x1A] == 0x33 && headerAt >= 0x10 && rom[headerAt - 3] >= 1 && rom[headerAt - 3] <= 7)
+            size = 1024u << rom[headerAt - 3];
+        sram.clear();
+        fxRam.clear();
+        if (chipsetByte == 0x15 || chipsetByte == 0x1A) sram.assign(size, 0);
+        else fxRam.assign(size, 0);
+    }
     sdd1.connect(sdd1Rom, this);
+    superfx.connect(fxRom, this, (uint32_t)rom.size(), &fxRAM());
     cx4.connect(cx4Rom, this);
     resetChip();
 
     static const char* maps[] = { "LoROM", "HiROM", "ExHiROM" };
-    static const char* chips[] = { "", ", DSP-1", ", S-DD1", ", Cx4", ", unsupported chip" };
+    static const char* chips[] = { "", ", DSP-1", ", S-DD1", ", Cx4", ", Super FX", ", unsupported chip" };
     printf("SNES ROM: \"%s\", %s%s, %u KB ROM, %u KB SRAM, %s%s\n", name.c_str(),
            maps[map], fast ? " (FastROM)" : "", (unsigned)(rom.size() / 1024),
            (unsigned)(sram.size() / 1024), isPAL ? "PAL" : "NTSC", chips[chipType]);
@@ -130,6 +146,9 @@ void SNESCartridge::resetChip()
     dsp1.reset();
     sdd1.reset();
     cx4.reset();
+    superfx.reset();
+    superfx.syncClock(0);
+    std::fill(fxRam.begin(), fxRam.end(), 0);
 }
 
 // The S-DD1's decompressor reading the compressed data, at $C0-$FF
@@ -138,6 +157,15 @@ uint8_t SNESCartridge::sdd1Rom(void* self, uint32_t addr)
 {
     SNESCartridge* c = (SNESCartridge*)self;
     uint8_t v = c->romAt(c->sdd1.bankedOffset(addr));
+    c->noteData();                        // (snes2cpp: the code record keeps it, as ROM data)
+    return v;
+}
+
+// The Super FX reading the ROM (its program and data)
+uint8_t SNESCartridge::fxRom(void* self, uint32_t offset)
+{
+    SNESCartridge* c = (SNESCartridge*)self;
+    uint8_t v = c->romAt(offset);
     c->noteData();                        // (snes2cpp: the code record keeps it, as ROM data)
     return v;
 }
@@ -172,6 +200,26 @@ uint8_t SNESCartridge::read(uint32_t addr, bool& mapped) const
     uint16_t a = addr & 0xFFFF;
     if (chipType == DSP1 && (bank & 0x7F) >= dspBanks && (bank & 0x7F) <= dspBanksEnd && a >= dspFrom && a <= dspTo)
         return a >= dspStatus ? dsp1.readSR() : dsp1.readDR();
+    if (chipType == SUPERFX) {
+        // RAM: $70-$71 (and $F0-$F1), its first 8 KB at $6000-$7FFF; open
+        // bus while the chip has it
+        std::vector<uint8_t>& ram = const_cast<SNESCartridge*>(this)->fxRAM();
+        bool atRam = (bank & 0x7E) == 0x70 || (!(bank & 0x40) && a >= 0x6000 && a < 0x8000);
+        if (atRam) {
+            if (superfx.ramBlocked() || ram.empty()) { mapped = false; return 0; }
+            uint32_t o = (bank & 0x40) ? (((uint32_t)(bank & 1) << 16) | a) : (uint32_t)(a - 0x6000);
+            return ram[o & (ram.size() - 1)];
+        }
+        // ROM: LoROM at $00-$3F/$80-$BF:$8000-$FFFF, all of it at
+        // $40-$5F/$C0-$DF; the vector table while the chip has it
+        bool lo = !(bank & 0x40) && a >= 0x8000, hi = (bank & 0x60) == 0x40;
+        if (lo || hi) {
+            if (superfx.romBlocked()) { lastRom = -1; return SNESSuperFX::vectorByte(addr); }
+            return romAt(lo ? (((uint32_t)(bank & 0x3F) << 15) | (a & 0x7FFF)) : (((uint32_t)(bank & 0x1F) << 16) | a));
+        }
+        mapped = false;
+        return 0;
+    }
     if (chipType == CX4 && !(bank & 0x40) && a >= 0x6000 && a < 0x8000)
         return cx4.read(a);               // its RAM and registers (not ROM data: lastRom stays -1)
     if (chipType == SDD1) {
@@ -217,6 +265,13 @@ void SNESCartridge::write(uint32_t addr, uint8_t value)
         return;
     }
     if (chipType == CX4 && !(bank & 0x40) && a >= 0x6000 && a < 0x8000) { cx4.write(a, value); return; }
+    if (chipType == SUPERFX) {
+        std::vector<uint8_t>& ram = fxRAM();
+        if (ram.empty()) return;
+        if ((bank & 0x7E) == 0x70) ram[(((uint32_t)(bank & 1) << 16) | a) & (ram.size() - 1)] = value;
+        else if (!(bank & 0x40) && a >= 0x6000 && a < 0x8000) ram[(a - 0x6000u) & (ram.size() - 1)] = value;
+        return;
+    }
     if (sram.empty() || missingAt >= 0) return;   // (after a read of data the build hasn't: see noteData)
     if (map == LOROM) {
         if ((bank & 0x7F) >= 0x70 && (bank & 0x7F) < 0x7E && a < 0x8000)
@@ -232,4 +287,8 @@ void SNESCartridge::serialize(StateIO& s)
     if (chipType == DSP1) dsp1.serialize(s);
     if (chipType == SDD1) sdd1.serialize(s);
     if (chipType == CX4) cx4.serialize(s);
+    if (chipType == SUPERFX) {
+        if (!fxRam.empty()) s.bytes(fxRam.data(), fxRam.size());
+        superfx.serialize(s);
+    }
 }

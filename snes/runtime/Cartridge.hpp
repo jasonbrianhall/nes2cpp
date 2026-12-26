@@ -7,9 +7,9 @@
  * the 24-bit address space.
  *
  * Mapping covered so far: LoROM, HiROM and ExHiROM, with SRAM, the DSP-1
- * math chip (DSP1.hpp), the S-DD1 decompression chip (SDD1.hpp) and Capcom's
- * Cx4 (Cx4.hpp). Other coprocessor boards (DSP-2..4, SuperFX, SA-1, ...) are
- * not; they get their
+ * math chip (DSP1.hpp), the S-DD1 decompression chip (SDD1.hpp), Capcom's
+ * Cx4 (Cx4.hpp) and the Super FX (SuperFX.hpp). Other coprocessor boards
+ * (DSP-2..4, SA-1, ...) are not; they get their
  * own classes later and plug in through read()/write() here.
  */
 
@@ -20,6 +20,7 @@
 #include "DSP1.hpp"
 #include "SDD1.hpp"
 #include "Cx4.hpp"
+#include "SuperFX.hpp"
 
 class SNESCartridge
 {
@@ -27,7 +28,7 @@ public:
     enum Mapping { LOROM, HIROM, EXHIROM };
     // The chip on the board. OTHER_CHIP: one this code doesn't have (the
     // game runs without it, and won't get far)
-    enum Chip { NO_CHIP, DSP1, SDD1, CX4, OTHER_CHIP };
+    enum Chip { NO_CHIP, DSP1, SDD1, CX4, SUPERFX, OTHER_CHIP };
 
     bool load(const std::string& filename);
     bool loadData(const uint8_t* data, size_t size);   // snes2cpp: the ROM built into the program
@@ -51,6 +52,13 @@ public:
     uint8_t chipIORead(uint16_t a, uint8_t openBus) const { return sdd1.ioRead(a, openBus); }
     void chipIOWrite(uint16_t a, uint8_t v) { sdd1.ioWrite(a, v); }
     void dmaRegWrite(uint16_t a, uint8_t v) { if (chipType == SDD1) sdd1.dmaWrite(a, v); }
+    // Super FX: its registers ($3000-$34FF), running it up to the
+    // console's clock (the bus does before what it could have changed),
+    // and its IRQ
+    uint8_t fxIORead(uint16_t a) { return superfx.ioRead(a); }
+    void fxIOWrite(uint16_t a, uint8_t v) { superfx.ioWrite(a, v); }
+    void chipRun(uint64_t clock) { if (chipType == SUPERFX) superfx.run(clock); }
+    bool chipIRQ() const { return chipType == SUPERFX && superfx.irq(); }
     // snes2cpp: whether the bank's ROM is where the converter took it from
     // (an S-DD1 game can move its banks)
     bool codeAtStart(uint8_t bank) const { return chipType != SDD1 || sdd1.startMap(bank); }
@@ -92,6 +100,10 @@ private:
     mutable SNESSDD1 sdd1;
     static uint8_t sdd1Rom(void* self, uint32_t addr);   // its decompressor's ROM reads
     SNESCx4 cx4;
+    mutable SNESSuperFX superfx;
+    std::vector<uint8_t> fxRam;          // the Super FX's RAM (when there's no battery: SRAM is saved)
+    std::vector<uint8_t>& fxRAM() { return sram.empty() ? fxRam : sram; }
+    static uint8_t fxRom(void* self, uint32_t offset);   // the Super FX's ROM reads
     static uint8_t cx4Rom(void* self, uint32_t offset);   // the Cx4's ROM reads
 
     int scoreHeader(uint32_t at) const;

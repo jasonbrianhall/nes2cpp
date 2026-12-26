@@ -5,7 +5,7 @@ void SNESBus::reset()
 {
     memset(wram, 0x55, sizeof wram);
     clock = 0;
-    nmiPending = irqLine = false;
+    nmiPending = irqLine = chipIRQ = false;
     mdr = 0; wramAddr = 0;
     nmitimen = 0; wrio = 0xFF; memsel = 0; hdmaen = 0;
     nmiFlag = timeUp = vblank = autoReadBusy = false;
@@ -31,6 +31,18 @@ int SNESBus::speed(uint32_t addr) const
     return (bank & 0x80) && (memsel & 1) ? 6 : 8;    // FastROM in $80-$BF
 }
 
+void SNESBus::syncChip()
+{
+    if (cart.chip() != SNESCartridge::SUPERFX) return;
+    cart.chipRun(clock);
+    bool i = cart.chipIRQ();
+    if (i != chipIRQ) {
+        chipIRQ = i;
+        irqLine = timeUp || chipIRQ;
+        if (irqLine) stopClock = 0;
+    }
+}
+
 uint8_t SNESBus::read(uint32_t addr)
 {
     addr &= 0xFFFFFF;
@@ -44,8 +56,15 @@ uint8_t SNESBus::read(uint32_t addr)
         if (a >= 0x2100 && a < 0x2200) return mdr = readB((uint8_t)a);
         if (a >= 0x4000 && a < 0x4400) return mdr = readIO(a);
         if (a >= 0x4800 && a < 0x4810 && cart.chip() == SNESCartridge::SDD1) return mdr = cart.chipIORead(a, mdr);
+        if (a >= 0x3000 && a < 0x3500 && cart.chip() == SNESCartridge::SUPERFX) {
+            syncChip();
+            mdr = cart.fxIORead(a);
+            syncChip();                      // ($3031 clears its IRQ)
+            return mdr;
+        }
         if (a < 0x6000) return mdr;                  // unmapped: open bus
     }
+    syncChip();
     bool mapped;
     cart.lastRom = -1;
     uint8_t v = cart.read(addr, mapped);
@@ -67,8 +86,15 @@ void SNESBus::write(uint32_t addr, uint8_t v)
         if (a >= 0x2100 && a < 0x2200) { writeB((uint8_t)a, v); return; }
         if (a >= 0x4000 && a < 0x4400) { writeIO(a, v); return; }
         if (a >= 0x4800 && a < 0x4810 && cart.chip() == SNESCartridge::SDD1) { cart.chipIOWrite(a, v); return; }
+        if (a >= 0x3000 && a < 0x3500 && cart.chip() == SNESCartridge::SUPERFX) {
+            syncChip();
+            cart.fxIOWrite(a, v);
+            syncChip();
+            return;
+        }
         if (a < 0x6000) return;
     }
+    syncChip();
     cart.write(addr, v);
 }
 
@@ -124,7 +150,7 @@ uint8_t SNESBus::readIO(uint16_t a)
         nmiFlag = false;
         return v;
     }
-    case 0x4211: { uint8_t v = (mdr & 0x7F) | (timeUp ? 0x80 : 0); timeUp = false; irqLine = false; return v; }
+    case 0x4211: { uint8_t v = (mdr & 0x7F) | (timeUp ? 0x80 : 0); timeUp = false; irqLine = chipIRQ; return v; }
     case 0x4212: {
         int h = hcounter();
         bool hblank = h < 1 || h >= 274;
@@ -170,7 +196,7 @@ void SNESBus::writeIO(uint16_t a, uint8_t v)
         // Turning NMI on during vblank with the flag still set fires it
         if (!(nmitimen & 0x80) && (v & 0x80) && nmiFlag) { nmiPending = true; stopClock = 0; }
         nmitimen = v;
-        if (!(v & 0x30)) { irqLine = false; timeUp = false; }
+        if (!(v & 0x30)) { timeUp = false; irqLine = chipIRQ; }
         break;
     case 0x4201:
         if ((wrio & 0x80) && !(v & 0x80)) ppu.latchCounters(hcounter(), vcounter);
@@ -282,15 +308,20 @@ void SNESBus::hdmaLoadLine(DMAChannel& d)
 
 void SNESBus::hdmaInit()
 {
-    bool any = false;
+    // Every channel starts the frame not ended (and with nothing to
+    // transfer until a table line says so), so one the game turns on partway
+    // down the screen runs from there, with the table address and line
+    // counter it has ($43x8-$43xA). Yoshi's Island turns its HDMA on at line
+    // 12, with a line counter of 1 and the address at its table. With any
+    // channel on now, all of them transfer on their first line, and the ones
+    // on load their table. (As ares does.)
+    bool any = hdmaen != 0;
     for (int c = 0; c < 8; c++) {
         DMAChannel& d = dma[c];
-        d.hdmaActive = false;
-        d.hdmaDoTransfer = false;
-        if (!(hdmaen & (1 << c))) continue;
-        any = true;
-        d.hdmaAddr = d.aAddr;
         d.hdmaActive = true;
+        d.hdmaDoTransfer = any;
+        if (!(hdmaen & (1 << c))) continue;
+        d.hdmaAddr = d.aAddr;
         hdmaLoadLine(d);
     }
     if (any) clock += 18;
@@ -332,4 +363,5 @@ void SNESBus::serialize(StateIO& s)
     s.bytes(joy, sizeof joy);
     s.bytes(dma, sizeof dma);
     s.pod(vcounter); s.pod(lineStartClock);
+    if (s.loading()) chipIRQ = cart.chipIRQ();
 }
