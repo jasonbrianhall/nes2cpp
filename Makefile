@@ -24,7 +24,7 @@
 #   make example / make example-dos   the bundled homebrew demo
 #   make ROM=game.nes ASM=fixed.asm   translate your own disassembly instead
 #   make ROM=game.sfc                 a SNES game (LoROM/HiROM, no extra chips): snes2cpp,
-#                                     see snes/snes.mk (also make run / windows / trace)
+#                                     see snes/snes.mk (also make run / windows / dos / trace)
 #   game.ini next to game.nes is passed to retrodisasm as -annotations
 #
 # ROMs go through converter/banked.py (mappers 0-5, 7, 9, 118, 119 and the boards in

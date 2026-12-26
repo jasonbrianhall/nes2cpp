@@ -11,6 +11,8 @@ game.sfc ──snes/converter/snes2cpp.py──► SnesBank*.cpp ──+ runtime
 make ROM=game.sfc                  # -> build/game/game (SDL2)
 make run ROM=game.sfc
 make windows ROM=game.sfc          # -> build/game/windows/game.exe (MinGW-w64, no DLLs)
+make dos ROM=game.sfc              # -> build/game/dos/game.exe (MS-DOS: DJGPP or Docker, see MS-DOS)
+make dos-run ROM=game.sfc          # ...and start it in DOSBox
 make trace ROM=game.sfc            # play with everything interpreted: all the ROM code it runs is logged
 make fuzz ROM=game.sfc             # play it with generated input to reach more code (see Fuzzing)
 make ROM=game.sfc SNES_OPT=2       # optimize the generated code harder (slower to build)
@@ -61,6 +63,24 @@ SHA-256 of the ROM it was made with; records of other ROMs are left out.
 `R` lines are code in RAM (below) and `D` lines the ROM data the game read
 (for standalone builds).
 `TRACE=file` adds more records, as for NES games.
+
+## MS-DOS
+
+`make dos ROM=game.sfc` builds the game for MS-DOS the way NES games are
+built (see the main README): DJGPP, or Docker with the `djfdyuruiry/djgpp`
+image, and SDL3's DOS port from `msdos/`. The EXE has the DPMI host built in
+and is packed with UPX when it's installed (`UPX=0`: not). `STANDALONE=1`
+works too. The objects go in `build/<game>/dos/obj-snes/`, apart from a NES
+game's. It's the same program as on the desktop, menus and all; settings,
+saves and battery RAM stay next to the EXE. A SNES game needs far more CPU
+than a NES game.
+
+DOS keeps the code record next to the EXE as `GAME.TRC` (the program's name,
+8.3). To translate what a DOS session ran, copy it back and build with it:
+
+```sh
+make ROM=game.sfc TRACE=GAME.TRC      # or make dos ... TRACE=GAME.TRC
+```
 
 ## Fuzzing
 
@@ -271,7 +291,7 @@ turns that off. Battery RAM is kept in `<program>.srm`.
 
 ## Not yet
 
-- No MS-DOS build (`make dos` says so), and no `make asm`.
+- No `make asm` or `make tbl`.
 - Enhancement chips other than the DSP-1, the S-DD1, the Cx4, the Super FX and the SA-1; the WarpSNES limits (no interlace, a line
   is drawn whole at H = 276) apply.
 - S-DD1 games run code from the chip's banks $C0-$FF too. The converter translates those banks as

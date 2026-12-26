@@ -170,7 +170,12 @@ void CodeLog::save()
         text += buf;
         o = e + 1;
     }
+#ifdef __DJGPP__
+    // (DOS: an 8.3 name, GAME.TRC -> GAME.TR_; GAME.TRC.tmp can't be made)
+    std::string tmp = path.substr(0, path.size() - 1) + "_";
+#else
     std::string tmp = path + ".tmp";
+#endif
     {
         std::ofstream f(tmp, std::ios::binary);
         if (!f) return;

@@ -4,6 +4,8 @@
 #   make ROM=game.sfc                 Linux/macOS (SDL2)     -> build/game/game
 #   make run ROM=game.sfc
 #   make windows ROM=game.sfc         Windows, one .exe (MinGW-w64, static SDL2)
+#   make dos ROM=game.sfc             MS-DOS (DJGPP + SDL3 DOS)  -> build/game/dos/game.exe
+#   make dos-run ROM=game.sfc         ...and start it in DOSBox
 #   make trace ROM=game.sfc           play with every instruction interpreted: all
 #                                     the ROM code it runs goes into the code record
 #   make fuzz ROM=game.sfc            play it with generated input from your recorded
@@ -180,9 +182,45 @@ fuzz: check-rom $(BIN)
 	$(PYTHON) tools/fuzz.py --snes --recorder $(BIN) --name $(call sq,$(BIN_NAME)) \
 	    --convert-log $(OUT)/convert.log --minutes $(MINUTES) --jobs $(JOBS) $(FUZZFLAGS)
 
+# ---------------------------------------------------------------- MS-DOS (DJGPP + SDL3)
+# As for NES games (see the Makefile and msdos/Makefile): DJGPP, or Docker
+# with the djfdyuruiry/djgpp image; one EXE with the DPMI host built in, packed
+# with UPX if it's installed (UPX=0: don't). STANDALONE=1 works here too.
+# JOBS files compile at once (the generated banks are many).
+#   make dos ROM=game.sfc             -> build/game/dos/game.exe
+#   make dos-run ROM=game.sfc         ...and start it in DOSBox
+DOS_EXE  := $(OUT)/dos/$(BIN_NAME).exe
+# 8.3 name dos-run starts the game as (DOSBox has no long file names)
+DOS_NAME ?= $(shell printf '%s' $(call sq,$(NAME)) | tr -cd 'A-Za-z0-9_-' | tr a-z A-Z | cut -c1-8)
+UPX      ?= upx
+UPXFLAGS ?= -9
+
+dos: check-rom $(GEN)/SnesGame.cpp $(ROMDATA)
+	$(MAKE) -C msdos $(if $(findstring -j,$(MAKEFLAGS)),,-j$(JOBS)) SNES=1 GEN=$(abspath $(GEN)) ROMDATA=$(abspath $(ROMDATA)) \
+	    OUT=$(abspath $(OUT)/dos) EXE=$(BIN_NAME).exe DEFS=$(call sq,$(if $(SA),-DSNES2CPP_STANDALONE))
+	@exe=$(call sq,$(DOS_EXE)); \
+	if [ $(call sq,$(UPX)) = 0 ]; then :; \
+	elif ! command -v $(call sq,$(UPX)) >/dev/null 2>&1; then \
+	    echo "warning: $(UPX) not found, so $$exe stays uncompressed" \
+	         "(install upx or upx-ucl to pack it, or UPX=0 to skip this)" >&2; \
+	elif $(call sq,$(UPX)) -q -l "$$exe" >/dev/null 2>&1; then :; \
+	else \
+	    before=$$(wc -c < "$$exe"); \
+	    if $(call sq,$(UPX)) -q $(UPXFLAGS) "$$exe" >/dev/null; then \
+	        echo "packed $$exe with $(UPX): $$before -> $$(wc -c < "$$exe") bytes"; \
+	    else echo "warning: $(UPX) failed; $$exe stays uncompressed" >&2; fi; \
+	fi
+	@echo "built $(DOS_EXE) ($(if $(SA),$(SA_MSG),ROM built in))"
+
+dos-run: dos
+	mkdir -p $(OUT)/dos/run
+	cp $(call sq,$(DOS_EXE)) $(OUT)/dos/run/$(DOS_NAME).EXE
+	printf '[cpu]\ncore=dynamic\ncycles=max\n[dosbox]\nmachine=svga_s3\nmemsize=64\n[sblaster]\nsbtype=sb16\n[autoexec]\nmount c "$(abspath $(OUT)/dos/run)"\nc:\nSET BLASTER=A220 I7 D1 H5 T6\n$(DOS_NAME).EXE\n' > $(OUT)/dos/dosbox.conf
+	dosbox -conf $(OUT)/dos/dosbox.conf
+
 # ---------------------------------------------------------------- not for SNES games (yet)
-dos dos-run asm tbl:
-	@echo "make $@ is for NES games only so far; SNES games build with make, make windows and make trace"
+asm tbl:
+	@echo "make $@ is for NES games only so far; SNES games build with make, make windows, make dos and make trace"
 	@exit 1
 
 builder builder-cli:

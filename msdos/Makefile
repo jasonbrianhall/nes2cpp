@@ -272,6 +272,26 @@ RUNTIME   = APU Engine Interpreter Mappers MemoryAccess Movie PPU RamCode Rewind
 OBJS = $(addprefix $(OBJ)/,$(addsuffix .o,$(RUNTIME))) \
        $(OBJ)/DOSVideo.o $(OBJ)/sdl2_compat.o \
        $(patsubst $(GEN)/%.cpp,$(OBJ)/%.o,$(wildcard $(GEN)/*.cpp)) $(OBJ)/rom_data.o
+HDRS      = $(wildcard ../runtime/*.hpp)
+
+# SNES=1: a SNES game (snes2cpp; snes/snes.mk's make dos): WarpSNES's SNES in
+# ../snes/runtime and the same front end, built with SNES2CPP. No LTO, as on
+# the desktop (the generated banks are big). Its objects go in obj-snes/
+# (obj-snes-standalone/ for STANDALONE=1); JOBS files compile at once.
+SNES     ?=
+JOBS     ?= $(or $(shell nproc 2>/dev/null),2)
+ifeq ($(SNES),1)
+OPT       = -O2 -march=i486 -mtune=i586 -fomit-frame-pointer
+CXXFLAGS  = -std=gnu++17 $(OPT) -w -DSNES2CPP $(DEFS) -Icompat -I$(SDL)/include -I. \
+            -I../snes/runtime -I../runtime -I$(GEN)
+OBJ       = $(OUT)/obj-snes$(if $(strip $(DEFS)),-standalone)
+SNES_RT   = $(notdir $(basename $(wildcard ../snes/runtime/*.cpp)))
+FRONT     = main SDLGui SDLInput Rewind SimpleINI Movie
+OBJS = $(addprefix $(OBJ)/snes/,$(addsuffix .o,$(SNES_RT))) $(addprefix $(OBJ)/,$(addsuffix .o,$(FRONT))) \
+       $(OBJ)/DOSVideo.o $(OBJ)/sdl2_compat.o \
+       $(patsubst $(GEN)/%.cpp,$(OBJ)/%.o,$(wildcard $(GEN)/*.cpp)) $(OBJ)/rom_data.o
+HDRS     += $(wildcard ../snes/runtime/*.hpp ../snes/runtime/*.inc)
+endif
 
 .PHONY: all sdl3 FORCE
 
@@ -279,7 +299,7 @@ ifeq ($(DOCKER),1)
 # Run this same Makefile inside the DJGPP container (repo mounted at /src).
 all: FORCE
 	docker run --rm -v $(ROOT):/src:z -w /src/msdos -u $(shell id -u):$(shell id -g) $(DJGPP_IMAGE) \
-	    /bin/sh -c "make DOCKER=0 CROSS= GEN=$(patsubst $(ROOT)%,/src%,$(GEN)) \
+	    /bin/sh -c "make $(if $(filter 1,$(SNES)),-j$(JOBS) SNES=1) DOCKER=0 CROSS= GEN=$(patsubst $(ROOT)%,/src%,$(GEN)) \
 	    ROMDATA=$(patsubst $(ROOT)%,/src%,$(ROMDATA)) OUT=$(patsubst $(ROOT)%,/src%,$(OUT)) EXE=$(EXE) DEFS='$(DEFS)'"
 FORCE:
 else
@@ -298,7 +318,11 @@ $(SDL3_LIB): $(SDL_OBJS)
 
 sdl3: $(SDL3_LIB)
 
-$(OBJ)/%.o: ../runtime/%.cpp $(wildcard ../runtime/*.hpp)
+$(OBJ)/%.o: ../runtime/%.cpp $(HDRS)
+	@mkdir -p $(dir $@)
+	$(CXX_DOS) $(CXXFLAGS) -c $< -o $@
+
+$(OBJ)/snes/%.o: ../snes/runtime/%.cpp $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CXX_DOS) $(CXXFLAGS) -c $< -o $@
 
@@ -311,7 +335,8 @@ $(OBJ)/sdl2_compat.o: sdl2_compat.c compat/SDL2/SDL.h
 	$(CC_DOS) $(CFLAGS) -c $< -o $@
 
 # Generated game code: Game.cpp, GameData.cpp, and GameChunk<N>.cpp for banked ROMs
-$(OBJ)/%.o: $(GEN)/%.cpp $(wildcard ../runtime/*.hpp)
+# (SNES games: SnesGame.cpp and SnesBank*.cpp)
+$(OBJ)/%.o: $(GEN)/%.cpp $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CXX_DOS) $(CXXFLAGS) -c $< -o $@
 
