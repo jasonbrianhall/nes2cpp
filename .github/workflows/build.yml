@@ -204,20 +204,27 @@ jobs:
       run: |
         $version = "${{ needs.version.outputs.msi_version }}"
         $src = "stage\nes2cpp-windows"
-        # runtime\, examples\ and toolchain\ (MinGW-w64, SDL2): thousands of files, harvested
-        foreach ($h in @(@("runtime", "RuntimeFiles", "RuntimeDir"), @("examples", "ExampleFiles", "ExamplesDir"),
-                         @("toolchain", "ToolchainFiles", "ToolchainDir"))) {
+        # every folder of the portable zip: runtime\, snes\ (the SNES runtime), tools\ and converter\
+        # (the builder's Tools), examples\ and toolchain\ (MinGW-w64, SDL2): thousands of files, harvested
+        $dirs = @(@("runtime", "RuntimeFiles", "RuntimeDir"), @("snes", "SnesFiles", "SnesDir"),
+                  @("tools", "ToolFiles", "ToolsDir"), @("converter", "ConverterFiles", "ConverterDir"),
+                  @("examples", "ExampleFiles", "ExamplesDir"), @("toolchain", "ToolchainFiles", "ToolchainDir"))
+        # a folder the zip has and this list doesn't would be left out of the MSI
+        $missing = Get-ChildItem $src -Directory | Where-Object { $_.Name -notin ($dirs | ForEach-Object { $_[0] }) }
+        if ($missing) { Write-Error "not in the MSI: $($missing.Name -join ', ')"; exit 1 }
+        foreach ($h in $dirs) {
           & heat.exe dir "$src\$($h[0])" -nologo -cg $h[1] -dr INSTALLFOLDER -var "var.$($h[2])" `
               -ag -scom -sreg -sfrag -out "$($h[0]).wxs"
           if ($LASTEXITCODE -ne 0) { Write-Error "heat failed for $($h[0])"; exit 1 }
         }
         & candle.exe -nologo -arch x64 `
           "-dVersion=$version" "-dSourceDir=$src" "-dResDir=res" "-dInstallerDir=installer" `
-          "-dRuntimeDir=$src\runtime" "-dExamplesDir=$src\examples" "-dToolchainDir=$src\toolchain" `
-          installer\nes2cpp.wxs runtime.wxs examples.wxs toolchain.wxs
+          "-dRuntimeDir=$src\runtime" "-dSnesDir=$src\snes" "-dToolsDir=$src\tools" "-dConverterDir=$src\converter" `
+          "-dExamplesDir=$src\examples" "-dToolchainDir=$src\toolchain" `
+          installer\nes2cpp.wxs runtime.wxs snes.wxs tools.wxs converter.wxs examples.wxs toolchain.wxs
         if ($LASTEXITCODE -ne 0) { Write-Error "candle failed"; exit 1 }
         & light.exe -nologo -ext WixUIExtension -out nes2cpp-Windows-x64.msi `
-          nes2cpp.wixobj runtime.wixobj examples.wixobj toolchain.wixobj
+          nes2cpp.wixobj runtime.wixobj snes.wixobj tools.wixobj converter.wixobj examples.wixobj toolchain.wixobj
         if ($LASTEXITCODE -ne 0) { Write-Error "light failed"; exit 1 }
         Get-Item nes2cpp-Windows-x64.msi | Format-Table Name, Length
 
@@ -230,8 +237,20 @@ jobs:
         if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 60; Write-Error "install failed ($($p.ExitCode))"; exit 1 }
         $dir = "$env:ProgramFiles\nes2cpp"
         Get-ChildItem $dir | Format-Table Name, Length
+        # every file of the portable zip is installed
+        $src = (Resolve-Path "stage\nes2cpp-windows").Path
+        $want = Get-ChildItem $src -Recurse -File | ForEach-Object { $_.FullName.Substring($src.Length + 1) }
+        $have = Get-ChildItem $dir -Recurse -File | ForEach-Object { $_.FullName.Substring($dir.Length + 1) }
+        $left = Compare-Object $want $have | Where-Object SideIndicator -eq "<=" | ForEach-Object InputObject
+        if ($left) { $left | Select-Object -First 20; Write-Error "the MSI left out $(@($left).Count) file(s) of the zip"; exit 1 }
         & "$dir\nes2cpp.exe" build "$dir\examples\hello\hello.nes" -o "$env:RUNNER_TEMP\installed\Hello.exe"
         if ($LASTEXITCODE -ne 0) { Write-Error "building with the installed nes2cpp failed"; exit 1 }
+        # a SNES game too (snes\runtime, under Program Files)
+        & "$dir\nes2cpp.exe" build "$dir\examples\snes_hello\snes_hello.sfc" -o "$env:RUNNER_TEMP\installed\SnesHello.exe"
+        if ($LASTEXITCODE -ne 0) { Write-Error "building a SNES game with the installed nes2cpp failed"; exit 1 }
+        $p = Start-Process -FilePath "$env:RUNNER_TEMP\installed\SnesHello.exe" `
+            -ArgumentList "--headless 120 $env:RUNNER_TEMP\installed\snes_hello.ppm" -Wait -PassThru -NoNewWindow
+        if ($p.ExitCode -ne 0) { Write-Error "SnesHello.exe exited with $($p.ExitCode)"; exit 1 }
         $p = Start-Process msiexec.exe -ArgumentList "/x nes2cpp-Windows-x64.msi /quiet /norestart /l*v uninstall.log" -Wait -PassThru
         if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 60; Write-Error "uninstall failed ($($p.ExitCode))"; exit 1 }
         if (Test-Path "$dir\nes2cpp.exe") { Write-Error "uninstall left nes2cpp.exe behind"; exit 1 }
