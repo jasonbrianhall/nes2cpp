@@ -60,6 +60,10 @@ public:
 
     // Save the game when quitting, and carry on from there when it's
     // started again
+    // Frame skip (SNES games): -1 auto (only when the game can't keep up),
+    // 0 off, 1-3 frames skipped after each one drawn
+    virtual int frameSkip() { return 0; }
+    virtual void setFrameSkip(int) {}
     // Fast forward (hold Tab): 2, 3 or 4 times as fast, or 0 for as fast as it goes
     virtual int fastForwardSpeed() { return 3; }
     virtual void setFastForwardSpeed(int) {}

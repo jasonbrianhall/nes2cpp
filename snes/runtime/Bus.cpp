@@ -132,7 +132,7 @@ uint8_t SNESBus::readB(uint8_t reg)
 void SNESBus::writeB(uint8_t reg, uint8_t v)
 {
     if (reg < 0x40) {
-        if (reg < 0x34 && ppu.drawing()) ppu.catchUp(hcounter());   // (a change in the middle of a line)
+        if (reg < 0x34 && ppu.drawing()) ppu.catchUp(hcounter(), reg, v);   // (a change in the middle of a line)
         ppu.write(0x2100 | reg, v);
     }
     else if (reg < 0x80) apu.cpuWrite(reg & 3, v, clock);

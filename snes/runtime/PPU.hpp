@@ -30,6 +30,8 @@
  */
 
 #include <cstdint>
+#include <cstring>
+#include <memory>
 #include "StateIO.hpp"
 
 class SNESPPU
@@ -44,11 +46,17 @@ public:
     // One visible line (1..224 or 1..239) into the 256-pixel RGB565 row.
     void renderLine(int line, uint16_t* row);
     // At the start of each line: the row renderLine will draw it into, or
-    // none (a line that isn't drawn). catchUp(h): a register is about to
-    // change at dot h, so the pixels already sent take what they had.
+    // none (a line that isn't drawn). catchUp(h, reg, v): register reg is
+    // about to be written with v at dot h, so the pixels already sent take
+    // what they had (drawn now, if the write changes the picture).
     void beginLine(int line, uint16_t* row) { pendLine = line; pendRow = row; doneX = 0; }
-    void catchUp(int h);
+    void catchUp(int h, uint8_t reg, uint8_t v);
     bool drawing() const { return pendRow != nullptr; }
+    // Frame skipping: while set, lines aren't drawn (the picture keeps the
+    // last frame drawn); only what the game can see of drawing is still
+    // done (the sprite overflow flags in $213E)
+    void setSkipDraw(bool on) { skipDraw = on; }
+    bool skippingDraw() const { return skipDraw; }
     bool overscan() const { return (r.setini & 0x04) != 0; }
     bool forcedBlank() const { return (r.inidisp & 0x80) != 0; }
 
@@ -107,13 +115,50 @@ private:
     struct LayerLine {
         uint16_t col[512];
         uint8_t pri[512];
+        struct Out { uint8_t* pri; uint16_t* col; };   // (where a line is drawn to)
     };
     LayerLine bg[4];
+
+    // Background lines kept from frame to frame (not hi-res): a line whose
+    // inputs (registers, and versions of the VRAM and palette it reads) are
+    // the same as last time it was drawn isn't drawn again. A version goes
+    // up whenever a byte of its part changes: VRAM in 8 KB parts, the
+    // palette in halves. Lines drawn in parts (a change in the middle of
+    // the line) or with interlace aren't kept. Each layer's 239 lines are
+    // made when it's first kept (180 KB a layer).
+    struct CachedLine { uint8_t pri[256]; uint16_t col[256]; };
+    struct LineKey {
+        uint32_t ver;            // the sum of the versions it reads (they only go up)
+        uint8_t regs[24];
+        bool valid;
+        bool operator==(const LineKey& o) const;
+    };
+    uint32_t vramVer[8] = {}, cgVer[2] = {};
+    std::unique_ptr<CachedLine[]> bgCache[4];
+    LineKey bgKey[4][LINES_OVERSCAN] = {};
+    bool cacheOff = false;       // (no memory for it)
+    void forgetLines();
+    CachedLine* cachedLines(int n);
+    void lineKey(int n, int bpp, LineKey& k) const;
+    void mode7Key(bool extbg, LineKey& k) const;
     LayerLine obj;
     uint8_t objMath[256];        // sprite palette 4-7: takes part in colour math
     uint8_t winMask[6][256];     // per layer (BG1-4, OBJ, colour): inside the window
+    // What each window mask was last made from over the whole line (made
+    // again only when that changes)
+    struct WinKey {
+        uint8_t sel, logic, pos[4];
+        bool valid;
+        bool operator==(const WinKey& o) const
+        { return valid && o.valid && sel == o.sel && logic == o.logic && memcmp(pos, o.pos, 4) == 0; }
+    };
+    WinKey winKey[6];
 
     uint8_t brightTab[16][32];   // a 5-bit colour channel at each brightness
+    // BGR555 to RGB565: at full brightness one table (lut565), at the others
+    // a channel at a time (chan565[brightness][red, green, blue][5 bits])
+    uint16_t lut565[0x8000];
+    uint16_t chan565[16][3][32];
 
     uint16_t remapVRAM(uint16_t a) const;
     void vramIncrement(bool high);
@@ -123,11 +168,25 @@ private:
         return (uint16_t)(vram[a] | (vram[a + 1] << 8));
     }
 
-    void renderBG(int n, int bpp, int line, int width, bool hires);
-    void renderMode7(int line, bool extbg);
-    void renderOBJ(int line, int objField = -1);
-    void drawLine(int line, uint16_t* row);
-    void drawFields(int line, uint16_t* row);
+    // (each draws pixels x0..x1-1 of the line: all of it, or the part a
+    // change in the middle of the line leaves to draw)
+    void renderBG(int n, int bpp, int line, int width, bool hires, int x0, int x1,
+                  uint8_t* outPri, uint16_t* outCol);
+    void renderMode7(int line, bool extbg, int x0, int x1, LayerLine::Out o0, LayerLine::Out o1);
+    void renderOBJ(int line, int objField, int x0, int x1);
+    void drawLine(int line, uint16_t* row, int x0, int x1);
+    void drawFields(int line, uint16_t* row, int x0, int x1);
+    void objFlags(int line);
+    // Sprites on each line (by its first row, 0-255) and their 8-pixel
+    // slivers on the screen, made again after OAM or OBSEL changes: a line
+    // with none skips the sprite checks, and one with few enough can't set
+    // the overflow flags
+    uint8_t objOnLine[256];
+    uint16_t objSlivers[256];
+    bool objIndexDirty = true;
+    void buildObjIndex();
+    bool skipDraw = false;
+    bool changesPicture(uint8_t reg, uint8_t v) const;
 
     // Interlace: the field this frame is (STAT78 bit 7); mid-line changes:
     // the line on its way out and how much of it is drawn
@@ -135,8 +194,8 @@ private:
     int field2 = -1;                      // (the field being drawn: drawFields)
     int pendLine = 0, doneX = 0;
     uint16_t* pendRow = nullptr;
-    uint16_t spare[256], spare2[256];
-    void buildWindow(int layer);
+    uint16_t spare2[256];
+    void buildWindow(int layer, int x0, int x1);
     uint16_t mapEntry(int n, int x, int y) const;
 };
 

@@ -1077,7 +1077,7 @@ private:
 enum MenuId {
     M_RESET = 1, M_PAUSE, M_EXIT, M_BGPAUSE, M_AUTORESUME, M_FFSPEED,
     M_SAVEPICK, M_LOADPICK,
-    M_VIDEO, M_SCALE, M_SMOOTH, M_FILTER, M_SPRLIMIT,
+    M_VIDEO, M_SCALE, M_SMOOTH, M_FILTER, M_SPRLIMIT, M_FRAMESKIP,
     M_INPUT1, M_INPUT2, M_ZAPPER, M_LRREWIND,
     M_VOLUP, M_VOLDOWN, M_MUTE,
     M_ABOUT
@@ -1104,6 +1104,8 @@ static const std::vector<Menu>& menus()
         { "Video", { { "Display Mode...", "", M_VIDEO },
 #ifndef SNES2CPP
                      { "8 Sprites per Line", "", M_SPRLIMIT },
+#else
+                     { "Frame Skip", "", M_FRAMESKIP },
 #endif
 #ifndef __DJGPP__
                      { nullptr, nullptr, 0 },
@@ -1144,6 +1146,14 @@ static const char* itemKeys(const MenuItem& it, GuiHost& host)
     if (it.id == M_LRREWIND) return host.lrRewind() ? "On" : "Off";
     if (it.id == M_SPRLIMIT) return host.spriteLimit() ? "On" : "Off";
     if (it.id == M_AUTORESUME) return host.autoResume() ? "On" : "Off";
+    if (it.id == M_FRAMESKIP) {
+        static char fs[12];
+        int v = host.frameSkip();
+        if (v < 0) return "Auto";
+        if (v == 0) return "Off";
+        std::snprintf(fs, sizeof(fs), "%d", v);
+        return fs;
+    }
     if (it.id == M_FFSPEED) {
         static char ff[16];
         int v = host.fastForwardSpeed();
@@ -1337,6 +1347,14 @@ void Gui::runMenuItem(int menu, int item)
             // 2x -> 3x -> 4x -> Max -> 2x; the menu stays open to show it
             int v = host.fastForwardSpeed();
             host.setFastForwardSpeed(v <= 0 ? 2 : (v >= 4 ? 0 : v + 1));
+            openMenu = menu;
+            hotItem = item;
+            break;
+        }
+        case M_FRAMESKIP: {
+            // Off -> Auto -> 1 -> 2 -> 3 -> Off; the menu stays open to show it
+            int v = host.frameSkip();
+            host.setFrameSkip(v == 0 ? -1 : (v < 0 ? 1 : (v >= 3 ? 0 : v + 1)));
             openMenu = menu;
             hotItem = item;
             break;

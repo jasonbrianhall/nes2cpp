@@ -4,7 +4,7 @@
 // SNES2CPP, see SnesHost.hpp), which comes here for --headless:
 //
 //   game --headless N [--shot F file.png] [--hash] [--hash-every] [--press F:D:BUTTONS] [--stats]
-//        [--interpret] [--state-check F]
+//        [--interpret] [--state-check F] [--frame-skip N]
 //
 // --interpret runs every instruction on the interpreter (WarpSNES's 65C816),
 // none of the translation: the two must play the same, frame for frame.
@@ -12,6 +12,8 @@
 // E = Select, S = Start, ^ v < > the D-pad) from frame F for D frames.
 // --state-check F saves a state after frame F, runs 60 frames, loads the
 // state, runs them again and says whether the pictures came out the same.
+// --frame-skip N draws only every (N+1)th frame, as the front end's frame
+// skip does: the game must run the same (the frames drawn are the same).
 // The code the run interpreted goes to the code record like a played one's.
 #include "SnesEngine.hpp"
 #include "SnesGen.hpp"
@@ -230,7 +232,7 @@ static void printStats(const SnesEngine& engine, double seconds, int frames)
 
 static int runHeadless(SnesEngine& engine, int frames, const std::vector<std::pair<int, std::string>>& shots,
                        const std::vector<Press>& presses, bool hash, bool hashEvery, bool stats,
-                       const std::string& tracePath, int stateCheck)
+                       const std::string& tracePath, int stateCheck, int frameSkip)
 {
     engine.setAudioFormat(32000, true);
     std::vector<uint8_t> audio(4096);
@@ -239,6 +241,7 @@ static int runHeadless(SnesEngine& engine, int frames, const std::vector<std::pa
         bool held[B_COUNT] = {};
         pressesAt(presses, f, held);
         setPad(engine.pad(0), held);
+        engine.setSkipDraw(frameSkip > 0 && f % (frameSkip + 1) != 0);
         engine.runFrame();
         if (engine.stopped()) {
             printf("stopped during frame %d: %s\n", f, engine.stopReason.c_str());
@@ -276,7 +279,7 @@ static int runHeadless(SnesEngine& engine, int frames, const std::vector<std::pa
 
 int snesHeadlessMain(int argc, char** argv)
 {
-    int headless = -1, stateCheck = -1;
+    int headless = -1, stateCheck = -1, frameSkip = 0;
     bool interpret = false, hash = false, hashEvery = false, stats = false;
     std::vector<std::pair<int, std::string>> shots;
     std::vector<Press> presses;
@@ -290,12 +293,13 @@ int snesHeadlessMain(int argc, char** argv)
         else if (a == "--hash-every") hashEvery = true;
         else if (a == "--stats") stats = true;
         else if (a == "--state-check" && i + 1 < argc) stateCheck = atoi(argv[++i]);
+        else if (a == "--frame-skip" && i + 1 < argc) frameSkip = atoi(argv[++i]);
         else if (a == "--press" && i + 1 < argc) {
             Press p; char b[64] = {};
             if (sscanf(argv[++i], "%d:%d:%63s", &p.from, &p.len, b) == 3) { p.buttons = b; presses.push_back(p); }
         } else {
             fprintf(stderr, "usage: %s --headless FRAMES [--shot F file.png] [--hash] [--hash-every] "
-                            "[--press F:D:BUTTONS] [--stats] [--interpret] [--state-check F]\n", argv[0]);
+                            "[--press F:D:BUTTONS] [--stats] [--interpret] [--state-check F] [--frame-skip N]\n", argv[0]);
             return 2;
         }
     }
@@ -319,5 +323,5 @@ int snesHeadlessMain(int argc, char** argv)
     std::string dir = dataDirectory(), name = programName(argv[0]);
     std::string tracePath = dir.empty() ? std::string() : dir + name + ".trace";
     return runHeadless(engine, stateCheck >= 0 ? stateCheck : std::max(0, headless), shots, presses, hash, hashEvery,
-                       stats, tracePath, stateCheck);
+                       stats, tracePath, stateCheck, frameSkip);
 }

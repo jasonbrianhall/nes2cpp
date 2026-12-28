@@ -125,6 +125,14 @@ game's. It's the same program as on the desktop, menus and all; settings,
 saves and battery RAM stay next to the EXE. A SNES game needs far more CPU
 than a NES game.
 
+Video > Frame Skip (`[video] frame_skip`) is Auto on DOS: while the game is
+behind time, frames aren't drawn (up to 4 in a row), so the game keeps its
+speed and shows fewer frames. 1, 2 or 3 skip that many after each frame
+drawn; Off draws them all. The game plays the same either way. In DOSBox,
+use `cycles=max` (`make dos-run` does) and the dynamic core; Video > Display
+Mode 320x240 (or `SET WARPNES_VIDEO=320x240x16`) copies a quarter of the
+pixels of the default 640x480 and is noticeably faster there.
+
 DOS keeps the code record next to the EXE as `GAME.TRC` (the program's name,
 8.3). To translate what a DOS session ran, copy it back and build with it:
 
@@ -344,6 +352,8 @@ between frames, so they work across builds and with `--interpret`.
   with `--interpret`: the frame hashes must be the same.
 - `--state-check F`: a save state taken after frame F plays the next 60
   frames the same twice.
+- `--frame-skip N`: only every (N+1)th frame is drawn; those frames must hash
+  the same as without it (a skipped frame plays the same).
 - `make snes-check` (`snes/tools/check.py`): builds `examples/snes_hello`,
   `examples/snes_ramtest` (a HiROM FastROM test of RAM code: self-changing
   code, two routines swapped into one place, code DMA'd into RAM, calls
@@ -360,7 +370,7 @@ between frames, so they work across builds and with `--interpret`.
 (`--no-resume`: start from power-on, not where the last session quit), the
 headless run of Movies above (`game --headless N out.ppm ...`), and for tests
 `game --headless N [--shot F file.png] [--hash] [--hash-every]
-[--press F:D:BUTTONS] [--stats] [--state-check F] [--interpret]` (a
+[--press F:D:BUTTONS] [--stats] [--state-check F] [--interpret] [--frame-skip N]` (a
 `--headless N` with no output file; buttons: `A B X Y L R`, `E` Select, `S`
 Start, `^ v < >` the D-pad). With `NES2CPP_TRACE=file` set, the program
 interprets everything and writes its code record there (the fuzzer's runs).

@@ -84,7 +84,9 @@ public:
     static const bool standalone = false;
 #endif
 
-    const uint32_t* frameBuffer() const { return frame32.data(); }
+    // (ARGB8888 made from the RGB565 picture when it's asked for: the DOS
+    // build only shows the RGB565 one)
+    const uint32_t* frameBuffer() const { if (frame32Stale) convertFrame(); return frame32.data(); }
     const uint16_t* frameBuffer565() const { return core.frameBuffer(); }
     void useRgb565(bool) {}
     std::vector<int16_t>& audio() { return sound; }
@@ -101,6 +103,9 @@ public:
     uint8_t* batteryRam() { return core.cartridge().sramData(); }
     size_t batteryRamSize() { return core.cartridge().sramSize(); }
 
+    // Frame skipping: the next frames aren't drawn (see SnesEngine)
+    void setSkipDraw(bool on) { core.setSkipDraw(on); }
+
     // NES things the front end asks for: nothing on the SNES
     void setSpriteLimit(bool) {}
     void setZapper(bool, int = -1, int = -1, bool = false) {}
@@ -113,11 +118,12 @@ public:
 private:
     struct Loaded {};                              // a state was loaded: on with the next frame
     const SnesEngine::BankFn* banks;
-    std::vector<uint32_t> frame32;
+    mutable std::vector<uint32_t> frame32;
+    mutable bool frame32Stale = true;
     std::vector<int16_t> sound;
     bool saveAsked = false, saved = false;
     std::vector<uint8_t> savedState;
-    void convertFrame();
+    void convertFrame() const;
 };
 
 typedef SnesHostEngine Engine;

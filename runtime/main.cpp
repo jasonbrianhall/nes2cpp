@@ -616,6 +616,15 @@ public:
     // opens the rewind menu, as on the Switch's SNES app. A short press of
     // both still goes to the game. [input] lr_rewind = 0 turns it off.
     bool lrRewindOn = true;
+    // Frame skip ([video] frame_skip): -1 auto, frames aren't drawn while the
+    // game is behind time (up to 4 in a row); 1-3: that many skipped after
+    // each one drawn; 0 off. Auto on MS-DOS, off elsewhere.
+#ifdef __DJGPP__
+    int frameSkipSetting = -1;
+#else
+    int frameSkipSetting = 0;
+#endif
+    int framesSkipped = 0;                // in a row, up to the frame just run
     uint32_t lrHeldSince = 0;             // 0: not held
     bool lrArmed = true;                  // (let go of L+R before it can open again)
 #endif
@@ -706,6 +715,8 @@ public:
         ffJoyButton = settings.getInt("input", "fast_forward_joy", -1);
 #ifdef SNES2CPP
         lrRewindOn = settings.getInt("input", "lr_rewind", 1) != 0;
+        frameSkipSetting = settings.getInt("video", "frame_skip", frameSkipSetting);
+        if (frameSkipSetting < -1 || frameSkipSetting > 3) frameSkipSetting = -1;
 #endif
         spriteLimitOn = settings.getInt("video", "sprite_limit", 1) != 0;
         engine.setSpriteLimit(spriteLimitOn);
@@ -750,6 +761,26 @@ public:
     bool paused() override { return isPaused; }
     void setPaused(bool on) override { isPaused = on; }
 #ifdef SNES2CPP
+    int frameSkip() override { return frameSkipSetting; }
+    void setFrameSkip(int v) override
+    {
+        frameSkipSetting = v;
+        settings.setInt("video", "frame_skip", v);
+        save();
+    }
+    // Whether the next frame is drawn: late (now past the time it's due,
+    // behind) with auto, or the fixed pattern; menus and fast forward show
+    // every frame they would
+    bool skipNextFrame(bool behind, bool ff)
+    {
+        bool skip = false;
+        if (ff || waiting() || frameSkipSetting == 0) skip = false;
+        else if (frameSkipSetting < 0) skip = behind && framesSkipped < 4;
+        else skip = framesSkipped < frameSkipSetting;
+        framesSkipped = skip ? framesSkipped + 1 : 0;
+        engine.setSkipDraw(skip);
+        return skip;
+    }
     bool lrRewind() override { return lrRewindOn; }
     void setLrRewind(bool on) override
     {
@@ -2101,18 +2132,28 @@ int main(int argc, char** argv)
         }
         else
             fe.gui.setFastForwardLabel("");
+#ifdef SNES2CPP
+        if (fe.framesSkipped > 0) show = false;   // (frame skip: this one wasn't drawn)
+#endif
         if (show) { fe.present(); fe.ffShown = now; }
         pushAudio(engine.audio(), audioOn && !fe.quitSaving, fe.audioGain());
 
         // Pace to 60.1 Hz (fast forward: that many times as fast, or not at all)
+        bool behind = false;
         if (ff && fe.ffSpeed <= 0) nextFrame = now;
         else
         {
             nextFrame += ff ? frameSeconds / fe.ffSpeed : frameSeconds;
             now = SDL_GetPerformanceCounter() / frequency;
+            behind = now > nextFrame;
             if (nextFrame > now) SDL_Delay((Uint32)((nextFrame - now) * 1000.0));
             else if (now - nextFrame > frameSeconds * 5) nextFrame = now;
         }
+#ifdef SNES2CPP
+        fe.skipNextFrame(behind, ff);
+#else
+        (void)behind;
+#endif
     };
 
     try { engine.run(); } catch (const Engine::Quit&) {}

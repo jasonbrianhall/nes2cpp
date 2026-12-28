@@ -59,8 +59,9 @@ void SnesHostEngine::setButtons(int pad, uint16_t buttons)
         p.setButtonState(Player(pad), (ControllerButton)k, (buttons & (0x8000 >> k)) != 0);
 }
 
-void SnesHostEngine::convertFrame()
+void SnesHostEngine::convertFrame() const
 {
+    frame32Stale = false;
     const uint16_t* src = core.frameBuffer();
     for (size_t i = 0; i < frame32.size(); i++) {
         uint16_t p = src[i];
@@ -80,7 +81,7 @@ void SnesHostEngine::run()
                 stopReason = core.stopReason;
                 return;
             }
-            convertFrame();
+            if (!core.skippingDraw()) frame32Stale = true;
             core.takeAudio(sound);
             if (saveAsked) {
                 saveAsked = false;
