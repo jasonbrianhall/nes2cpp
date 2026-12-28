@@ -1,4 +1,5 @@
 #include "SA1.hpp"
+#include <cstdio>
 #include <cstring>
 
 // Where addr lands in a memory of this size that isn't a power of two: the
@@ -82,7 +83,10 @@ void SNESSA1::step()
 void SNESSA1::timerIRQ()
 {
     io.timerIrqFl = true;
-    if (io.timerIrqEn) io.timerIrqCl = false;
+    if (io.timerIrqEn) {
+        io.timerIrqCl = false;
+        stopClock = 0;                    // (translated code: back to run() to take it)
+    }
 }
 
 // Between instructions: an NMI, or an IRQ (timer, DMA, the console's) when
@@ -104,6 +108,7 @@ void SNESSA1::pollInterrupts()
 
 void SNESSA1::run(uint64_t clock)
 {
+    if (!stopReason.empty()) { if (now < clock) now = clock; return; }   // (stopped: see noInterpreter)
     while (now < clock) {
         if (io.sa1Rdyb || io.sa1Resb) {   // asleep (held in reset or waiting)
             if (io.hen || io.ven) { step(); continue; }
@@ -125,8 +130,45 @@ void SNESSA1::run(uint64_t clock)
             cpu.interruptTo(vector);
             continue;
         }
+        if (cpu.waiting() || cpu.stopped()) { cpu.step(); continue; }
+        const CPU65816Regs& r = cpu.regs();
+        if (native && native[r.PB] && startMap(r.PB)) {
+            stopClock = clock;
+            uint32_t key = ((uint32_t)r.PC << 3) | (r.E ? 4u : (uint32_t)((r.P >> 4) & 3));
+            if (native[r.PB](*this, key)) { nativeEntries++; continue; }
+        }
+        uint32_t addr = ((uint32_t)r.PB << 16) | r.PC;
+        if (romCode(addr) &&
+            codeRecord.insert((addr << 3) | (r.E ? 4u : (uint32_t)((r.P >> 4) & 3))).second)
+            codeRecordChanged = true;
+        bool inRom = r.PB >= 0xC0 || (!(r.PB & 0x40) && r.PC >= 0x8000);
+        if (noInterpreter && inRom) {
+            // (a standalone build: ROM code with no translation is logged
+            // above, the SA-1 stops here and the engine stops the game. Its
+            // code in I-RAM and BW-RAM, copied there from ROM data the build
+            // has, still runs on the interpreter.)
+            static const char* const names[5] = { "mx", "mX", "Mx", "MX", "E" };
+            char where[96];
+            snprintf(where, sizeof where, "$%02X:%04X (%s)%s", r.PB, r.PC, names[r.E ? 4 : (r.P >> 4) & 3],
+                     romCode(addr) ? "" : ", in a bank the game moved");
+            stopReason = std::string("The SA-1 reached code that wasn't translated, at ") + where +
+                         ". This build has no interpreter (standalone), so it stopped there.";
+            now = clock;
+            return;
+        }
+        interpretedSteps++;
         cpu.step();
     }
+}
+
+// The SA-1's ROM code: what the converter can translate (where the console
+// starts the banks: code in a bank the Super MMC moved runs interpreted and
+// isn't logged). I-RAM and BW-RAM code is the interpreter's.
+bool SNESSA1::romCode(uint32_t addr) const
+{
+    uint8_t bank = (uint8_t)(addr >> 16);
+    if (!startMap(bank)) return false;
+    return bank >= 0xC0 || (!(bank & 0x40) && (addr & 0xFFFF) >= 0x8000);
 }
 
 // ---------------------------------------------------------------- memory
@@ -409,7 +451,11 @@ uint8_t SNESSA1::sa1IORead(uint16_t a)
 
 void SNESSA1::sa1IOWrite(uint16_t a, uint8_t v)
 {
-    switch (0x2200 | (a & 0x1FF)) {
+    // (CIE, CIC and the DMA's start can let an interrupt through: translated
+    // code goes back to run() to check, as the interpreter does)
+    uint16_t reg = 0x2200 | (a & 0x1FF);
+    if (reg == 0x220A || reg == 0x220B || reg == 0x2236 || reg == 0x2237) stopClock = 0;
+    switch (reg) {
     case 0x2209:                          // SCNT: the console's control
         io.cmeg = v & 0x0F;
         io.cpuNvsw = (v & 0x10) != 0;

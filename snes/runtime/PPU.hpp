@@ -18,8 +18,15 @@
  *      clip to black), direct colour,
  *   6. the screen brightness.
  * Hi-res (modes 5 and 6, and pseudo hi-res) is drawn 512 wide and each
- * pair of pixels averaged into the 256-wide picture.
- * Interlace isn't done (both fields draw the same lines).
+ * pair of pixels averaged into the 256-wide picture. Interlace (SETINI
+ * bit 0: modes 5 and 6 then show 448 lines; bit 1: sprites in half lines)
+ * is drawn both fields and each pair of lines averaged the same way.
+ *
+ * A line is drawn at H = 276, as the whole line at once. When the game
+ * changes a register while the line is on its way out (from H = 22), the
+ * part already sent is drawn first with what it had (catchUp(): the bus
+ * calls it before the write), so a change in the middle of a line shows
+ * from there on.
  */
 
 #include <cstdint>
@@ -36,6 +43,12 @@ public:
 
     // One visible line (1..224 or 1..239) into the 256-pixel RGB565 row.
     void renderLine(int line, uint16_t* row);
+    // At the start of each line: the row renderLine will draw it into, or
+    // none (a line that isn't drawn). catchUp(h): a register is about to
+    // change at dot h, so the pixels already sent take what they had.
+    void beginLine(int line, uint16_t* row) { pendLine = line; pendRow = row; doneX = 0; }
+    void catchUp(int h);
+    bool drawing() const { return pendRow != nullptr; }
     bool overscan() const { return (r.setini & 0x04) != 0; }
     bool forcedBlank() const { return (r.inidisp & 0x80) != 0; }
 
@@ -48,6 +61,13 @@ public:
     void latchCounters(int h, int v) { r.ophct = h; r.opvct = v; r.counterLatched = true; }
 
     void serialize(StateIO& s);
+
+    // snes2cpp (make tbl): every background tile the screen shows now (the
+    // layers on the main or sub screen, modes 0-6), as its character number,
+    // its bits per pixel and its 64 pixels' colour numbers, left to right and
+    // top down as stored (no flips); a 16x16 tile is its four 8x8 ones
+    typedef void (*TileFn)(void* ctx, int layer, int chr, int bpp, const uint8_t* pixels);
+    void bgTiles(TileFn fn, void* ctx) const;
 
     uint8_t vram[0x10000];
     uint16_t cgram[256];
@@ -105,7 +125,17 @@ private:
 
     void renderBG(int n, int bpp, int line, int width, bool hires);
     void renderMode7(int line, bool extbg);
-    void renderOBJ(int line);
+    void renderOBJ(int line, int objField = -1);
+    void drawLine(int line, uint16_t* row);
+    void drawFields(int line, uint16_t* row);
+
+    // Interlace: the field this frame is (STAT78 bit 7); mid-line changes:
+    // the line on its way out and how much of it is drawn
+    uint8_t field = 0;
+    int field2 = -1;                      // (the field being drawn: drawFields)
+    int pendLine = 0, doneX = 0;
+    uint16_t* pendRow = nullptr;
+    uint16_t spare[256], spare2[256];
     void buildWindow(int layer);
     uint16_t mapEntry(int n, int x, int y) const;
 };

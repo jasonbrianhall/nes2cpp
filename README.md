@@ -32,8 +32,10 @@ files next to it.
 SNES ROMs (`.sfc`, `.smc`: LoROM, HiROM or ExHiROM; of the enhancement chips,
 the DSP-1, as in Super Mario Kart and Pilotwings, the S-DD1, as in Street
 Fighter Alpha 2 and Star Ocean, the Cx4, as in Mega Man X2 and X3, the Super
-FX, as in Star Fox and Yoshi's Island, and the SA-1, as in Super Mario RPG and
-Kirby Super Star) go
+FX, as in Star Fox and Yoshi's Island, the SA-1, as in Super Mario RPG and
+Kirby Super Star, the DSP-2/3/4, ST010 and ST011 (with the chip's own
+program next to the game: see snes/README.md), the SPC7110, the OBC1 and the
+S-RTC; all but the ST018, the Super Game Boy and the Satellaview) go
 through the same `make` (`make ROM=game.sfc`, `make run`, `make windows`,
 `STANDALONE=1`) and the builder, and get the same front end (menus,
 rewind, save states, key remapping). The

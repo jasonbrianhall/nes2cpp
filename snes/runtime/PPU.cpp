@@ -158,7 +158,7 @@ uint8_t SNESPPU::read(uint16_t reg, uint8_t openBus)
     case 0x3E:   // STAT77: time over, range over, PPU1 version 1
         return r.ppu1OpenBus = (uint8_t)((r.timeOver ? 0x80 : 0) | (r.rangeOver ? 0x40 : 0) | (r.ppu1OpenBus & 0x10) | 0x01);
     case 0x3F: { // STAT78: PPU2 version 3, NTSC
-        uint8_t v = (r.counterLatched ? 0x40 : 0) | (r.ppu2OpenBus & 0x20) | 0x03;
+        uint8_t v = (uint8_t)((field ? 0x80 : 0) | (r.counterLatched ? 0x40 : 0) | (r.ppu2OpenBus & 0x20) | 0x03);
         r.counterLatched = false; r.ophctHigh = r.opvctHigh = false;
         return r.ppu2OpenBus = v;
     }
@@ -174,6 +174,7 @@ void SNESPPU::startVBlank()
 void SNESPPU::frameStart()
 {
     if (!forcedBlank()) r.timeOver = r.rangeOver = false;
+    field ^= 1;
 }
 
 // ---------------------------------------------------------------- drawing
@@ -188,6 +189,47 @@ static inline uint16_t directColor(int pix, int pal)
 }
 
 // The tile map entry for BG n at pixel (x, y) of the background's plane
+void SNESPPU::bgTiles(TileFn fn, void* ctx) const
+{
+    static const int kBpp[8][4] = { { 2, 2, 2, 2 }, { 4, 4, 2, 0 }, { 4, 4, 0, 0 }, { 8, 4, 0, 0 },
+                                     { 8, 2, 0, 0 }, { 4, 2, 0, 0 }, { 4, 0, 0, 0 }, { 0, 0, 0, 0 } };
+    if (forcedBlank()) return;
+    int mode = r.bgmode & 7;
+    int lines = overscan() ? LINES_OVERSCAN : LINES;
+    for (int n = 0; n < 4; n++) {
+        int bpp = kBpp[mode][n];
+        if (!bpp || !((r.tm | r.ts) & (1 << n))) continue;
+        bool tile16 = (r.bgmode >> (4 + n)) & 1;
+        int tileW = (tile16 || mode == 5 || mode == 6) ? 16 : 8, tileH = tile16 ? 16 : 8;
+        uint16_t chrBase = (uint16_t)(((r.bgnba[n >> 1] >> ((n & 1) * 4)) & 0x0F) << 12);
+        for (int y = 0; y < lines + 8; y += 8)
+            for (int x = 0; x < 256 + 8; x += 8) {
+                int X = (x + r.hofs[n]) & 0x3FF, Y = (y + r.vofs[n]) & 0x3FF;
+                uint16_t e = mapEntry(n, X, Y);
+                int tile = e & 0x3FF;
+                if ((X & (tileW - 1)) >= 8) tile += (e & 0x4000) ? 0 : 1;
+                else if (tileW == 16 && (e & 0x4000)) tile += 1;
+                if ((Y & (tileH - 1)) >= 8) tile += (e & 0x8000) ? 0 : 16;
+                else if (tileH == 16 && (e & 0x8000)) tile += 16;
+                tile &= 0x3FF;
+                uint8_t px[64];
+                for (int row = 0; row < 8; row++) {
+                    uint16_t a = (uint16_t)(chrBase + tile * bpp * 4 + row);
+                    uint16_t p01 = vramWord(a), p23 = bpp >= 4 ? vramWord(a + 8) : 0;
+                    uint16_t p45 = bpp == 8 ? vramWord(a + 16) : 0, p67 = bpp == 8 ? vramWord(a + 24) : 0;
+                    for (int b = 0; b < 8; b++) {
+                        int s = 7 - b;
+                        px[row * 8 + b] = (uint8_t)(((p01 >> s) & 1) | (((p01 >> (8 + s)) & 1) << 1)
+                                                    | (((p23 >> s) & 1) << 2) | (((p23 >> (8 + s)) & 1) << 3)
+                                                    | (((p45 >> s) & 1) << 4) | (((p45 >> (8 + s)) & 1) << 5)
+                                                    | (((p67 >> s) & 1) << 6) | (((p67 >> (8 + s)) & 1) << 7));
+                    }
+                }
+                fn(ctx, n, tile, bpp, px);
+            }
+    }
+}
+
 uint16_t SNESPPU::mapEntry(int n, int x, int y) const
 {
     int mode = r.bgmode & 7;
@@ -400,8 +442,11 @@ void SNESPPU::renderMode7(int line, bool extbg)
     }
 }
 
-void SNESPPU::renderOBJ(int line)
+// objField: OBJ interlace, the field (each line shows every other row of
+// a sprite, which is half as tall on the screen); -1: not
+void SNESPPU::renderOBJ(int line, int objField)
 {
+    const int halve = objField >= 0 ? 1 : 0;
     static const uint8_t sizes[8][2][2] = {
         {{8, 8}, {16, 16}}, {{8, 8}, {32, 32}}, {{8, 8}, {64, 64}}, {{16, 16}, {32, 32}},
         {{16, 16}, {64, 64}}, {{32, 32}, {64, 64}}, {{16, 32}, {32, 64}}, {{16, 32}, {32, 32}},
@@ -422,7 +467,7 @@ void SNESPPU::renderOBJ(int line)
         int x = oam[i * 4] | ((hi & 1) << 8);
         if (x > 256 && x + w - 1 < 512) continue;          // off the left edge
         int row = (row0 - oam[i * 4 + 1]) & 0xFF;
-        if (row >= h) continue;
+        if (row >= (h >> halve)) continue;
         if (count == 32) { r.rangeOver = true; break; }
         list[count++] = i;
     }
@@ -457,6 +502,7 @@ void SNESPPU::renderOBJ(int line)
         if (x >= 256) x -= 512;
         uint8_t tileNum = oam[i * 4 + 2], attr = oam[i * 4 + 3];
         int row = (row0 - oam[i * 4 + 1]) & 0xFF;
+        if (halve) row = row * 2 + objField;
         if (attr & 0x80) row = h - 1 - row;
         int pal = (attr >> 1) & 7, prio = (attr >> 4) & 3;
         bool hflip = (attr & 0x40) != 0;
@@ -545,6 +591,48 @@ inline uint16_t average(uint16_t a, uint16_t b)
 
 void SNESPPU::renderLine(int line, uint16_t* row)
 {
+    if (pendRow == row && pendLine == line && doneX > 0) {
+        // (the start of the line was drawn already, before a change)
+        if (doneX < WIDTH) {
+            drawFields(line, spare);
+            memcpy(row + doneX, spare + doneX, (WIDTH - doneX) * 2);
+        }
+    } else drawFields(line, row);
+    pendRow = nullptr;
+}
+
+void SNESPPU::catchUp(int h)
+{
+    int x = h - 22;                       // (the first pixel goes out at H = 22)
+    if (!pendRow || x <= doneX) return;
+    if (x > WIDTH) x = WIDTH;
+    drawFields(pendLine, spare);
+    memcpy(pendRow + doneX, spare + doneX, (x - doneX) * 2);
+    doneX = x;
+}
+
+static inline uint16_t average565(uint16_t a, uint16_t b)
+{
+    return (uint16_t)(((a & 0xF7DE) >> 1) + ((b & 0xF7DE) >> 1) + (a & b & 0x0821));
+}
+
+// The line, or with interlace both fields' lines averaged
+void SNESPPU::drawFields(int line, uint16_t* row)
+{
+    int mode = r.bgmode & 7;
+    bool bgInterlace = (r.setini & 1) && (mode == 5 || mode == 6);
+    bool objInterlace = (r.setini & 3) == 3 && ((r.tm | r.ts) & 0x10);
+    if (forcedBlank() || (!bgInterlace && !objInterlace)) { field2 = -1; drawLine(line, row); return; }
+    field2 = 0;
+    drawLine(line, row);
+    field2 = 1;
+    drawLine(line, spare2);
+    field2 = -1;
+    for (int x = 0; x < WIDTH; x++) row[x] = average565(row[x], spare2[x]);
+}
+
+void SNESPPU::drawLine(int line, uint16_t* row)
+{
     if (forcedBlank()) { memset(row, 0, WIDTH * 2); return; }
     int mode = r.bgmode & 7;
     bool trueHires = mode == 5 || mode == 6;
@@ -564,11 +652,13 @@ void SNESPPU::renderLine(int line, uint16_t* row)
         for (int n = 0; n < 4; n++) {
             if (!bppTab[mode][n]) continue;
             present |= 1 << n;
-            if (used & (1 << n)) renderBG(n, bppTab[mode][n], line, width, trueHires);
+            if (used & (1 << n))
+                renderBG(n, bppTab[mode][n], field2 >= 0 && (r.setini & 1) && trueHires ? line * 2 + field2 : line,
+                         width, trueHires);
         }
     }
     present |= 0x10;
-    if (used & 0x10) renderOBJ(line);
+    if (used & 0x10) renderOBJ(line, field2 >= 0 && (r.setini & 2) ? field2 : -1);
     uint8_t wins = r.tmw | r.tsw;
     for (int l = 0; l < 5; l++) if (wins & (1 << l)) buildWindow(l);
     buildWindow(5);
@@ -665,4 +755,5 @@ void SNESPPU::serialize(StateIO& s)
     s.bytes(cgram, sizeof cgram);
     s.bytes(oam, sizeof oam);
     s.pod(r);
+    s.pod(field);
 }

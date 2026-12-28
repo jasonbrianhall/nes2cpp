@@ -23,15 +23,19 @@
 
 // BUS: the bus it runs on, SNESBus for the console's CPU. The SA-1 (SA1.hpp)
 // is a second 65C816 on its own bus. Both are instantiated in CPU65816.cpp.
+// The registers (the same type for every bus, so snes2cpp's translated code
+// works on either CPU's)
+struct CPU65816Regs {
+    uint16_t A, X, Y, S, D, PC;
+    uint8_t DB, PB, P;
+    bool E;
+};
+
 template <class BUS>
 class CPU65816T
 {
 public:
-    struct Regs {
-        uint16_t A, X, Y, S, D, PC;
-        uint8_t DB, PB, P;
-        bool E;
-    };
+    typedef CPU65816Regs Regs;
     enum : uint8_t { FC = 0x01, FZ = 0x02, FI = 0x04, FD = 0x08, FX = 0x10, FM = 0x20, FV = 0x40, FN = 0x80 };
 
     explicit CPU65816T(BUS& b) : bus(b) {}
@@ -48,6 +52,9 @@ public:
     void interruptTo(uint16_t pc);
     void wake() { wai = false; }
     void unstop() { stp = false; }
+    // snes2cpp: a translated WAI or STP
+    void setWaiting() { wai = true; }
+    void setStopped() { stp = true; }
 
     void serialize(StateIO& s) { s.pod(r); s.pod(stp); s.pod(wai); }
 

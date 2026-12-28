@@ -66,6 +66,11 @@ uint8_t SNESBus::read(uint32_t addr)
             if (a >= 0x2200 && a < 0x2400) { syncChip(); return mdr = cart.sa1IORead(a, mdr); }
             if (a >= 0x3000 && a < 0x3800) { syncChip(); return mdr = cart.sa1IRAMRead(a); }
         }
+        if (cart.sysIO()) {                          // (the SPC7110's and the S-RTC's registers)
+            uint8_t v;
+            syncChip();
+            if (cart.sysRead(a, v)) return mdr = v;
+        }
         if (a < 0x6000) return mdr;                  // unmapped: open bus
     }
     // (SA-1: not on the interpreter's opcode fetches, which translated code
@@ -102,6 +107,10 @@ void SNESBus::write(uint32_t addr, uint8_t v)
             if (a >= 0x2200 && a < 0x2400) { syncChip(); cart.sa1IOWrite(a, v); syncChip(); return; }
             if (a >= 0x3000 && a < 0x3800) { syncChip(); cart.sa1IRAMWrite(a, v); return; }
         }
+        if (cart.sysIO()) {
+            syncChip();
+            if (cart.sysWrite(a, v)) return;
+        }
         if (a < 0x6000) return;
     }
     syncChip();
@@ -122,7 +131,10 @@ uint8_t SNESBus::readB(uint8_t reg)
 
 void SNESBus::writeB(uint8_t reg, uint8_t v)
 {
-    if (reg < 0x40) ppu.write(0x2100 | reg, v);
+    if (reg < 0x40) {
+        if (reg < 0x34 && ppu.drawing()) ppu.catchUp(hcounter());   // (a change in the middle of a line)
+        ppu.write(0x2100 | reg, v);
+    }
     else if (reg < 0x80) apu.cpuWrite(reg & 3, v, clock);
     else if (reg == 0x80) { wramWrite(wramAddr, v); wramAddr = (wramAddr + 1) & 0x1FFFF; }
     else if (reg == 0x81) wramAddr = (wramAddr & 0x1FF00) | v;

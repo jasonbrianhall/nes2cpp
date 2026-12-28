@@ -1,17 +1,21 @@
 // SNES games in nes2cpp's front end: see SnesHost.hpp
 #include "SnesHost.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <map>
 
 extern const char kRomSha256[];
+extern const SNESSA1::CodeFn kSnesSa1Banks[256];
 
 SnesHostEngine::SnesHostEngine(const uint8_t* rom, size_t size, const SnesEngine::BankFn* b,
                                const SnesEngine::RamNative* ram, int sampleRate)
     : banks(b), frame32(SnesEngine::SCREEN_W * SnesEngine::SCREEN_H, 0xff000000u)
 {
     if (!core.load(rom, size)) stopReason = "the built-in ROM didn't load";
+    core.setSa1Native(kSnesSa1Banks);
     core.setNative(banks);
     core.setRamNative(ram);
 #ifdef SNES2CPP_STANDALONE
@@ -119,17 +123,28 @@ static const char* const kStateNames[5] = { "mx", "mX", "Mx", "MX", "E" };
 void CodeLog::attach(SnesEngine* e) { engine = e; }
 bool CodeLog::hasChanges() const
 {
-    return engine && (engine->codeRecordChanged || engine->cartridge().dataMarksNew);
+    return engine && (engine->codeRecordChanged || engine->cartridge().dataMarksNew ||
+                      engine->cartridge().sa1Chip().codeRecordChanged);
 }
-size_t CodeLog::added() const { return engine ? engine->codeRecord.size() : 0; }
+size_t CodeLog::added() const
+{
+    return engine ? engine->codeRecord.size() + engine->cartridge().sa1Chip().codeRecord.size() : 0;
+}
 size_t CodeLog::ramAdded() const { return engine ? engine->ramRecord.size() : 0; }
 
 void CodeLog::save()
 {
     if (!engine || path.empty()) return;
     std::set<uint32_t> all = engine->codeRecord;
+    std::set<uint32_t> sa1 = engine->cartridge().sa1Chip().codeRecord;   // ("A" lines: the SA-1's code)
     std::set<std::string> ram;
     for (const auto& r : engine->ramRecord) ram.insert(r.second);
+    // ("T CHR BPP PIXELS": background tiles make trace saw, for make tbl)
+    std::map<uint32_t, std::vector<std::string>> tiles = engine->tileRecord;
+    auto addTile = [&](uint32_t k, const std::string& pic) {
+        std::vector<std::string>& v = tiles[k];
+        if (v.size() < 4 && std::find(v.begin(), v.end(), pic) == v.end()) v.push_back(pic);
+    };
     // ROM data the game read: "D START-END" lines (ROM offsets, hex, END included)
     SNESCartridge& cart = engine->cartridge();
     std::vector<uint8_t> data = cart.dataMarks;
@@ -141,6 +156,21 @@ void CodeLog::save()
         if (line.rfind("# rom sha256 ", 0) == 0) { sameRom = line.substr(13, 64) == (rom.empty() ? kRomSha256 : rom); continue; }
         if (line.empty() || line[0] == '#' || !sameRom) continue;
         if (line[0] == 'R') { ram.insert(line); continue; }
+        if (line[0] == 'T' && line.size() > 1 && line[1] == ' ') {
+            unsigned chr = 0, bpp = 0;
+            char pic[160] = {};
+            if (sscanf(line.c_str(), "T %x %u %159s", &chr, &bpp, pic) == 3 && (bpp == 2 || bpp == 4 || bpp == 8))
+                addTile((chr & 0x3FF) | (bpp << 10), pic);
+            continue;
+        }
+        if (line[0] == 'A' && line.size() > 1 && line[1] == ' ') {
+            unsigned addr = 0;
+            char st[4] = {};
+            if (sscanf(line.c_str(), "A %x %3s", &addr, st) == 2)
+                for (int s = 0; s < 5; s++)
+                    if (!strcmp(st, kStateNames[s])) sa1.insert((addr << 3) | s);
+            continue;
+        }
         if (line[0] == 'D') {
             unsigned from = 0, to = 0;
             if (sscanf(line.c_str(), "D %x-%x", &from, &to) == 2)
@@ -161,7 +191,16 @@ void CodeLog::save()
         snprintf(buf, sizeof buf, "%06X %s\n", k >> 3, kStateNames[k & 7]);
         text += buf;
     }
+    for (uint32_t k : sa1) {
+        snprintf(buf, sizeof buf, "A %06X %s\n", k >> 3, kStateNames[k & 7]);
+        text += buf;
+    }
     for (const std::string& r : ram) text += r + "\n";
+    for (const auto& t : tiles)
+        for (const std::string& pic : t.second) {
+            snprintf(buf, sizeof buf, "T %03X %u ", t.first & 0x3FF, t.first >> 10);
+            text += buf + pic + "\n";
+        }
     for (uint32_t o = 0, n = cart.romSize(); o < n;) {
         if (!(data[o >> 3] & (1 << (o & 7)))) { o++; continue; }
         uint32_t e = o;
@@ -185,6 +224,7 @@ void CodeLog::save()
     std::remove(path.c_str());
     if (std::rename(tmp.c_str(), path.c_str()) == 0) {
         engine->codeRecordChanged = false;
+        cart.sa1Chip().codeRecordChanged = false;
         cart.dataMarksNew = 0;
     }
 }

@@ -234,9 +234,10 @@ def read_trace(path):
         lines.add(line.rstrip('\n'))
         f = line.split()
         if SYSTEM is Snes:
-            # (SNES: every instruction, "BBAAAA STATE", and RAM code's R lines
-            # are code; D lines, the ROM data it read, are kept but aren't)
-            if f[0] != 'D':
+            # (SNES: every instruction, "BBAAAA STATE", the SA-1's A lines and
+            # RAM code's R lines are code; D lines, the ROM data it read, and
+            # T lines, background tiles, are kept but aren't)
+            if f[0] not in ('D', 'T'):
                 code.add(('S', 0, line.rstrip('\n')))
         elif f[0] in ('C', 'E') and len(f) == 3:
             code.add((f[0], int(f[1]), int(f[2], 16)))

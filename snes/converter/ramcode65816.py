@@ -71,7 +71,9 @@ def walk(entry, state, mem):
     """The instructions reachable in RAM from entry (24 bit) in state:
     returns ([(pc, state, op, operands)], footprint set of RAM indexes),
     or None if entry isn't RAM code. mem(index) -> byte (or None: unknown).
-    Stays in the entry's bank."""
+    Stays in the entry's bank (JML and JSL to the entry's bank by number
+    are followed; to another bank, they aren't: SnesEngine::logRamEntry
+    logs code there as its own entry)."""
     bank = entry >> 16
     if not is_ram(bank, entry & 0xFFFF):
         return None
@@ -98,6 +100,9 @@ def walk(entry, state, mem):
                 foot.add(ram_index(bank, pc + i))
             k = KINDS[op]
             nxt = pc + n
+            if op in (0x5C, 0x22) and ops[2] == bank:
+                # JML / JSL to an address in this bank: followed like JMP / JSR
+                k = JMP if op == 0x5C else JSR
             if k == REP or k == SEP:
                 st = after_rep_sep(st, k == SEP, ops[0])
                 pc = nxt

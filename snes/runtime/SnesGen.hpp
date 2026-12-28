@@ -35,7 +35,7 @@
 
 namespace s2c
 {
-typedef CPU65816::Regs Regs;
+typedef CPU65816Regs Regs;          // (the console's CPU's or the SA-1's)
 enum : uint8_t { FC = 0x01, FZ = 0x02, FI = 0x04, FD = 0x08, FX = 0x10, FM = 0x20, FV = 0x40, FN = 0x80 };
 
 // The key a translation is found by: PC and the M/X/E state the code was
@@ -243,14 +243,18 @@ inline uint32_t next24(uint32_t a) { return (a + 1) & 0xFFFFFF; }
 #else
 #define S2C_COUNT() ((void)0)
 #endif
-// (k: this instruction's key, (pc << 3) | state. The engine's slow path is
-// shared by the whole function: SLOW, written once after the dispatch.)
-#define CHK(k) do { S2C_COUNT(); if (bus.clock >= bus.stopClock) { key = (k); goto slow; } } while (0)
 #ifdef SNES2CPP_STATS
 #define S2C_UNCOUNT() (--e.nativeSteps)   // (the instruction is counted again after the dispatch)
 #else
 #define S2C_UNCOUNT() ((void)0)
 #endif
+#define RD(a) bus.read(a)
+#define WR(a, v) bus.write((a), (uint8_t)(v))
+
+#ifndef SNES2CPP_SA1_CODE
+// (k: this instruction's key, (pc << 3) | state. The engine's slow path is
+// shared by the whole function: SLOW, written once after the dispatch.)
+#define CHK(k) do { S2C_COUNT(); if (bus.clock >= bus.stopClock) { key = (k); goto slow; } } while (0)
 #define SLOW_PATH() slow: r.PC = (uint16_t)(key >> 3); if (e.service()) return true; S2C_UNCOUNT(); ran = true; goto dispatch;
 
 // n fetches from ROM (the last byte fetched is v; bank $80-$FF: FastROM
@@ -259,10 +263,24 @@ inline uint32_t next24(uint32_t a) { return (a + 1) & 0xFFFFFF; }
 #define FETCHF(n, m, v) do { bus.clock += (uint64_t)(n) * bus.fastRomSpeed() + (uint64_t)(m) * 6; bus.setOpenBus(v); } while (0)
 #define IO() bus.idle()
 #define IOS(m) (bus.clock += (uint64_t)(m) * 6)
-#define RD(a) bus.read(a)
-#define WR(a, v) bus.write((a), (uint8_t)(v))
 // After an instruction that can clear I: an IRQ that's waiting is taken
 // before the next instruction
 #define IRQCHK() do { if (bus.irqLine && !(r.P & s2c::FI)) bus.stopClock = 0; } while (0)
+
+#else
+// The SA-1's code (gen/SnesSA1Bank*.cpp, SNESSA1 as bus and e): the same
+// instructions on its bus, where every cycle is one step() of the SA-1 (its
+// timer counts each), a ROM fetch a cycle at any bank, and an internal cycle
+// one too. The code leaves at the boundary where bus.due() (the clock
+// SNESSA1::run was asked to reach, or an interrupt that may be waiting), and
+// run() takes it from there, as it does after each interpreted instruction.
+#define CHK(k) do { S2C_COUNT(); if (bus.due()) { key = (k); goto slow; } } while (0)
+#define SLOW_PATH() slow: r.PC = (uint16_t)(key >> 3); S2C_UNCOUNT(); return true;
+#define FETCH(n, m, v) bus.fetchCycles((n) + (m), (v))
+#define FETCHF(n, m, v) bus.fetchCycles((n) + (m), (v))
+#define IO() bus.idleCycles(1)
+#define IOS(m) bus.idleCycles(m)
+#define IRQCHK() do { if (!(r.P & s2c::FI) && bus.irqWaiting()) bus.stopClock = 0; } while (0)
+#endif
 
 #endif

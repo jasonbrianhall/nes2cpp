@@ -63,6 +63,10 @@ def random_trace(rng, path, sha, mapping):
         else:
             bank, a = rng.choice([0xC0, 0x00, 0x40, 0x80]), rng.randrange(0x8000, 0xB000)
         lines.append(f"{bank << 16 | a:06X} {rng.choice(STATE_NAMES)}")
+        if mapping == 'sa' and rng.random() < 0.5:       # the SA-1's code ("A" lines)
+            lines.append(f"A {bank << 16 | a:06X} {rng.choice(STATE_NAMES)}")
+        elif rng.random() < 0.05:                       # (other cartridges: left out)
+            lines.append(f"A {bank << 16 | a:06X} {rng.choice(STATE_NAMES)}")
     # pieces of code in RAM: random bytes, footprint and hash as the runtime makes them
     for _ in range(rng.randrange(1, 12)):
         mem = {}

@@ -448,6 +448,7 @@ example-snes:
 
 snes-optest:
 	$(PYTHON) snes/tools/optest/optest.py
+	$(PYTHON) snes/tools/optest/optest.py --sa1
 
 # convert, play, convert again and compare with the interpreter: the test ROMs
 # (LoROM, HiROM with code in RAM, ExHiROM) must run 100% translated, the same,

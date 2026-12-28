@@ -1853,6 +1853,15 @@ int main(int argc, char** argv)
     // On the heap: the engine's frame buffers are far bigger than DJGPP's
     // default 256 KB stack
 #ifdef SNES2CPP
+    {
+        // The NEC chips' programs (dsp2.rom, st010.rom, ...): next to the
+        // program or in the settings folder, besides the current folder
+        std::string stem = programStem(argv[0]);
+        size_t slash = stem.find_last_of("/\\");
+        if (slash != std::string::npos) SNESCartridge::firmwareDirs().push_back(stem.substr(0, slash));
+        std::string data = dataDirectory(argv[0]);
+        if (!data.empty()) SNESCartridge::firmwareDirs().push_back(data);
+    }
     std::unique_ptr<Engine> enginePtr(new Engine(rom.data(), rom.size(), kSnesBanks, &kSnesRam, SAMPLE_RATE));
     Engine& engine = *enginePtr;
     engine.setInterpretAll(interpretAll);
@@ -2163,6 +2172,12 @@ int main(int argc, char** argv)
                         "next build.\n",
                         100.0 * core.nativeSteps / all, (unsigned long long)core.interpretedSteps,
                         (unsigned long long)core.ramSteps, core.codeRecord.size(), core.ramRecord.size());
+        const SNESSA1& sa1 = core.cartridge().sa1Chip();
+        uint64_t sall = sa1.interpretedSteps + sa1.nativeSteps;
+        if (sall)
+            std::printf("The SA-1: %.2f%% ran translated, %llu instructions interpreted; %zu of its ROM entry "
+                        "point(s) are in the code record.\n",
+                        100.0 * sa1.nativeSteps / sall, (unsigned long long)sa1.interpretedSteps, sa1.codeRecord.size());
     }
 #elif !defined(NES2CPP_STANDALONE)   // (no interpreter: the warning below says what was logged)
     if (engine.codeLog && !std::getenv("NES2CPP_TRACE") && (engine.codeLog->added() || engine.codeLog->ramAdded()))

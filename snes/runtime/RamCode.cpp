@@ -91,13 +91,16 @@ bool SnesEngine::ramWalk(uint32_t entry, int state, std::vector<uint32_t>& keys,
             int n = insnLength(op, st);
             if (pc + n > 0x10000 || !isRam(bank, pc + n - 1)) break;
             uint8_t o0 = n > 1 ? wram[ramIndex(bank, pc + 1)] : 0, o1 = n > 2 ? wram[ramIndex(bank, pc + 2)] : 0;
+            uint8_t o2 = n > 3 ? wram[ramIndex(bank, pc + 3)] : 0;
             seen.insert(std::upper_bound(seen.begin(), seen.end(), k), k);
             keys.push_back(k);
             for (int i = 0; i < n; i++) foot[ramIndex(bank, pc + i)] = 1;
             uint32_t nxt = pc + n;
             int rel = (int8_t)o0;
-            switch (kRamKind[op]) {
-            case K_REP: case K_SEP: st = afterRepSep(st, kRamKind[op] == K_SEP, o0); pc = nxt; break;
+            int kind = kRamKind[op];
+            if ((op == 0x5C || op == 0x22) && o2 == bank) kind = op == 0x5C ? K_JMP : K_JSR;   // (JML / JSL to this bank)
+            switch (kind) {
+            case K_REP: case K_SEP: st = afterRepSep(st, kind == K_SEP, o0); pc = nxt; break;
             case K_BRANCH: work.push_back({ (nxt + rel) & 0xFFFF, st }); pc = nxt; break;
             case K_BRA: pc = (nxt + rel) & 0xFFFF; break;
             case K_BRL: pc = (nxt + (o0 | (o1 << 8))) & 0xFFFF; break;
@@ -147,8 +150,11 @@ uint64_t SnesEngine::ramHash(uint32_t entry, int state, const std::pair<uint32_t
 
 // Interpreted code at addr (RAM) in state that nothing logged this frame
 // covers: unless code logged before covers it with the bytes RAM holds now,
-// its "R" line, R BBAAAA STATE HASH 7EIIII:bytes ...
-void SnesEngine::logRamEntry(uint32_t addr, int state)
+// its "R" line, R BBAAAA STATE HASH 7EIIII:bytes ... And the code it goes
+// on to in RAM that its walk doesn't take in: JML / JSL into another bank,
+// and JMP (abs) / JML [abs] through a pointer in RAM (where it points now),
+// each logged as an entry of its own (depth: how far down that is)
+void SnesEngine::logRamEntry(uint32_t addr, int state, int depth)
 {
     uint32_t bankKey = (addr >> 16) << 19, key = bankKey | (addr & 0xFFFF) << 3 | (uint32_t)state;
     auto known = ramLoggedByKey.find(key);
@@ -193,6 +199,34 @@ void SnesEngine::logRamEntry(uint32_t addr, int state)
     uint32_t index = (uint32_t)ramLogged.size();
     for (uint32_t k : keys) ramLoggedByKey[k].push_back(index);
     ramLogged.push_back(std::move(l));
+
+    if (depth >= 4) return;
+    uint8_t bank = (uint8_t)(addr >> 16);
+    std::vector<std::pair<uint32_t, int>> next;
+    for (uint32_t k : keys) {
+        uint32_t pc = (k >> 3) & 0xFFFF;
+        int st = (int)(k & 7);
+        const uint8_t* w = bus.wram;
+        auto at = [&](uint32_t a) { return w[ramIndex(bank, a & 0xFFFF)]; };
+        uint8_t op = at(pc);
+        uint32_t to = 0;
+        bool have = false;
+        if ((op == 0x5C || op == 0x22) && at(pc + 3) != bank) {
+            to = (uint32_t)at(pc + 3) << 16 | at(pc + 2) << 8 | at(pc + 1);
+            have = true;
+        } else if (op == 0x6C || op == 0xDC) {
+            uint32_t p = (uint32_t)(at(pc + 2) << 8 | at(pc + 1));
+            if (p < 0x2000 - 2) {         // (the pointer is in bank 0: in work RAM below $2000)
+                to = (uint32_t)(w[p + 1] << 8 | w[p]);
+                to |= op == 0x6C ? (uint32_t)bank << 16 : (uint32_t)w[p + 2] << 16;
+                have = true;
+            }
+        }
+        if (have && isRam((uint8_t)(to >> 16), to & 0xFFFF)
+            && !ramCovered.count(((to >> 16) << 19) | (to & 0xFFFF) << 3 | (uint32_t)st))
+            next.push_back({ to, st });
+    }
+    for (auto& n : next) logRamEntry(n.first, n.second, depth + 1);
 }
 
 void SnesEngine::setRamNative(const RamNative* ram)

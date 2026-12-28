@@ -60,7 +60,10 @@ public:
     SnesEngine();
 
     bool load(const uint8_t* data, size_t size);
-    void setNative(const BankFn* banks) { native = banks; }   // null: interpret everything
+    // null: interpret everything (the SA-1's code too)
+    void setNative(const BankFn* banks) { native = banks; cart.sa1Chip().setNative(banks ? sa1Native : nullptr); }
+    // The SA-1's translated code (gen/SnesGame.cpp's kSnesSa1Banks)
+    void setSa1Native(const SNESSA1::CodeFn* banks) { sa1Native = banks; setNative(native); }
     void setRamNative(const RamNative* ram);
     void reset();
     void runFrame();
@@ -69,7 +72,7 @@ public:
     // game's code: reaching code with no translation logs it to the code
     // record (so the next build has it) and stops the game (stopped(), and
     // stopReason says where), in the middle of its frame.
-    void setNoInterpreter(bool on) { noInterpreter = on; }
+    void setNoInterpreter(bool on) { noInterpreter = on; cart.sa1Chip().noInterpreter = on; }
     bool stopped() const { return !stopReason.empty(); }
     std::string stopReason;
 
@@ -80,6 +83,7 @@ public:
     bool pal() const { return cart.pal(); }
     SNESPad& pad(int n) { return n ? pad2 : pad1; }
     SNESCartridge& cartridge() { return cart; }
+    const SNESCartridge& cartridge() const { return cart; }
     uint64_t frameCount() const { return frames; }
 
     // Save states, between frames. The same format as WarpSNES's (a state
@@ -93,6 +97,12 @@ public:
     // entry point and hash (see RamCode.cpp)
     std::map<std::pair<uint32_t, uint64_t>, std::string> ramRecord;
     bool codeRecordChanged = false;
+    // Background tiles the screen showed (make trace: trackTiles), for make
+    // tbl: by character number and bits per pixel (chr | bpp << 10), each
+    // picture it was seen with (up to 4), 64 pixels as hex digits (two a
+    // pixel at 8 bpp). The code record keeps them as "T" lines.
+    bool trackTiles = false;
+    std::map<uint32_t, std::vector<std::string>> tileRecord;
     bool romCode(uint32_t addr) const;
     static bool isRamAddress(uint32_t addr);
     // RAM code's footprint and hash (as snes/converter/ramcode65816.py)
@@ -116,6 +126,7 @@ private:
     SNESPad pad1, pad2;
     CPU65816 cpu;
     const BankFn* native = nullptr;
+    const SNESSA1::CodeFn* sa1Native = nullptr;
     const RamNative* ramNative = nullptr;
     std::vector<uint8_t> ramWatchBytes;
     std::vector<uint32_t> ramChecked;            // per RAM entry: the bus.ramGen it was found right at
@@ -130,7 +141,7 @@ private:
     std::unordered_map<uint32_t, std::vector<uint32_t>> ramLoggedByKey;
     std::unordered_map<uint32_t, int> ramVersions;
     bool runRam();
-    void logRamEntry(uint32_t addr, int state);
+    void logRamEntry(uint32_t addr, int state, int depth = 0);
 
     std::vector<uint16_t> frame;
     uint64_t frames = 0;
@@ -152,6 +163,8 @@ private:
         return bus.nmiPending || (bus.irqLine && !(cpu.r.P & CPU65816::FI));
     }
     void interpretStep();
+    void noteTiles();
+    std::unordered_set<uint64_t> tilesSeen;
     void logCode();                               // code with no translation, for the code record
     bool noInterpreter = false;
 };

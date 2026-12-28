@@ -924,7 +924,8 @@ struct Builder
         const int steps = 5;
         if (!info.supported)
             return fail(format("\"%s\" has %s: snes2cpp handles ROM-only cartridges (with or without "
-                               "battery RAM), the DSP-1, the S-DD1, the Cx4, the Super FX and the SA-1 so far.",
+                               "battery RAM) and the enhancement chips but the ST018, the Super Game Boy and the "
+                               "Satellaview.",
                                info.snesTitle.c_str(), info.snesChip.c_str()));
         if (!fileExists(joinPath(tc.repo, "snes/runtime/SnesEngine.cpp")))
             return fail("The SNES runtime (snes/runtime) wasn't found in " + tc.repo + ".");

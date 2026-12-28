@@ -17,6 +17,8 @@ make trace ROM=game.sfc            # play with everything interpreted: all the R
 make fuzz ROM=game.sfc             # play it with generated input to reach more code (see Fuzzing)
 make ROM=game.sfc SNES_OPT=2       # optimize the generated code harder (slower to build)
 make ROM=game.sfc STANDALONE=1     # no interpreter in the program (see Standalone builds)
+make asm ROM=game.sfc              # ca65 source from the ROM and its code records (see Back to assembly)
+make tbl ROM=game.sfc              # a draft table file for the game's text
 make example-snes                  # the bundled demo (examples/snes_hello)
 make snes-optest                   # check the converter's C++ for every opcode against the interpreter
 make snes-check                    # build, play and build again the test ROMs (see Checks)
@@ -26,18 +28,37 @@ The builder takes SNES games too: open or drop a `.sfc` / `.smc` file in
 `nes2cpp-builder`, or `nes2cpp build game.sfc -o game` on a command line
 (the builder has its own C++ port of the converter, which `make snes-check`
 compares with the Python one). Its Record, Fuzz and Build again buttons work
-as for NES games; Export assembly (trace2asm) is NES only.
+as for NES games; its Export assembly is NES only (use make asm).
 
 What it takes so far: LoROM, HiROM and ExHiROM cartridges with or without
 battery RAM, and of the enhancement chips the DSP-1 (Super Mario Kart, Pilotwings,
 ...), the S-DD1 (Street Fighter Alpha 2, Star Ocean), the Cx4 (Mega Man X2
-and X3), the Super FX (Star Fox, Yoshi's Island, ...) and the SA-1 (Super Mario
-RPG, Kirby Super Star, ...); not yet the DSP-2/3/4, SPC7110, ... The runtime is
+and X3), the Super FX (Star Fox, Yoshi's Island, ...), the SA-1 (Super Mario
+RPG, Kirby Super Star, ...), the DSP-2 (Dungeon Master), DSP-3 (SD Gundam
+GX), DSP-4 (Top Gear 3000), ST010 (F1 ROC II) and ST011 (Hayazashi Nidan
+Morita Shougi), the SPC7110 (Tengai Makyou Zero, with its clock, Momotarou
+Dentetsu Happy, Super Power League 4), the OBC1 (Metal Combat) and the S-RTC
+clock (Daikaijuu Monogatari II); not the ST018, the Super Game Boy or the
+Satellaview. The runtime is
 WarpSNES (from [WarpNES](https://github.com/jasonbrianhall/warpnes)): its
 cartridge (with the DSP-1, DSP1.cpp, the S-DD1's banks and graphics
-decompression, SDD1.cpp, the Cx4, Cx4.cpp, the Super FX, SuperFX.cpp, and the SA-1, SA1.cpp), bus, DMA and HDMA, PPU, SPC700 and DSP, and its 65C816
-interpreter for code that has no translation. The sound CPU is always
-emulated: games upload its program at boot.
+decompression, SDD1.cpp, the Cx4, Cx4.cpp, the Super FX, SuperFX.cpp, the SA-1, SA1.cpp,
+the NEC DSPs, NECDSP.cpp, the SPC7110, SPC7110.cpp, the OBC1, OBC1.cpp, and the S-RTC, SRTC.cpp), bus, DMA and HDMA, PPU, SPC700 and DSP, and its 65C816
+interpreter for code that has no translation. The SA-1's own 65C816 code is
+translated too (see The SA-1). The sound CPU is always emulated: games
+upload its program at boot.
+
+The NEC DSP chips (the DSP-2, DSP-3, DSP-4, ST010 and ST011) run their own
+program, which is in the chip and not in the game's ROM, so it isn't
+included: put its dump next to the game (or the program, the settings
+folder, or `$SNES_FIRMWARE_DIR`) as `dsp2.rom`, `dsp3.rom`, `dsp4.rom`,
+`st010.rom` or `st011.rom` (the program, 3 bytes an instruction, then the
+data ROM, 2 bytes a word: 8 KB for the DSPs, 52 KB for the ST01x; or the
+halves as `dsp2.program.rom` and `dsp2.data.rom`). Without it the game
+starts but won't get far, and the program says so. The clocks (the S-RTC
+and the SPC7110's RTC-4513) start from the computer's time, go by with the
+game, and are kept after the battery RAM in the save file (16 bytes);
+`SNES_RTC_TIME` (seconds since 1970) fixes the start, for checks.
 
 ## Playing and building again
 
@@ -60,9 +81,38 @@ logs every piece of ROM code it reaches in one session.
 The code record (`~/.config/nes2cpp/<program>.trace`, `%APPDATA%\nes2cpp`
 on Windows) is plain text, one `BBAAAA STATE` line per entry point, with the
 SHA-256 of the ROM it was made with; records of other ROMs are left out.
-`R` lines are code in RAM (below) and `D` lines the ROM data the game read
-(for standalone builds).
+`R` lines are code in RAM (below), `A` lines the SA-1's code (below), `D`
+lines the ROM data the game read (for standalone builds) and `T` lines the
+background tiles `make trace` saw on the screen (for `make tbl`).
 `TRACE=file` adds more records, as for NES games.
+
+## The SA-1
+
+An SA-1 cartridge (Super Mario RPG, Kirby Super Star, ...) has a second
+65C816, which often runs more of the game than the console's CPU does (in
+Super Mario RPG about four instructions to the console's one). Its code is
+translated the same way, into functions of its own
+(`gen/SnesSA1Bank<BB>_<n>.cpp`) that run on the SA-1's bus
+(`SNESSA1`), and `SNESSA1::run` uses them wherever it has one: every
+instruction makes the same bus cycles as the interpreter's (each a step of
+the SA-1's timer), and the code goes back to `run` at the first instruction
+boundary where an interrupt may be waiting (the timer fired, it wrote its
+interrupt or DMA registers, or it cleared I with an IRQ waiting), so
+interrupts are taken at the same instruction as on the interpreter. The
+pictures come out the same as with everything interpreted, frame for frame.
+
+The console sets the SA-1's vectors at run time, so the first build has none
+of its code: the SA-1's interpreter logs what it runs as `A BBAAAA STATE`
+lines in the code record, and the next build translates it. `--stats` and the
+line the program prints when it closes give the SA-1's share separately.
+
+What it doesn't translate: the SA-1's code in its own RAM (I-RAM and
+BW-RAM; Super Mario RPG keeps 4-byte jumps there, about 0.2% of what the
+SA-1 runs), which runs on the interpreter, also in a standalone build (the
+build has the ROM data it was copied from); and, as for the console, code
+in a bank the game moved with the Super MMC ($2220-$2223), which runs
+interpreted (a standalone build stops there). Super Mario RPG doesn't move
+any.
 
 ## MS-DOS
 
@@ -125,6 +175,43 @@ run takes `--press F1-F2:START+A` (`X`, `Y`, `L` and `R` too),
 `--save-state FRAME:file [--save-every N]`, `--load-state file` and
 `--wav file`: these are what the fuzzer uses.
 
+## Back to assembly
+
+`make asm ROM=game.sfc` writes `build/<game>/<game>.s` and `.cfg`
+(`snes/tools/snes2asm.py`): ca65 source (`.p816`) that ca65 and ld65 turn
+back into the ROM byte for byte,
+
+```sh
+cd build/game && ca65 game.s -o game.o && ld65 -C game.cfg game.o -o rebuilt.sfc   # == game.sfc
+```
+
+(without a 512-byte copier header, if the file had one). The code is what
+the converter finds and translates, from the vectors and the code records,
+in its M/X/E state (`.a8`/`.a16`/`.i8`/`.i16` before each change), the
+SA-1's marked as its; each 32 KB of the ROM is a segment at the address its
+code runs at. Branches, jumps and calls go to labels (`L_BBAAAA`), routines
+get a header with their callers, and operands that are the console's or the
+SA-1's registers get the register's name (`sta a:$2100 ; INIDISP`). The rest
+is `.byte` data, marked `data` where the records saw the game read it and
+`not seen used` elsewhere. BRK, COP, WDM, MVN, MVP, PEA, PEI and PER are
+`.byte` lines with the instruction in a comment. `ASMFLAGS=--verify` assembles
+the output with the tool's own copy of the ca65 syntax it uses and checks that
+it gives the ROM (no ca65 needed); `ASMFLAGS=--no-bytes` leaves the data out
+(a listing that won't rebuild). Play the game, or `make trace`, first: with no
+code record only code reachable from the vectors is found.
+
+Text: with a table file (`game.tbl` next to the ROM, or `TBL=file`; `41=A`
+lines, `*NN` a newline byte, `/NN` an end byte), runs of data bytes that are
+all in the table and read as words get a comment with the text over them,
+also when they're tile map words (a character, then the same attribute
+byte): "text" where the records saw the game read them, "maybe text"
+elsewhere. `make tbl ROM=game.sfc` writes a draft of the table:
+`make trace` notes every background tile the screen shows (`T` lines), and
+the draft lists each with its picture under the low byte of its character
+number (what a text byte usually is, or that plus an offset the game adds),
+with an empty `NN=` to fill in. Text a game draws as pictures (Super Mario
+RPG's dialogue, for one) can't be found this way.
+
 ## How it works
 
 ### Finding the code per flag state
@@ -169,8 +256,12 @@ change as they run). The interpreter logs each entry into RAM code with the
 bytes it would run: an `R` line in the code record with the address, the
 state, a hash and the bytes (`R 7E2000 Mx DE611C5210C3376D 7E2000:A240...`).
 The walk from the entry follows the code as far as it can tell it apart
-(branches, `JMP`/`BRA`/`BRL`, `JSR` within RAM, `REP`/`SEP`), up to 4096
-instructions, and stops at returns, `PLP`, `XCE` and indirect jumps.
+(branches, `JMP`/`BRA`/`BRL`, `JSR` within RAM, `JML`/`JSL` to the same
+bank, `REP`/`SEP`), up to 4096 instructions, and stops at returns, `PLP`,
+`XCE` and indirect jumps. Where the code jumps on into RAM in another bank
+(`JML`/`JSL`), or through a pointer in RAM (`JMP (abs)`, `JML [abs]`, as
+the pointer is then), that code is logged too, as an entry of its own, so
+the next build has it whether or not the game went there yet.
 
 The next build translates each of those as a function of its own
 (`gen/SnesRam*.cpp`). At run time, before a translation is used, its bytes
@@ -246,7 +337,8 @@ between frames, so they work across builds and with `--interpret`.
   state, random instructions (operands, address, bank, registers, FastROM
   or not) run once on the interpreter and once as the converter's C++,
   compared on registers, every memory access with the clock it happens at,
-  the clock and the open bus after. The interpreter itself passes all of
+  the clock and the open bus after; then again as the SA-1's code on a bus
+  timed as the SA-1's (`--sa1`). The interpreter itself passes all of
   SingleStepTests' 65816 tests in WarpNES.
 - `game --headless N --hash-every [--press F:D:BUTTONS ...]` against the same
   with `--interpret`: the frame hashes must be the same.
@@ -291,21 +383,22 @@ turns that off. Battery RAM is kept in `<program>.srm`.
 
 ## Not yet
 
-- No `make asm` or `make tbl`.
-- Enhancement chips other than the DSP-1, the S-DD1, the Cx4, the Super FX and the SA-1; the WarpSNES limits (no interlace, a line
-  is drawn whole at H = 276) apply.
+- The ST018 (an ARM chip, one Shogi game), the Super Game Boy (a Game Boy inside) and the
+  Satellaview (satellite broadcasts and memory packs). The NEC DSP chips need their program
+  (above). Interlace is shown as both fields averaged into 224 lines, as hi-res is averaged into
+  256 pixels.
 - S-DD1 games run code from the chip's banks $C0-$FF too. The converter translates those banks as
-  the console starts them; if a game moves one (its bank registers, or bit 7 of $4805/$4807), the
-  code there runs on the interpreter while it's moved (a standalone build stops there). Street
-  Fighter Alpha 2 doesn't move them.
-- The SA-1 is a second 65C816, and its code runs on the interpreter (the program's own counts are
-  the console CPU's). Its ROM reads go in the code record as data, so standalone builds have its
-  program. As with the S-DD1, banks the game switches with the Super MMC ($2220-$2223) run on the
-  interpreter.
-- Code in RAM is only translated in its own bank and only while it runs from
-  RAM: a routine that jumps from RAM into another bank of RAM, or through an
-  indirect jump, continues on the interpreter there (and is logged, so the
-  next build has that part too).
+  the console starts them; when a game moves one (its bank registers, or bit 7 of $4805/$4807),
+  the code there runs on the translation of the bank that has that ROM at the start, and is
+  logged there. Only ROM past the first 4 MB (Star Ocean's last 2 MB) has no such bank: code there
+  runs on the interpreter (a standalone build stops there).
+- The SA-1's code in its own RAM runs on the interpreter, and so does its code in banks the game
+  switches with the Super MMC ($2220-$2223) (see The SA-1). The two chips never
+  wait on each other for memory, as they would on the hardware.
+- Code in RAM that jumps into another bank of RAM, or through a pointer, is a translation of its
+  own there: logged with the code that jumps (where a pointer in RAM points then), and run
+  through the engine. A jump through a table (`JMP (abs,X)`) or a pointer that changes later
+  is logged when the game takes it, so the next build has it.
 
 ## Files
 
@@ -322,6 +415,7 @@ snes/runtime/SnesTests.cpp    --headless and the other test options
 snes/runtime/SnesGen.hpp      what the generated code is made of
 snes/runtime/(the rest)       WarpSNES's SNES (WarpNES source/SNES), with small hooks for snes2cpp
 snes/tools/sfc2cpp.py         embeds the ROM
+snes/tools/snes2asm.py        make asm and make tbl
 snes/tools/optest/            the opcode check
 snes/tools/check.py           make snes-check; check_port.py: Python and C++ converters agree
 snes/snes.mk                  the make rules (the top Makefile includes it for .sfc/.smc ROMs)

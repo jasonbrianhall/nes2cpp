@@ -8,7 +8,10 @@ it happens at, the clock and the open bus after the instruction.
 
 Writes build/optest/cases.cpp, compiles it with main.cpp against the test bus
 and runs it. Each case: a random instruction (operands, address, bank) in a
-random CPU state, the same in both."""
+random CPU state, the same in both.
+
+    --sa1: the same for the SA-1's translated code (SnesGen.hpp's
+    SNES2CPP_SA1_CODE) on a bus timed as the SA-1's, a step a cycle."""
 import argparse
 import os
 import random
@@ -51,7 +54,10 @@ def main():
     ap.add_argument('--cases', type=int, default=6, help='cases per opcode and state')
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--out', default=os.path.join(ROOT, 'build', 'optest'))
+    ap.add_argument('--sa1', action='store_true', help="the SA-1's translated code and bus")
     args = ap.parse_args()
+    if args.sa1:
+        args.out = os.path.join(args.out, 'sa1')
     rnd = random.Random(args.seed)
     os.makedirs(args.out, exist_ok=True)
     out = ['#include "Harness.hpp"', '']
@@ -95,9 +101,10 @@ def main():
     exe = os.path.join(args.out, 'optest')
     rt = os.path.join(ROOT, 'snes', 'runtime')
     cmd = ['g++', '-std=c++17', '-O1', '-w', '-DSNES2CPP_TEST', f'-DCPU65816_TEST_BUS="{HERE}/TestBus.hpp"',
+           *(['-DOPTEST_SA1', '-DSNES2CPP_SA1_CODE'] if args.sa1 else []),
            f'-I{HERE}', f'-I{rt}', os.path.join(HERE, 'main.cpp'), cases, os.path.join(rt, 'CPU65816.cpp'),
            '-o', exe]
-    print(f"{n} cases; compiling ...", flush=True)
+    print(f"{n} cases{' (the SA-1)' if args.sa1 else ''}; compiling ...", flush=True)
     subprocess.check_call(cmd)
     sys.exit(subprocess.call([exe]))
 

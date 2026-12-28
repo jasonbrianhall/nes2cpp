@@ -6,6 +6,11 @@
 // at, and the clock follows SNESBus's speeds. Reads of the instruction's own
 // bytes (which the translated code doesn't make: it knows them) are left out
 // of the log, but still counted on the clock.
+//
+// OPTEST_SA1 (optest.py --sa1): the SA-1's bus instead, as SNESSA1 runs
+// translated code (SnesGen.hpp's SNES2CPP_SA1_CODE): every cycle, read,
+// write or internal, is a step of 2 clocks, and fetches go through
+// fetchCycles.
 #include <cstdint>
 #include <map>
 #include <vector>
@@ -31,6 +36,10 @@ public:
     }
     int speed(uint32_t addr) const
     {
+#ifdef OPTEST_SA1
+        (void)addr;
+        return 2;
+#endif
         uint8_t bank = addr >> 16;
         uint16_t a = addr & 0xFFFF;
         if (bank & 0x40) return (bank & 0x80) && (memsel & 1) ? 6 : 8;
@@ -62,9 +71,18 @@ public:
         log.push_back({clock, addr, v, true});
         mdr = v;
     }
+#ifndef OPTEST_SA1
     void idle() { clock += 6; }
+#else
+    void idle() { clock += 2; }
+#endif
     int fastRomSpeed() const { return (memsel & 1) ? 6 : 8; }
     void setOpenBus(uint8_t v) { mdr = v; }
+    // (SNESSA1's side for translated code)
+    bool due() const { return clock >= stopClock; }
+    void fetchCycles(int n, uint8_t last) { clock += (uint64_t)n * 2; mdr = last; }
+    void idleCycles(int n) { clock += (uint64_t)n * 2; }
+    bool irqWaiting() const { return irqLine; }
 };
 
 #endif

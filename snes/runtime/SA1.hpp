@@ -35,6 +35,8 @@
  */
 
 #include <cstdint>
+#include <set>
+#include <string>
 #include <vector>
 #include "StateIO.hpp"
 #include "CPU65816.hpp"
@@ -43,6 +45,9 @@ class SNESSA1
 {
 public:
     typedef uint8_t (*RomRead)(void* ctx, uint32_t offset);
+    // snes2cpp: a generated function for the SA-1's code (gen/SnesSA1Bank*.cpp):
+    // runs the translation of key (PC << 3 | state) in bank PB, false when it has none
+    typedef bool (*CodeFn)(SNESSA1&, uint32_t key);
 
     SNESSA1() : cpu(*this) {}
 
@@ -81,7 +86,44 @@ public:
     bool nmiPending = false, irqLine = false;  // (its interrupts go through interruptTo)
     bool cpuFetch = false;
 
+    // ---- snes2cpp: the SA-1's code translated (as the console's is: see
+    // SnesEngine.hpp and SnesGen.hpp). run() runs a translation wherever
+    // the SA-1 has one, in a bank the Super MMC hasn't moved, and its
+    // interpreter elsewhere; translated code makes the same bus cycles, so
+    // the two give the same results. Translated code leaves at the first
+    // instruction boundary with now >= stopClock: the clock run() was asked
+    // to reach, or 0 when an interrupt may be waiting (the timer fired, an
+    // interrupt register or a DMA was written, or I was cleared with an IRQ
+    // waiting), so run() checks interrupts at the same boundaries as with
+    // the interpreter.
+    void setNative(const CodeFn* banks) { native = banks; }   // null: interpret it all
+    CPU65816Regs& codeRegs() { return cpu.regsMutable(); }
+    uint64_t stopClock = 0;
+    bool due() const { return now >= stopClock; }
+    void fetchCycles(int n, uint8_t last) { while (n--) step(); mdr = last; }   // (ROM fetches and internal cycles)
+    void idleCycles(int n) { while (n--) step(); }
+    void setWait() { cpu.setWaiting(); }
+    void setStop() { cpu.setStopped(); }
+    // pollInterrupts' IRQ sources: one would be taken with I clear
+    bool irqWaiting() const
+    {
+        return (io.timerIrqEn && !io.timerIrqCl) || (io.dmaIrqEn && !io.dmaIrqCl) || (io.sa1Irq && !io.sa1IrqCl);
+    }
+    // ROM code the SA-1 ran interpreted, (24-bit address << 3) | state: the
+    // code record's "A" lines, which the converter translates for the SA-1
+    std::set<uint32_t> codeRecord;
+    bool codeRecordChanged = false;
+    bool romCode(uint32_t addr) const;
+    uint64_t interpretedSteps = 0, nativeSteps = 0, nativeEntries = 0;
+    // A standalone build has no interpreter for the SA-1's ROM code either:
+    // the first ROM code with no translation is logged and the SA-1 stops
+    // there (stopReason); the console finishes its frame and the game stops.
+    // (Its code in I-RAM and BW-RAM still runs on the interpreter.)
+    bool noInterpreter = false;
+    std::string stopReason;
+
 private:
+    const CodeFn* native = nullptr;
     CPU65816T<SNESSA1> cpu;
     RomRead romRead = nullptr;
     void* romCtx = nullptr;

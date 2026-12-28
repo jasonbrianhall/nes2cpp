@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <cstdlib>
 #include <iterator>
 
 // Where offset lands in a ROM that isn't a power of two in size: the part
@@ -53,7 +54,7 @@ int SNESCartridge::scoreHeader(uint32_t at) const
     if ((uint16_t)(check + comp) == 0xFFFF) score += 8;
     uint8_t mode = h[0x15] & ~0x10;
     if (at == 0x7FC0 && (mode == 0x20 || mode == 0x22 || mode == 0x23)) score += 4;   // ($22: the S-DD1, $23: the SA-1)
-    if (at == 0xFFC0 && mode == 0x21) score += 4;
+    if (at == 0xFFC0 && (mode == 0x21 || mode == 0x2A)) score += 4;   // ($2A: the SPC7110)
     if (at == 0x40FFC0 && mode == 0x25) score += 4;
     uint16_t reset = h[0x3C] | (h[0x3D] << 8);
     if (reset >= 0x8000) score += 2; else score -= 4;
@@ -64,6 +65,8 @@ int SNESCartridge::scoreHeader(uint32_t at) const
 
 bool SNESCartridge::load(const std::string& filename)
 {
+    size_t slash = filename.find_last_of("/\\");
+    romDir = slash == std::string::npos ? std::string(".") : filename.substr(0, slash);
     std::ifstream f(filename, std::ios::binary);
     if (!f) return false;
     std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
@@ -91,16 +94,27 @@ bool SNESCartridge::loadData(const uint8_t* data, size_t size)
     if (ramSize > 0 && ramSize <= 0x07) sram.assign(1024u << ramSize, 0xFF);
 
     // The chip: chipset byte $03-$05 is a DSP (ROM + DSP, + RAM, + battery).
-    // Nearly all are the DSP-1; the few DSP-2/3/4 games go by their title.
+    // Nearly all are the DSP-1; the DSP-2/3/4 boards go by the map mode
+    // ($05 on slow LoROM: the DSP-2; $05 on fast LoROM from Bandai: the
+    // DSP-3; $03 on fast LoROM: the DSP-4) or their title.
     chipsetByte = h[0x16];
     chipType = NO_CHIP;
+    uint8_t mode = h[0x15];
     if (chipsetByte >= 0x03 && chipsetByte <= 0x05) {
-        bool other = name.compare(0, 14, "DUNGEON MASTER") == 0                       // DSP-2
-                  || (name.compare(0, 2, "SD") == 0 && name.size() >= 4
-                      && name.compare(name.size() - 2, 2, "GX") == 0)                // DSP-3 (SD Gundam GX)
-                  || name.find("TOP GEAR 3000") != std::string::npos
-                  || name.find("TG3000") != std::string::npos;                      // DSP-4
-        chipType = other ? OTHER_CHIP : DSP1;
+        if (name.compare(0, 14, "DUNGEON MASTER") == 0 || (chipsetByte == 0x05 && mode == 0x20)) chipType = DSP2;
+        else if ((name.compare(0, 2, "SD") == 0 && name.size() >= 4 && name.compare(name.size() - 2, 2, "GX") == 0)
+                 || (chipsetByte == 0x05 && mode == 0x30 && h[0x1A] == 0xB2)) chipType = DSP3;
+        else if (name.find("TOP GEAR 3000") != std::string::npos || name.find("TG3000") != std::string::npos
+                 || (chipsetByte == 0x03 && mode == 0x30)) chipType = DSP4;
+        else chipType = DSP1;
+    } else if ((chipsetByte == 0xF5 || chipsetByte == 0xF9) && mode == 0x3A) {
+        chipType = SPC7110;              // ($F9: with the RTC-4513 clock)
+    } else if (chipsetByte == 0xF6 && map == LOROM && mode == 0x30) {
+        chipType = h[0x17] == 0x09 ? ST011 : ST010;   // (Seta's; the ST011 game's ROM is 512 KB)
+    } else if (chipsetByte == 0x25 && mode == 0x30) {
+        chipType = OBC1;
+    } else if (chipsetByte == 0x55 && mode == 0x35) {
+        chipType = SRTC;
     } else if ((chipsetByte == 0x43 || chipsetByte == 0x45) && map == LOROM && (h[0x15] & ~0x10) == 0x22) {
         chipType = SDD1;                 // (+ RAM + battery: $45, Star Ocean)
     } else if ((chipsetByte & 0xF0) == 0x10 && map == LOROM) {
@@ -130,6 +144,29 @@ bool SNESCartridge::loadData(const uint8_t* data, size_t size)
         if (chipsetByte == 0x15 || chipsetByte == 0x1A) sram.assign(size, 0);
         else fxRam.assign(size, 0);
     }
+    if (chipType >= DSP2 && chipType <= DSP4) {
+        // LoROM $20-$3F (the DSP-4: $30-$3F) and +$80, $8000-$FFFF; the
+        // status register from $C000
+        dspBanks = chipType == DSP4 ? 0x30 : 0x20; dspBanksEnd = 0x3F; dspFrom = 0x8000; dspTo = 0xFFFF; dspStatus = 0xC000;
+        static const char* names[] = { "dsp2", "dsp3", "dsp4" };
+        loadFirmware(names[chipType - DSP2], SNESNECDSP::UPD7725, 7600000);
+    }
+    if (chipType == ST010 || chipType == ST011) {
+        sram.assign(0x1000, 0);           // (its data RAM, kept by the battery)
+        necdsp.connectRAM(&sram);
+        if (chipType == ST010) loadFirmware("st010", SNESNECDSP::UPD96050, 11000000);
+        else loadFirmware("st011", SNESNECDSP::UPD96050, 15000000);
+    }
+    if (chipType == OBC1 && sram.empty()) sram.assign(0x2000, 0xFF);
+    clockBytes = 0;
+    if (chipType == SRTC || (chipType == SPC7110 && chipsetByte == 0xF9)) {
+        clockBytes = 16;
+        if (sram.empty()) sram.assign(0x2000, 0xFF);
+        sram.resize(sram.size() + 16, 0xFF);
+        clockUnpacked = false;            // (from the battery file, once it's read)
+    }
+    obc1.connect(&sram);
+    spc7110.connect(spc7110Rom, this, (uint32_t)rom.size(), chipsetByte == 0xF9);
     sdd1.connect(sdd1Rom, this);
     superfx.connect(fxRom, this, (uint32_t)rom.size(), &fxRAM());
     cx4.connect(cx4Rom, this);
@@ -137,10 +174,12 @@ bool SNESCartridge::loadData(const uint8_t* data, size_t size)
     resetChip();
 
     static const char* maps[] = { "LoROM", "HiROM", "ExHiROM" };
-    static const char* chips[] = { "", ", DSP-1", ", S-DD1", ", Cx4", ", Super FX", ", SA-1", ", unsupported chip" };
-    printf("SNES ROM: \"%s\", %s%s, %u KB ROM, %u KB SRAM, %s%s\n", name.c_str(),
+    static const char* chips[] = { "", ", DSP-1", ", S-DD1", ", Cx4", ", Super FX", ", SA-1", ", DSP-2", ", DSP-3",
+                                   ", DSP-4", ", ST010", ", ST011", ", SPC7110", ", OBC1", ", S-RTC", ", unsupported chip" };
+    printf("SNES ROM: \"%s\", %s%s, %u KB ROM, %u KB SRAM, %s%s%s\n", name.c_str(),
            maps[map], fast ? " (FastROM)" : "", (unsigned)(rom.size() / 1024),
-           (unsigned)(sram.size() / 1024), isPAL ? "PAL" : "NTSC", chips[chipType]);
+           (unsigned)(gameRAM() / 1024), isPAL ? "PAL" : "NTSC", chips[chipType],
+           chipType == SPC7110 && clockBytes ? " + RTC-4513" : "");
     return true;
 }
 
@@ -153,6 +192,11 @@ void SNESCartridge::resetChip()
     superfx.syncClock(0);
     sa1.reset();
     sa1.syncClock(0);
+    necdsp.reset();
+    necdsp.syncClock(0);
+    spc7110.reset();
+    obc1.reset();
+    srtc.reset();
     std::fill(fxRam.begin(), fxRam.end(), 0);
 }
 
@@ -189,8 +233,104 @@ uint8_t SNESCartridge::sa1Rom(void* self, uint32_t offset)
 {
     SNESCartridge* c = (SNESCartridge*)self;
     uint8_t v = c->romAt(offset);
-    c->noteData();                        // (snes2cpp: the code record keeps it, as ROM data)
+    // (snes2cpp: the code record keeps data it reads; its interpreter's
+    // opcode and operand fetches are logged as code instead, "A" lines)
+    if (!c->sa1.cpuFetch) c->noteData();
     return v;
+}
+
+uint8_t SNESCartridge::spc7110Rom(void* self, uint32_t offset, bool chip)
+{
+    SNESCartridge* c = (SNESCartridge*)self;
+    uint8_t v = c->romAt(offset);
+    if (chip) c->noteData();              // (snes2cpp: the chip's reads are data the build keeps)
+    return v;
+}
+
+std::vector<std::string>& SNESCartridge::firmwareDirs()
+{
+    static std::vector<std::string> dirs;
+    return dirs;
+}
+
+// The NEC chip's program: name.rom (program then data), or
+// name.program.rom and name.data.rom
+bool SNESCartridge::loadFirmware(const char* fwName, SNESNECDSP::Model model, uint32_t hz)
+{
+    std::vector<std::string> dirs;
+    if (const char* d = getenv("SNES_FIRMWARE_DIR")) dirs.push_back(d);
+    if (!romDir.empty()) dirs.push_back(romDir);
+    dirs.push_back(".");
+    for (const std::string& d : firmwareDirs()) dirs.push_back(d);
+    auto readFile = [](const std::string& path, std::vector<uint8_t>& out) {
+        std::ifstream f(path, std::ios::binary);
+        if (!f) return false;
+        out.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        return true;
+    };
+    for (const std::string& d : dirs) {
+        std::vector<uint8_t> fw, data;
+        std::string base = d + "/" + fwName;
+        if (readFile(base + ".rom", fw) && necdsp.load(model, fw, hz)) {
+            printf("SNES ROM: the chip's program from %s.rom\n", base.c_str());
+            return true;
+        }
+        if (readFile(base + ".program.rom", fw) && readFile(base + ".data.rom", data)) {
+            fw.insert(fw.end(), data.begin(), data.end());
+            if (necdsp.load(model, fw, hz)) {
+                printf("SNES ROM: the chip's program from %s.program.rom\n", base.c_str());
+                return true;
+            }
+        }
+    }
+    necdsp.unload();
+    printf("SNES ROM: this game's chip needs its own program, %s.rom (not included), next to the game; "
+           "without it the game won't get far\n", fwName);
+    return false;
+}
+
+// The clock's 16 bytes at the end of the battery file
+void SNESCartridge::clockPack()
+{
+    if (!clockBytes || !clockUnpacked) return;
+    uint8_t* at = &sram[gameRAM()];
+    if (chipType == SRTC) srtc.saveClock(at);
+    else spc7110.saveClock(at);
+}
+
+void SNESCartridge::clockUnpack()
+{
+    if (clockUnpacked) return;
+    clockUnpacked = true;
+    const uint8_t* at = &sram[gameRAM()];
+    if (chipType == SRTC) srtc.loadClock(at);
+    else spc7110.loadClock(at);
+}
+
+bool SNESCartridge::sysRead(uint16_t a, uint8_t& v)
+{
+    if (chipType == SPC7110 && a >= 0x4800 && a < (spc7110.hasClock() ? 0x4843 : 0x4840)) { v = spc7110.ioRead(a); return true; }
+    if (chipType == SRTC && (a == 0x2800 || a == 0x2801)) { v = srtc.read(a); return true; }
+    return false;
+}
+
+bool SNESCartridge::sysWrite(uint16_t a, uint8_t v)
+{
+    if (chipType == SPC7110 && a >= 0x4800 && a < (spc7110.hasClock() ? 0x4843 : 0x4840)) { spc7110.ioWrite(a, v); return true; }
+    if (chipType == SRTC && (a == 0x2800 || a == 0x2801)) { srtc.write(a, v); return true; }
+    return false;
+}
+
+int SNESCartridge::codeBank(uint8_t bank) const
+{
+    if (chipType != SDD1) return codeAtStart(bank) ? bank : -1;
+    if (sdd1.startMap(bank)) return bank;
+    if (bank >= 0xC0) {
+        // ($C0-$FF start as the ROM's first 4 MB, 64 KB a bank)
+        uint32_t off = mirror(sdd1.bankedOffset((uint32_t)bank << 16), (uint32_t)rom.size());
+        return off < 0x400000 ? (int)(0xC0 | (off >> 16)) : -1;
+    }
+    return bank & ~0x20;                  // ($20-$3F/$A0-$BF moved by bit 7: they show $00-$1F/$80-$9F)
 }
 
 void SNESCartridge::unload()
@@ -214,6 +354,28 @@ uint8_t SNESCartridge::read(uint32_t addr, bool& mapped) const
     uint16_t a = addr & 0xFFFF;
     if (chipType == DSP1 && (bank & 0x7F) >= dspBanks && (bank & 0x7F) <= dspBanksEnd && a >= dspFrom && a <= dspTo)
         return a >= dspStatus ? dsp1.readSR() : dsp1.readDR();
+    if (chipType >= DSP2 && chipType <= DSP4 && (bank & 0x7F) >= dspBanks && (bank & 0x7F) <= dspBanksEnd && a >= dspFrom)
+        return a >= dspStatus ? necdsp.readSR() : necdsp.readDR();
+    if (chipType == ST010 || chipType == ST011) {
+        // $60-$67:$0000-$3FFF its DR and (odd addresses) SR; $68-$6F:$0000-$7FFF its RAM
+        uint8_t b = bank & 0x7F;
+        if (b >= 0x60 && b < 0x68 && a < 0x4000) return (a & 1) ? necdsp.readSR() : necdsp.readDR();
+        if (b >= 0x68 && b < 0x70 && a < 0x8000) return necdsp.readDP(a);
+        if (b >= 0x60 && a < 0x8000) { mapped = false; return 0; }
+    }
+    if (chipType == SPC7110) {
+        if (bank == 0x50) return spc7110.ioRead(0x4800);   // (the decompressed data, all of the bank)
+        if (bank == 0x58) return 0;
+        if (!(bank & 0x40) && a >= 0x6000 && a < 0x8000) {
+            if (!spc7110.ramEnabled() || !gameRAM()) return 0;
+            return sram[(uint32_t)(((bank & 0x3F) << 13) | (a - 0x6000)) % gameRAM()];
+        }
+        uint8_t v;
+        if (spc7110.romRead(addr, v)) return v;
+        mapped = false;
+        return 0;
+    }
+    if (chipType == OBC1 && !(bank & 0x40) && a >= 0x6000 && a < 0x8000) return obc1.read(a);
     if (chipType == SUPERFX) {
         // RAM: $70-$71 (and $F0-$F1), its first 8 KB at $6000-$7FFF; open
         // bus while the chip has it
@@ -263,7 +425,7 @@ uint8_t SNESCartridge::read(uint32_t addr, bool& mapped) const
     case LOROM:
         // SRAM: banks $70-$7D (and $F0-$FF), $0000-$7FFF
         if (!sram.empty() && (bank & 0x7F) >= 0x70 && (bank & 0x7F) < 0x7E && a < 0x8000)
-            return sram[(((bank & 0x0F) << 15) | a) % sram.size()];
+            return sram[(((bank & 0x0F) << 15) | a) % gameRAM()];
         if (a >= 0x8000 || ((bank & 0x7F) >= 0x40 && (bank & 0x7F) < 0x7E) || bank >= 0xC0)
             return romAt(((bank & 0x7F) << 15) | (a & 0x7FFF));
         break;
@@ -271,7 +433,7 @@ uint8_t SNESCartridge::read(uint32_t addr, bool& mapped) const
     case EXHIROM:
         // SRAM: banks $20-$3F/$A0-$BF, $6000-$7FFF
         if (!sram.empty() && (bank & 0x7F) >= 0x20 && (bank & 0x7F) < 0x40 && a >= 0x6000 && a < 0x8000)
-            return sram[((((bank & 0x1F) << 13) | (a - 0x6000))) % sram.size()];
+            return sram[((((bank & 0x1F) << 13) | (a - 0x6000))) % gameRAM()];
         if (bank >= 0xC0 || ((bank & 0x7F) >= 0x40 && (bank & 0x7F) < 0x7E) || a >= 0x8000) {
             uint32_t off = ((bank & 0x3F) << 16) | a;
             if (map == EXHIROM && !(bank & 0x80)) off |= 0x400000;
@@ -292,8 +454,24 @@ void SNESCartridge::write(uint32_t addr, uint8_t value)
         return;
     }
     if (chipType == CX4 && !(bank & 0x40) && a >= 0x6000 && a < 0x8000) { cx4.write(a, value); return; }
+    if (chipType >= DSP2 && chipType <= DSP4 && (bank & 0x7F) >= dspBanks && (bank & 0x7F) <= dspBanksEnd && a >= dspFrom) {
+        if (a < dspStatus) necdsp.writeDR(value);
+        return;
+    }
+    if (chipType == ST010 || chipType == ST011) {
+        uint8_t b = bank & 0x7F;
+        if (b >= 0x60 && b < 0x68 && a < 0x4000) { if (!(a & 1)) necdsp.writeDR(value); return; }
+        if (b >= 0x68 && b < 0x70 && a < 0x8000) { if (missingAt < 0) necdsp.writeDP(a, value); return; }
+        return;
+    }
+    if (chipType == SPC7110) {
+        if (!(bank & 0x40) && a >= 0x6000 && a < 0x8000 && spc7110.ramEnabled() && gameRAM() && missingAt < 0)
+            sram[(uint32_t)(((bank & 0x3F) << 13) | (a - 0x6000)) % gameRAM()] = value;
+        return;
+    }
+    if (chipType == OBC1 && !(bank & 0x40) && a >= 0x6000 && a < 0x8000) { if (missingAt < 0) obc1.write(a, value); return; }
     if (chipType == SA1) {
-        if (missingAt >= 0) return;       // (see noteData)
+        if (missingAt >= 0 || !sa1.stopReason.empty()) return;   // (see noteData, and SNESSA1::noInterpreter)
         if ((!(bank & 0x40) && a >= 0x6000 && a < 0x8000) || (bank & 0xF0) == 0x40) sa1.cpuBWRAMWrite(addr, value);
         return;
     }
@@ -307,9 +485,9 @@ void SNESCartridge::write(uint32_t addr, uint8_t value)
     if (sram.empty() || missingAt >= 0) return;   // (after a read of data the build hasn't: see noteData)
     if (map == LOROM) {
         if ((bank & 0x7F) >= 0x70 && (bank & 0x7F) < 0x7E && a < 0x8000)
-            sram[(((bank & 0x0F) << 15) | a) % sram.size()] = value;
+            sram[(((bank & 0x0F) << 15) | a) % gameRAM()] = value;
     } else if ((bank & 0x7F) >= 0x20 && (bank & 0x7F) < 0x40 && a >= 0x6000 && a < 0x8000) {
-        sram[((((bank & 0x1F) << 13) | (a - 0x6000))) % sram.size()] = value;
+        sram[((((bank & 0x1F) << 13) | (a - 0x6000))) % gameRAM()] = value;
     }
 }
 
@@ -324,4 +502,9 @@ void SNESCartridge::serialize(StateIO& s)
         superfx.serialize(s);
     }
     if (chipType == SA1) sa1.serialize(s);
+    if (necChip()) necdsp.serialize(s);
+    if (chipType == SPC7110) spc7110.serialize(s);
+    if (chipType == OBC1) obc1.serialize(s);
+    if (chipType == SRTC) srtc.serialize(s);
+    if (s.loading()) clockUnpacked = true;   // (the state has the clock)
 }

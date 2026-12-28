@@ -42,9 +42,10 @@ bool SnesEngine::romCode(uint32_t addr) const
     uint16_t a = addr & 0xFFFF;
     if (bank == 0x7E || bank == 0x7F) return false;
     if (cart.chip() == SNESCartridge::SDD1) {
-        // ($C0-$FF: 64 KB banks; code in a bank the game moved isn't logged:
-        // the converter translates the banks where the console starts them)
-        if (!cart.codeAtStart(bank)) return false;
+        // ($C0-$FF: 64 KB banks. Code in a bank the game moved counts where
+        // that ROM is when the console starts (codeBank): logged there, and
+        // run by that bank's translation. With none, it isn't logged.)
+        if (cart.codeBank(bank) < 0) return false;
         return bank >= 0xC0 || (!(bank & 0x40) && a >= 0x8000);
     }
     if (cart.chip() == SNESCartridge::SA1) {
@@ -54,6 +55,8 @@ bool SnesEngine::romCode(uint32_t addr) const
         if (!cart.codeAtStart(bank)) return false;
         return bank >= 0xC0 || (!(bank & 0x40) && a >= 0x8000);
     }
+    if (cart.chip() == SNESCartridge::SPC7110)   // (the program: $00-$0F/$80-$8F:$8000-$FFFF, $C0-$CF; not the data windows)
+        return (bank & 0xF0) == 0xC0 || (!(bank & 0x40) && (bank & 0x3F) < 0x10 && a >= 0x8000);
     if (cart.chip() == SNESCartridge::SUPERFX)   // ($40-$5F/$C0-$DF: 64 KB banks; $60-$7D, $E0-$FF aren't ROM)
         return a >= 0x8000 && (!(bank & 0x40) || !(bank & 0x20));
     if (cart.mapping() == SNESCartridge::LOROM) return a >= 0x8000;
@@ -83,6 +86,7 @@ void SnesEngine::beginFrame()
 void SnesEngine::startLine()
 {
     bus.beginLine(line, lineStart);
+    ppu.beginLine(line, line >= 1 && line <= visible && top + line - 1 < SCREEN_H ? &frame[(top + line - 1) * SCREEN_W] : nullptr);
     if (line == 0) { bus.endVBlank(); ppu.frameStart(); }
     if (line == visible + 1) { bus.startVBlank(); ppu.startVBlank(); }
     if (line == visible) bus.vblankDueAt(lineStart + CLOCKS_PER_LINE);
@@ -153,7 +157,8 @@ void SnesEngine::logCode()
     CPU65816::Regs& r = cpu.r;
     uint32_t addr = ((uint32_t)r.PB << 16) | r.PC;
     if (romCode(addr)) {
-        if (codeRecord.insert((addr << 3) | s2c::stateOf(r)).second) codeRecordChanged = true;
+        uint32_t at = ((uint32_t)cart.codeBank(r.PB) << 16) | r.PC;   // (an S-DD1 bank moved: where its ROM starts)
+        if (codeRecord.insert((at << 3) | s2c::stateOf(r)).second) codeRecordChanged = true;
     } else if (isRamAddress(addr) && !ramCovered.count(((uint32_t)r.PB << 19) | s2c::keyOf(r)))
         logRamEntry(addr, (int)s2c::stateOf(r));
 }
@@ -196,8 +201,9 @@ void SnesEngine::runFrame()
             cpu.wai = false;
         }
         if (native) {
-            BankFn f = native[r.PB];
-            if (f && cart.codeAtStart(r.PB) && f(*this, s2c::keyOf(r))) {
+            int nb = cart.codeBank(r.PB);  // (the bank itself, unless an S-DD1 game moved it)
+            BankFn f = nb < 0 ? nullptr : native[nb];
+            if (f && f(*this, s2c::keyOf(r))) {
                 nativeEntries++;
                 continue;
             }
@@ -218,6 +224,13 @@ void SnesEngine::runFrame()
         }
         interpretStep();
     }
+    if (trackTiles) noteTiles();
+    if (!cart.sa1Chip().stopReason.empty() && cart.missingAt < 0) {
+        // (a standalone build: the SA-1 reached code with no translation,
+        // logged, and stopped; the console finished its frame)
+        stopReason = cart.sa1Chip().stopReason;
+        return;
+    }
     if (cart.missingAt >= 0) {
         // (a standalone build read ROM data it doesn't have: logged, and the
         // frame finished so it logs what the rest of the frame reads too)
@@ -230,11 +243,36 @@ void SnesEngine::runFrame()
     }
 }
 
+// The background tiles on the screen at the end of the frame (make trace,
+// for make tbl), new ones into tileRecord
+void SnesEngine::noteTiles()
+{
+    struct Ctx { SnesEngine* e; } ctx{ this };
+    ppu.bgTiles([](void* c, int, int chr, int bpp, const uint8_t* px) {
+        SnesEngine* e = ((Ctx*)c)->e;
+        uint64_t h = 1469598103934665603ull ^ ((uint64_t)chr << 4) ^ (uint64_t)bpp;
+        bool blank = true;
+        for (int i = 0; i < 64; i++) { h = (h ^ px[i]) * 1099511628211ull; blank &= px[i] == 0; }
+        if (blank || !e->tilesSeen.insert(h).second) return;
+        std::vector<std::string>& pics = e->tileRecord[(uint32_t)chr | ((uint32_t)bpp << 10)];
+        if (pics.size() >= 4) return;
+        static const char hex[] = "0123456789ABCDEF";
+        std::string s;
+        for (int i = 0; i < 64; i++) {
+            if (bpp == 8) s += hex[px[i] >> 4];
+            s += hex[px[i] & 15];
+        }
+        for (const std::string& p : pics) if (p == s) return;
+        pics.push_back(s);
+        e->codeRecordChanged = true;
+    }, &ctx);
+}
+
 // ---------------------------------------------------------------- save states
 // (WarpSNES's format, version 3: the same bytes it saves between frames)
 
 static const char STATE_MAGIC[4] = { 'W', 'S', 'N', 'S' };
-static const uint32_t STATE_VERSION = 3;
+static const uint32_t STATE_VERSION = 4;   // (4: the PPU's interlace field)
 
 static bool serializeAll(StateIO& s, CPU65816& cpu, SNESBus& bus, SNESPPU& ppu, SNESAPU& apu,
                          SNESPad& pad1, SNESPad& pad2, SNESCartridge& cart, uint64_t& frames)

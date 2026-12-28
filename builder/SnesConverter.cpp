@@ -133,26 +133,45 @@ enum Mapping { LOROM, HIROM, EXHIROM };
 const char* const kMappingNames[] = { "LoROM", "HiROM", "ExHiROM" };
 
 // The enhancement chip (snes2cpp.py's Rom.chip_name, Cartridge.cpp's test):
-// "" (none), "DSP-1", "S-DD1", "Cx4", "Super FX", "SA-1", or what the other chip is. Chipset bytes
-// $03-$05 are a DSP; nearly all of them the DSP-1, and the few DSP-2/3/4
-// games go by title. $43 and $45 on a LoROM board with map mode $22 are the
+// "" (none), the chip's name, or what the other chip is. Chipset bytes
+// $03-$05 are a DSP; nearly all of them the DSP-1; the DSP-2/3/4 go by map
+// mode (and maker) or title. $43 and $45 on a LoROM board with map mode $22 are the
 // S-DD1. $F3 (a custom chip) on LoROM with subtype $10 (the byte before the
 // header) is the Cx4. $13-$1A on LoROM ($13, $14, $15, $1A) are the Super FX.
-// $32-$35 on LoROM with map mode $23 are the SA-1.
-std::string snesChipName(int chipset, const std::string& title, bool lorom, int mode, int subtype)
+// $32-$35 on LoROM with map mode $23 are the SA-1. $F5/$F9 with map mode
+// $3A: the SPC7110; $F6 on fast LoROM: the ST010, or the ST011 (ROM size
+// byte $09); $25 on fast LoROM: the OBC1; $55 with map mode $35: the S-RTC.
+std::string snesChipName(int chipset, const std::string& title, bool lorom, int mode, int subtype, int romSize, int maker)
 {
     if (chipset <= 0x02) return "";
     if ((chipset == 0x43 || chipset == 0x45) && lorom && (mode & ~0x10) == 0x22) return "S-DD1";
     if (chipset == 0xF3 && lorom && subtype == 0x10) return "Cx4";
     if ((chipset & 0xF0) == 0x10 && lorom) return "Super FX";
     if ((chipset & 0xF0) == 0x30 && lorom && (mode & ~0x10) == 0x23) return "SA-1";
+    if ((chipset == 0xF5 || chipset == 0xF9) && mode == 0x3A) return "SPC7110";
+    if (chipset == 0xF6 && lorom && mode == 0x30) return romSize == 0x09 ? "ST011" : "ST010";
+    if (chipset == 0x25 && mode == 0x30) return "OBC1";
+    if (chipset == 0x55 && mode == 0x35) return "S-RTC";
+    if (chipset == 0xF5 && mode == 0x30) return "an ST018 chip";
     if (chipset > 0x05) return fmt("an enhancement chip (chipset byte $%02X)", chipset);
-    if (title.compare(0, 14, "DUNGEON MASTER") == 0) return "a DSP-2 chip";
-    if (title.compare(0, 2, "SD") == 0 && title.size() >= 4 && title.compare(title.size() - 2, 2, "GX") == 0)
-        return "a DSP-3 chip";
-    if (title.find("TOP GEAR 3000") != std::string::npos || title.find("TG3000") != std::string::npos)
-        return "a DSP-4 chip";
+    if (title.compare(0, 14, "DUNGEON MASTER") == 0 || (chipset == 0x05 && mode == 0x20)) return "DSP-2";
+    if ((title.compare(0, 2, "SD") == 0 && title.size() >= 4 && title.compare(title.size() - 2, 2, "GX") == 0)
+        || (chipset == 0x05 && mode == 0x30 && maker == 0xB2))
+        return "DSP-3";
+    if (title.find("TOP GEAR 3000") != std::string::npos || title.find("TG3000") != std::string::npos
+        || (chipset == 0x03 && mode == 0x30))
+        return "DSP-4";
     return "DSP-1";
+}
+
+// The chips snes2cpp builds (snes2cpp.py's Rom.SUPPORTED)
+bool snesChipSupported(const std::string& chip)
+{
+    static const char* const ok[] = { "", "DSP-1", "S-DD1", "Cx4", "Super FX", "SA-1", "DSP-2", "DSP-3", "DSP-4",
+                                       "ST010", "ST011", "SPC7110", "OBC1", "S-RTC" };
+    for (const char* c : ok)
+        if (chip == c) return true;
+    return false;
 }
 
 struct Rom
@@ -173,7 +192,7 @@ struct Rom
         if (((check + comp) & 0xFFFF) == 0xFFFF) s += 8;
         int mode = hd[0x15] & ~0x10;
         if (at == 0x7FC0 && (mode == 0x20 || mode == 0x22 || mode == 0x23)) s += 4;   // ($22: the S-DD1, $23: the SA-1)
-        if (at == 0xFFC0 && mode == 0x21) s += 4;
+        if (at == 0xFFC0 && (mode == 0x21 || mode == 0x2A)) s += 4;   // ($2A: the SPC7110)
         if (at == 0x40FFC0 && mode == 0x25) s += 4;
         int reset = hd[0x3C] | (hd[0x3D] << 8);
         s += reset >= 0x8000 ? 2 : -4;
@@ -194,16 +213,18 @@ struct Rom
         while (!title.empty() && isspace((unsigned char)title.back())) title.pop_back();
         chipset = hd[0x16];
         fast = (hd[0x15] & 0x10) != 0;
-        chip = snesChipName(chipset, title, mapping == LOROM, hd[0x15], data[header - 1]);
+        chip = snesChipName(chipset, title, mapping == LOROM, hd[0x15], data[header - 1], hd[0x17], hd[0x1A]);
         sdd1 = chip == "S-DD1";
         superfx = chip == "Super FX";
         sa1 = chip == "SA-1";
+        spc7110 = chip == "SPC7110";
     }
 
     std::string chip;   // "" (none), "DSP-1", "S-DD1", "Cx4", "Super FX", "SA-1", or what the other chip is
     bool sdd1 = false;
     bool superfx = false;
     bool sa1 = false;
+    bool spc7110 = false;
 
     uint32_t mirror(uint32_t off) const
     {
@@ -237,6 +258,15 @@ struct Rom
             if (bank >= 0xC0) off = ((bank & 0x3F) << 16) | a;
             else if ((bank & 0x40) || a < 0x8000) return -1;
             else off = ((bank & 0x80) << 14) | ((bank & 0x3F) << 15) | (a & 0x7FFF);
+        } else if (spc7110) {
+            // Cartridge.cpp's SPC7110 map: the program (the file's first 1 MB)
+            // at $00-$0F/$80-$8F:$8000-$FFFF and $C0-$CF; the data ROM the
+            // game sees through its windows isn't code
+            if (bank >= 0xC0) {
+                if (bank >= 0xD0) return -1;
+            } else if ((bank & 0x40) || a < 0x8000 || (bank & 0x3F) >= 0x10)
+                return -1;
+            off = ((bank & 0x0F) << 16) | a;
         } else if (superfx) {
             // Cartridge.cpp's Super FX map: $00-$3F/$80-$BF:$8000-$FFFF LoROM,
             // $40-$5F/$C0-$DF the ROM in 64 KB banks; the rest isn't ROM
@@ -606,6 +636,7 @@ struct Flow
 {
     uint32_t bank;
     std::set<std::pair<uint32_t, int>> here;   // (pc, state)
+    bool moves = false;                         // an S-DD1 game (snes2cpp.py's BankFlow.moves)
 
     std::string label(uint32_t pc, int st) const { return fmt("L_%04X_%d", pc, st); }
     std::string go(uint32_t pc, int st) const
@@ -615,12 +646,21 @@ struct Flow
     }
     std::string lng(uint32_t b, uint32_t pc, int st) const
     {
+        if (b == bank && moves)
+            return fmt("{ r.PB = 0x%02x; if (e.cartridge().codeBank(0x%02x) == 0x%02x) ", b, b, b) + go(pc, st)
+                 + fmt(" else { r.PC = 0x%04x; return true; } }", pc);
         if (b == bank) return go(pc, st);
         return fmt("{ r.PB = 0x%02x; r.PC = 0x%04x; return true; }", b, pc);
     }
     std::string dispatch(int st) const { return fmt("key = ((uint32_t)r.PC << 3) | %d; ran = true; goto dispatch;", st); }
     std::string dispatchDynamic() const { return "key = s2c::keyOf(r); ran = true; goto dispatch;"; }
-    std::string dispatchLong(int st) const { return fmt("if (r.PB == 0x%02x) { ", bank) + dispatch(st) + " } return true;"; }
+    std::string dispatchLong(int st) const
+    {
+        if (moves)
+            return fmt("if (r.PB == 0x%02x && e.cartridge().codeBank(0x%02x) == 0x%02x) { ", bank, bank, bank) + dispatch(st)
+                 + " } return true;";
+        return fmt("if (r.PB == 0x%02x) { ", bank) + dispatch(st) + " } return true;";
+    }
     std::string leave() const { return "return true;"; }
 };
 
@@ -1048,21 +1088,27 @@ std::string padRight(std::string s, size_t n) { if (s.size() < n) s.append(n - s
 const size_t MAX_PART = 1200;
 
 std::string fnName(uint32_t bank, int part) { return fmt("snesBank%02X_%d", bank, part); }
+std::string sa1FnName(uint32_t bank, int part) { return fmt("sa1Bank%02X_%d", bank, part); }
 
-std::vector<std::string> functionLines(const std::string& name, uint32_t bank, std::vector<const Insn*> insns)
+std::vector<std::string> functionLines(const std::string& name, uint32_t bank, std::vector<const Insn*> insns,
+                                       bool sa1 = false, bool moves = false)
 {
     Flow flow;
     flow.bank = bank;
+    flow.moves = moves;
     for (const Insn* i : insns) flow.here.insert({ i->addr & 0xFFFF, i->state });
     std::vector<const Insn*> byAddr = insns, order = insns;
     std::sort(byAddr.begin(), byAddr.end(), [](const Insn* a, const Insn* b) {
         return a->addr != b->addr ? a->addr < b->addr : a->state < b->state; });
     std::sort(order.begin(), order.end(), [](const Insn* a, const Insn* b) {
         return a->state != b->state ? a->state < b->state : a->addr < b->addr; });
-    std::vector<std::string> out = { "bool " + name + "(SnesEngine& e, uint32_t key)", "{",
-                                     "    CPU65816::Regs& r = e.regs();", "    SNESBus& bus = e.bus;",
-                                     "    bool ran = false;", "    uint32_t a = 0, p = 0, t = 0;", "    uint16_t v = 0;",
-                                     "    (void)a; (void)p; (void)t; (void)v;", "dispatch:", "    switch (key)", "    {" };
+    std::vector<std::string> out = sa1
+        ? std::vector<std::string>{ "bool " + name + "(SNESSA1& bus, uint32_t key)", "{",
+                                    "    SNESSA1& e = bus;", "    CPU65816Regs& r = bus.codeRegs();" }
+        : std::vector<std::string>{ "bool " + name + "(SnesEngine& e, uint32_t key)", "{",
+                                    "    CPU65816::Regs& r = e.regs();", "    SNESBus& bus = e.bus;" };
+    out.insert(out.end(), {        "    bool ran = false;", "    uint32_t a = 0, p = 0, t = 0;", "    uint16_t v = 0;",
+                                     "    (void)a; (void)p; (void)t; (void)v;", "dispatch:", "    switch (key)", "    {" });
     for (const Insn* i : byAddr)
         out.push_back(fmt("    case 0x%x: goto ", ((i->addr & 0xFFFF) << 3) | i->state) + flow.label(i->addr & 0xFFFF, i->state) + ";");
     out.push_back("    default: return ran;");
@@ -1185,6 +1231,7 @@ bool ramWalk(uint32_t entry, int state, const std::map<uint32_t, int>& mem, std:
             for (int i = 0; i < n; i++) foot.insert(ramIndex(bank, pc + i));
             int k = walkKind(op);
             uint32_t nxt = pc + n;
+            if ((op == 0x5C || op == 0x22) && (uint32_t)o[2] == bank) k = op == 0x5C ? W_JMP : W_JSR;   // (to this bank)
             if (k == W_REP || k == W_SEP) { st = stateAfterRepSep(st, k == W_SEP, o[0]); pc = nxt; }
             else if (k == W_BRANCH) { work.push_back({ (nxt + (o[0] & 0x80 ? o[0] - 256 : o[0])) & 0xFFFF, st }); pc = nxt; }
             else if (k == W_BRA) pc = (nxt + (o[0] & 0x80 ? o[0] - 256 : o[0])) & 0xFFFF;
@@ -1286,7 +1333,8 @@ bool readRamLine(const std::string& line, Analysis& ana)
     return true;
 }
 
-long readTrace(const std::string& path, const Rom& rom, Analysis& ana, std::ostream& log)
+// (sa1: where "A" lines go, the SA-1's code; null: they're left out)
+long readTrace(const std::string& path, const Rom& rom, Analysis& ana, Analysis* sa1, std::ostream& log)
 {
     std::ifstream f(fs::u8path(path));
     if (!f) return 0;
@@ -1308,6 +1356,16 @@ long readTrace(const std::string& path, const Rom& rom, Analysis& ana, std::ostr
         if (line.empty() || line[0] == '#' || line.rfind("D ", 0) == 0) continue;   // (D: ROM data, for standalone builds)
         if (line.rfind("R ", 0) == 0) {
             if (readRamLine(line, ana)) n++;
+            continue;
+        }
+        if (line.rfind("A ", 0) == 0) {
+            std::vector<std::string> w = split(line);
+            uint64_t addr;
+            if (w.size() < 3 || !parseHex(w[1], addr) || parseState(w[2]) < 0) continue;
+            if (sa1) {
+                sa1->seed((uint32_t)addr, parseState(w[2]));
+                n++;
+            }
             continue;
         }
         std::vector<std::string> w = split(line);
@@ -1346,8 +1404,7 @@ SnesRomInfo readSnesRomInfo(const std::string& path)
     info.sramKB = ramSize > 0 && ramSize <= 7 ? (1 << ramSize) : 0;
     info.chipset = rom.chipset;
     info.chip = rom.chip;
-    info.supported = rom.chip.empty() || rom.chip == "DSP-1" || rom.chip == "S-DD1" || rom.chip == "Cx4" || rom.chip == "Super FX"
-                  || rom.chip == "SA-1";
+    info.supported = snesChipSupported(rom.chip);
     return info;
 }
 
@@ -1358,10 +1415,10 @@ SnesConvertResult convertSnesRom(const SnesConvertOptions& o, std::ostream& log)
     if (rom.data.size() < 0x8000) throw ConvertError(o.rom + ": too small for a SNES ROM");
     rom.sha256 = nes2cpp_sha256::sha256Hex(rom.data.data(), rom.data.size());
     rom.detect();
-    if (!rom.chip.empty() && rom.chip != "DSP-1" && rom.chip != "S-DD1" && rom.chip != "Cx4" && rom.chip != "Super FX"
-        && rom.chip != "SA-1")
-        throw ConvertError(fmt("\"%s\" has %s: snes2cpp handles ROM-only cartridges (with or without SRAM), "
-                               "the DSP-1, the S-DD1, the Cx4, the Super FX and the SA-1 so far", rom.title.c_str(), rom.chip.c_str()));
+    if (!snesChipSupported(rom.chip))
+        throw ConvertError(fmt("\"%s\" has %s: snes2cpp handles ROM-only cartridges (with or without SRAM) "
+                               "and the enhancement chips but the ST018, the Super Game Boy and the Satellaview",
+                               rom.title.c_str(), rom.chip.c_str()));
     std::vector<std::string> optLines;
     if (o.opt != "build")
         optLines = { "#if defined(__GNUC__) && !defined(__clang__)", "#pragma GCC optimize(\"O" + o.opt + "\")", "#endif" };
@@ -1375,19 +1432,23 @@ SnesConvertResult convertSnesRom(const SnesConvertOptions& o, std::ostream& log)
         if (t >= 0x8000 || rom.mapping != LOROM)
             for (int s = 0; s < 4; s++) ana.seed(t, s);
     }
+    // (the SA-1's code: only what the code records have, for an SA-1 cartridge)
+    Analysis sa1(rom);
     long traced = 0;
     for (const std::string& t : o.traces) {
         std::error_code ec;
-        if (fs::exists(fs::u8path(t), ec)) traced += readTrace(t, rom, ana, log);
+        if (fs::exists(fs::u8path(t), ec)) traced += readTrace(t, rom, ana, rom.chip == "SA-1" ? &sa1 : nullptr, log);
     }
     ana.solve();
+    sa1.solve();
 
     // ---- write_all
     std::error_code ec;
     fs::create_directories(fs::u8path(o.outDir), ec);
     for (auto& e : fs::directory_iterator(fs::u8path(o.outDir), ec)) {
         std::string name = e.path().filename().u8string();
-        if ((name.rfind("SnesBank", 0) == 0 || name.rfind("SnesRam", 0) == 0) && name.size() > 4 &&
+        if ((name.rfind("SnesBank", 0) == 0 || name.rfind("SnesRam", 0) == 0 || name.rfind("SnesSA1Bank", 0) == 0) &&
+            name.size() > 4 &&
             name.compare(name.size() - 4, 4, ".cpp") == 0)
             fs::remove(e.path(), ec);
     }
@@ -1403,7 +1464,7 @@ SnesConvertResult convertSnesRom(const SnesConvertOptions& o, std::ostream& log)
             head.insert(head.end(), optLines.begin(), optLines.end());
             head.push_back("#include \"SnesGen.hpp\"");
             head.push_back("");
-            std::vector<std::string> fn = functionLines(fnName(p.bank, p.part), p.bank, p.insns);
+            std::vector<std::string> fn = functionLines(fnName(p.bank, p.part), p.bank, p.insns, false, rom.sdd1);
             head.insert(head.end(), fn.begin(), fn.end());
             writeText((fs::u8path(o.outDir) / fmt("SnesBank%02X_%d.cpp", p.bank, p.part)).u8string(), join(head));
             parts.push_back(p);
@@ -1443,7 +1504,8 @@ SnesConvertResult convertSnesRom(const SnesConvertOptions& o, std::ostream& log)
         out.push_back(l + ",");
     }
     out.push_back("};");
-    out.push_back(fmt("extern const unsigned long kSnesTranslated = %ldUL;", (long)ana.insns.size() + ramInsns));
+    out.push_back(fmt("extern const unsigned long kSnesTranslated = %ldUL;",
+                      (long)ana.insns.size() + ramInsns + (long)sa1.insns.size()));
 
     // ---- write_ram
     {
@@ -1474,7 +1536,7 @@ SnesConvertResult convertSnesRom(const SnesConvertOptions& o, std::ostream& log)
                 lines.push_back(fmt("// entry $%06X %s, hash %016llX", rc.entry, kStateNames[rc.state], (unsigned long long)rc.hash));
                 std::vector<const Insn*> v;
                 for (auto& i : rc.insns) v.push_back(i.get());
-                std::vector<std::string> fn = functionLines(names[n], rc.entry >> 16, v);
+                std::vector<std::string> fn = functionLines(names[n], rc.entry >> 16, v, false);
                 lines.insert(lines.end(), fn.begin(), fn.end());
             }
             writeText((fs::u8path(o.outDir) / fmt("SnesRam%zu.cpp", k)).u8string(), join(lines));
@@ -1510,6 +1572,54 @@ SnesConvertResult convertSnesRom(const SnesConvertOptions& o, std::ostream& log)
         out.push_back(fmt("extern const SnesEngine::RamNative kSnesRam = { kRamEntries, %zu, kRamRuns, kRamInsns, %zu };",
                           entries.size(), insns.size()));
     }
+
+    // ---- write_sa1: the SA-1's code, and kSnesSa1Banks (all null for other cartridges)
+    std::map<uint32_t, std::vector<const Insn*>> sa1ByBank;
+    for (auto& kv : sa1.insns) sa1ByBank[kv.second->addr >> 16].push_back(kv.second.get());
+    std::vector<Part> sa1Parts;
+    for (auto& kv : sa1ByBank)
+        for (Part& p : splitBank(kv.first, kv.second)) {
+            std::vector<std::string> head = {
+                fmt("// Generated by snes/converter/snes2cpp.py from \"%s\": the SA-1's code in bank $%02X, $%04X-$%04X, "
+                    "%zu instructions", rom.title.c_str(), p.bank, p.lo, p.hi, p.insns.size()),
+                "// (states: mx/mX/Mx/MX = native mode, capital = that flag set (8 bits); E = emulation mode)", "" };
+            head.insert(head.end(), optLines.begin(), optLines.end());
+            head.push_back("#define SNES2CPP_SA1_CODE");
+            head.push_back("#include \"SnesGen.hpp\"");
+            head.push_back("");
+            std::vector<std::string> fn = functionLines(sa1FnName(p.bank, p.part), p.bank, p.insns, true);
+            head.insert(head.end(), fn.begin(), fn.end());
+            writeText((fs::u8path(o.outDir) / fmt("SnesSA1Bank%02X_%d.cpp", p.bank, p.part)).u8string(), join(head));
+            sa1Parts.push_back(p);
+        }
+    out.push_back("");
+    for (const Part& p : sa1Parts) out.push_back("bool " + sa1FnName(p.bank, p.part) + "(SNESSA1& e, uint32_t key);");
+    out.push_back("namespace");
+    out.push_back("{");
+    for (auto& kv : sa1ByBank) {
+        uint32_t bank = kv.first;
+        std::vector<const Part*> mine;
+        for (const Part& p : sa1Parts)
+            if (p.bank == bank) mine.push_back(&p);
+        out.push_back(fmt("bool sa1Bank%02X(SNESSA1& e, uint32_t key)", bank));
+        out.push_back("{");
+        out.push_back("    uint32_t pc = key >> 3;");
+        out.push_back("    (void)pc;");
+        for (size_t k = 0; k + 1 < mine.size(); k++)
+            out.push_back(fmt("    if (pc <= 0x%04x) return ", mine[k]->hi) + sa1FnName(bank, mine[k]->part) + "(e, key);");
+        out.push_back("    return " + sa1FnName(bank, mine.back()->part) + "(e, key);");
+        out.push_back("}");
+    }
+    out.push_back("}");
+    std::vector<std::string> sa1Table(256, "nullptr");
+    for (auto& kv : sa1ByBank) sa1Table[kv.first] = fmt("sa1Bank%02X", kv.first);
+    out.push_back("extern const SNESSA1::CodeFn kSnesSa1Banks[256] = {");
+    for (int i = 0; i < 256; i += 8) {
+        std::string l = "    ";
+        for (int k = 0; k < 8; k++) l += (k ? ", " : "") + sa1Table[i + k];
+        out.push_back(l + ",");
+    }
+    out.push_back("};");
     writeText((fs::u8path(o.outDir) / "SnesGame.cpp").u8string(), join(out));
 
     // ---- the report
@@ -1526,7 +1636,16 @@ SnesConvertResult convertSnesRom(const SnesConvertOptions& o, std::ostream& log)
     log << "\n  " << ana.tables << " jump table(s) and " << ana.inlineTables
         << " table(s) after jump-engine calls guessed, " << ana.callSites.size() << " call(s)\n";
     if (!ana.ram.empty()) log << "  " << ana.ram.size() << " piece(s) of code in RAM, " << ramInsns << " instructions\n";
+    if (rom.chip == "SA-1") {
+        if (!sa1.insns.empty()) {
+            log << "  the SA-1's code: " << sa1.insns.size() << " instructions in " << sa1Parts.size() << " function(s), banks";
+            for (auto& kv : sa1ByBank) log << fmt(" $%02X", kv.first);
+            log << "\n";
+        } else
+            log << "  the SA-1's code: none in the code records yet (it runs on the interpreter and is logged)\n";
+    }
     for (const std::string& n : ana.notes) log << "  " << n << "\n";
+    for (const std::string& n : sa1.notes) log << "  " << n << "\n";
     if (traced) log << "  " << traced << " entry point(s) from code records\n";
     else
         log << "\nNo code record yet: only code reachable from the vectors was found. Play the game: what it runs "
@@ -1535,8 +1654,8 @@ SnesConvertResult convertSnesRom(const SnesConvertOptions& o, std::ostream& log)
     SnesConvertResult r;
     r.title = rom.title;
     r.mapping = kMappingNames[rom.mapping];
-    r.instructions = (long)ana.insns.size() + ramInsns;
-    r.functions = (int)parts.size();
+    r.instructions = (long)ana.insns.size() + ramInsns + (long)sa1.insns.size();
+    r.functions = (int)(parts.size() + sa1Parts.size());
     r.ramPieces = (int)ana.ram.size();
     r.traced = traced;
     return r;

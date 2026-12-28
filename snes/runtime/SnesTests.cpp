@@ -35,6 +35,7 @@
 extern const SnesEngine::BankFn kSnesBanks[256];
 extern const unsigned long kSnesTranslated;
 extern const SnesEngine::RamNative kSnesRam;
+extern const SNESSA1::CodeFn kSnesSa1Banks[256];
 extern const char kGameTitle[];
 extern const char kRomSha256[];
 extern const unsigned long kEmbeddedRomSize;
@@ -88,7 +89,7 @@ static std::string dataDirectory()
 
 static void writeCodeRecord(const std::string& path, SnesEngine& engine)
 {
-    if (path.empty() || !engine.codeRecordChanged) return;
+    if (path.empty() || !(engine.codeRecordChanged || engine.cartridge().sa1Chip().codeRecordChanged)) return;
     CodeLog log(path, false);
     log.attach(&engine);
     log.save();
@@ -208,6 +209,19 @@ static void printStats(const SnesEngine& engine, double seconds, int frames)
     printf("executed: %llu instructions interpreted (%llu of them in RAM); translated ones are counted "
            "in builds with -DSNES2CPP_STATS\n", (unsigned long long)interp, (unsigned long long)engine.ramSteps);
 #endif
+    const SNESSA1& sa1 = engine.cartridge().sa1Chip();
+    if (engine.cartridge().chip() == SNESCartridge::SA1) {
+        uint64_t sall = sa1.interpretedSteps + sa1.nativeSteps;
+        printf("SA-1: code record: %zu ROM entry point(s) ran interpreted\n", sa1.codeRecord.size());
+#ifdef SNES2CPP_STATS
+        printf("SA-1 executed: %llu instructions, %llu translated (%.2f%%), %llu interpreted\n",
+               (unsigned long long)sall, (unsigned long long)sa1.nativeSteps,
+               sall ? 100.0 * sa1.nativeSteps / sall : 0.0, (unsigned long long)sa1.interpretedSteps);
+#else
+        (void)sall;
+        printf("SA-1 executed: %llu instructions interpreted\n", (unsigned long long)sa1.interpretedSteps);
+#endif
+    }
     if (seconds > 0)
         printf("%d frames in %.0f ms: %.2f ms a frame\n", frames, seconds * 1000, seconds * 1000 / frames);
 }
@@ -294,7 +308,9 @@ int snesHeadlessMain(int argc, char** argv)
 #else
     if (!engine.load(kEmbeddedRom, kEmbeddedRomSize)) { fprintf(stderr, "the built-in ROM didn't load\n"); return 1; }
 #endif
+    engine.setSa1Native(kSnesSa1Banks);
     engine.setNative(interpret ? nullptr : kSnesBanks);
+    engine.trackTiles = interpret;
     engine.setRamNative(&kSnesRam);
 #ifdef SNES2CPP_STANDALONE
     if (interpret) { fprintf(stderr, "a standalone build has no interpreter: --interpret isn't there\n"); return 2; }

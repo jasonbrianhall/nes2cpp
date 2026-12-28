@@ -19,6 +19,7 @@
  */
 
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <set>
 #include <string>
@@ -70,7 +71,13 @@ public:
     // Buttons, player 0/1: bit 15 down = A B Select Start Up Down Left Right X Y L R
     // (SDLInput's order)
     void setButtons(int pad, uint16_t buttons);
-    void setInterpretAll(bool on) { core.setNative(on ? nullptr : banks); }   // (RAM code too)
+    // (RAM code and the SA-1's too; make trace's --interpret notes the
+    // background tiles for make tbl, make fuzz's runs don't)
+    void setInterpretAll(bool on)
+    {
+        core.setNative(on ? nullptr : banks);
+        core.trackTiles = on && !std::getenv("NES2CPP_TRACE");
+    }
 #ifdef SNES2CPP_STANDALONE
     static const bool standalone = true;
 #else

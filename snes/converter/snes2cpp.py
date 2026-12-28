@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""snes2cpp: SNES ROM -> C++ (LoROM, HiROM and ExHiROM; of the enhancement chips, the DSP-1, the S-DD1, the Cx4, the Super FX and the SA-1)
+"""snes2cpp: SNES ROM -> C++ (LoROM, HiROM and ExHiROM; the enhancement chips but the ST018, the Super Game Boy and the Satellaview)
 
     snes2cpp.py game.sfc gen/ [--trace game.trace ...] [--trace-list list.txt]
 
@@ -17,6 +17,12 @@ routine returns with). A routine reached in two states is translated twice.
 Whatever wasn't found (computed jumps that aren't jump tables, code in RAM,
 a state nothing predicted) runs on the WarpSNES 65C816 interpreter in the
 runtime, which logs ROM code it runs so the next build translates it.
+
+An SA-1 cartridge's second 65C816 gets its code translated the same way, in
+functions of its own (gen/SnesSA1Bank<BB>_<n>.cpp, on the SA-1's bus): its
+entry points come from the code records' "A" lines (the console sets its
+vectors at run time, so the first build has none of it), and the walk from
+them is the same as the console's.
 """
 
 import argparse
@@ -58,23 +64,30 @@ class Rom:
         self.title = bytes(c if 0x20 <= c < 0x7F else 0x20 for c in h[:21]).decode().rstrip()
         self.chipset = h[0x16]
         self.fast = bool(h[0x15] & 0x10)
-        self.chip = self.chip_name(self.chipset, self.title, self.mapping, h[0x15], data[self.header - 1])
-        if self.chip not in (None, 'DSP-1', 'S-DD1', 'Cx4', 'Super FX', 'SA-1'):
+        self.chip = self.chip_name(self.chipset, self.title, self.mapping, h[0x15], data[self.header - 1], h[0x17], h[0x1A])
+        if self.chip not in self.SUPPORTED:
             raise SystemExit(f"\"{self.title}\" has {self.chip}: snes2cpp handles ROM-only cartridges "
-                             f"(with or without SRAM), the DSP-1, the S-DD1, the Cx4, the Super FX and the SA-1 so far")
+                             f"(with or without SRAM) and the enhancement chips but the ST018, the Super Game Boy "
+                             f"and the Satellaview")
+        self.spc7110 = self.chip == 'SPC7110'
         self.sdd1 = self.chip == 'S-DD1'
         self.superfx = self.chip == 'Super FX'
         self.sa1 = self.chip == 'SA-1'
 
+    SUPPORTED = (None, 'DSP-1', 'S-DD1', 'Cx4', 'Super FX', 'SA-1', 'DSP-2', 'DSP-3', 'DSP-4', 'ST010', 'ST011',
+                 'SPC7110', 'OBC1', 'S-RTC')
+
     @staticmethod
-    def chip_name(chipset, title, mapping=LOROM, mode=0x20, subtype=None):
-        """Cartridge.cpp's chip test: None (no chip), 'DSP-1', 'S-DD1', or
+    def chip_name(chipset, title, mapping=LOROM, mode=0x20, subtype=None, romsize=0, maker=0):
+        """Cartridge.cpp's chip test: None (no chip), the chip's name, or
         what the other chip is. Chipset bytes $03-$05 are a DSP; nearly all of
-        them the DSP-1, and the few DSP-2/3/4 games go by their title. $43
+        them the DSP-1; the DSP-2/3/4 go by map mode (and maker) or title. $43
         and $45 on a LoROM board with map mode $22 are the S-DD1. $F3 (a custom
         chip) on LoROM with subtype $10 (the byte before the header) is the
         Cx4. $13-$1A on LoROM ($13, $14, $15, $1A) are the Super FX. $32-$35
-        on LoROM with map mode $23 are the SA-1."""
+        on LoROM with map mode $23 are the SA-1. $F5/$F9 with map mode $3A: the
+        SPC7110; $F6 on fast LoROM: the ST010, or the ST011 (ROM size byte
+        $09); $25 on fast LoROM: the OBC1; $55 with map mode $35: the S-RTC."""
         if chipset <= 0x02:
             return None
         if chipset in (0x43, 0x45) and mapping == Rom.LOROM and (mode & ~0x10) == 0x22:
@@ -85,14 +98,25 @@ class Rom:
             return 'Super FX'
         if chipset & 0xF0 == 0x30 and mapping == Rom.LOROM and (mode & ~0x10) == 0x23:
             return 'SA-1'
+        if chipset in (0xF5, 0xF9) and mode == 0x3A:
+            return 'SPC7110'
+        if chipset == 0xF6 and mapping == Rom.LOROM and mode == 0x30:
+            return 'ST011' if romsize == 0x09 else 'ST010'
+        if chipset == 0x25 and mode == 0x30:
+            return 'OBC1'
+        if chipset == 0x55 and mode == 0x35:
+            return 'S-RTC'
+        if chipset == 0xF5 and mode == 0x30:
+            return "an ST018 chip"
         if chipset > 0x05:
             return f"an enhancement chip (chipset byte ${chipset:02X})"
-        if title.startswith("DUNGEON MASTER"):
-            return "a DSP-2 chip"
-        if title.startswith("SD") and len(title) >= 4 and title.endswith("GX"):
-            return "a DSP-3 chip"
-        if "TOP GEAR 3000" in title or "TG3000" in title:
-            return "a DSP-4 chip"
+        if title.startswith("DUNGEON MASTER") or (chipset == 0x05 and mode == 0x20):
+            return 'DSP-2'
+        if (title.startswith("SD") and len(title) >= 4 and title.endswith("GX")) or \
+                (chipset == 0x05 and mode == 0x30 and maker == 0xB2):
+            return 'DSP-3'
+        if "TOP GEAR 3000" in title or "TG3000" in title or (chipset == 0x03 and mode == 0x30):
+            return 'DSP-4'
         return 'DSP-1'
 
     def score(self, at):
@@ -107,7 +131,7 @@ class Rom:
             score += 8
         mode = h[0x15] & ~0x10
         if at == 0x7FC0 and mode in (0x20, 0x22, 0x23): score += 4   # ($22: the S-DD1, $23: the SA-1)
-        if at == 0xFFC0 and mode == 0x21: score += 4
+        if at == 0xFFC0 and mode in (0x21, 0x2A): score += 4   # ($2A: the SPC7110)
         if at == 0x40FFC0 and mode == 0x25: score += 4
         reset = h[0x3C] | (h[0x3D] << 8)
         score += 2 if reset >= 0x8000 else -4
@@ -161,6 +185,18 @@ class Rom:
                 return None
             else:
                 off = ((bank & 0x80) << 14) | ((bank & 0x3F) << 15) | (a & 0x7FFF)
+        elif self.spc7110:
+            # Cartridge.cpp's SPC7110 map: the program (the file's first 1 MB)
+            # at $00-$0F/$80-$8F:$8000-$FFFF and $C0-$CF; the data ROM the
+            # game sees through its windows isn't code
+            if bank >= 0xC0:
+                if bank >= 0xD0:
+                    return None
+                off = ((bank & 0x0F) << 16) | a
+            elif bank & 0x40 or a < 0x8000 or (bank & 0x3F) >= 0x10:
+                return None
+            else:
+                off = ((bank & 0x0F) << 16) | a
         elif self.superfx:
             # Cartridge.cpp's Super FX map: $00-$3F/$80-$BF:$8000-$FFFF LoROM,
             # $40-$5F/$C0-$DF the ROM in 64 KB banks; the rest isn't ROM
@@ -500,8 +536,14 @@ def fn_name(bank, part):
 class BankFlow:
     """Control flow inside one generated function (part of one bank)"""
 
-    def __init__(self, bank, here):
+    def __init__(self, bank, here, moves=False):
         self.bank, self.here = bank, here     # here: set of (pc, state) in this function
+        # moves: an S-DD1 game, which can move its banks. Then this function
+        # also runs code in a bank the game moved onto this bank's ROM (r.PB
+        # is that bank: SnesEngine::runFrame), so a jump to this bank by
+        # number stays in the function only while this bank is where it
+        # started (Cartridge::codeBank)
+        self.moves = moves
 
     def label(self, pc, st):
         return f"L_{pc:04X}_{st}"
@@ -512,6 +554,9 @@ class BankFlow:
         return f"{{ r.PC = 0x{pc:04x}; return true; }}"
 
     def long(self, bank, pc, st):
+        if bank == self.bank and self.moves:
+            return (f"{{ r.PB = 0x{bank:02x}; if (e.cartridge().codeBank(0x{bank:02x}) == 0x{bank:02x}) "
+                    f"{self.goto(pc, st)} else {{ r.PC = 0x{pc:04x}; return true; }} }}")
         if bank == self.bank:
             return self.goto(pc, st)
         return f"{{ r.PB = 0x{bank:02x}; r.PC = 0x{pc:04x}; return true; }}"
@@ -523,32 +568,49 @@ class BankFlow:
         return "key = s2c::keyOf(r); ran = true; goto dispatch;"
 
     def dispatch_long(self, st):
+        if self.moves:
+            return (f"if (r.PB == 0x{self.bank:02x} && e.cartridge().codeBank(0x{self.bank:02x}) == 0x{self.bank:02x}) "
+                    f"{{ {self.dispatch(st)} }} return true;")
         return f"if (r.PB == 0x{self.bank:02x}) {{ {self.dispatch(st)} }} return true;"
 
     def leave(self):
         return "return true;"
 
 
-def write_part(path, rom, bank, part, lo, hi, insns):
-    head = [f"// Generated by snes/converter/snes2cpp.py from \"{rom.title}\": bank ${bank:02X}, "
+def sa1_fn_name(bank, part):
+    return f"sa1Bank{bank:02X}_{part}"
+
+
+def write_part(path, rom, bank, part, lo, hi, insns, sa1=False):
+    head = [f"// Generated by snes/converter/snes2cpp.py from \"{rom.title}\": "
+            f"{'the SA-1' + chr(39) + 's code in ' if sa1 else ''}bank ${bank:02X}, "
             f"${lo:04X}-${hi:04X}, {len(insns)} instructions",
             "// (states: mx/mX/Mx/MX = native mode, capital = that flag set (8 bits); E = emulation mode)",
             "",
             *OPT_LINES,
+            *(["#define SNES2CPP_SA1_CODE"] if sa1 else []),
             '#include "SnesGen.hpp"',
             ""]
+    name = sa1_fn_name(bank, part) if sa1 else fn_name(bank, part)
     with open(path, 'w') as f:
-        f.write("\n".join(head + function_lines(fn_name(bank, part), bank, insns)) + "\n")
+        f.write("\n".join(head + function_lines(name, bank, insns, sa1, moves=rom.sdd1 and not sa1)) + "\n")
 
 
-def function_lines(name, bank, insns):
+def function_lines(name, bank, insns, sa1=False, moves=False):
     here = {(i.addr & 0xFFFF, i.state) for i in insns}
-    flow = BankFlow(bank, here)
+    flow = BankFlow(bank, here, moves)
     order = sorted(insns, key=lambda i: (i.state, i.addr))
-    out = [f"bool {name}(SnesEngine& e, uint32_t key)",
-           "{",
-           "    CPU65816::Regs& r = e.regs();",
-           "    SNESBus& bus = e.bus;",
+    if sa1:
+        start = [f"bool {name}(SNESSA1& bus, uint32_t key)",
+                 "{",
+                 "    SNESSA1& e = bus;",
+                 "    CPU65816Regs& r = bus.codeRegs();"]
+    else:
+        start = [f"bool {name}(SnesEngine& e, uint32_t key)",
+                 "{",
+                 "    CPU65816::Regs& r = e.regs();",
+                 "    SNESBus& bus = e.bus;"]
+    out = start + [
            "    bool ran = false;",
            "    uint32_t a = 0, p = 0, t = 0;",
            "    uint16_t v = 0;",
@@ -600,10 +662,11 @@ def split_bank(insns):
     return parts
 
 
-def write_all(rom, ana, outdir):
+def write_all(rom, ana, outdir, sa1):
     os.makedirs(outdir, exist_ok=True)
     for name in os.listdir(outdir):
-        if (name.startswith('SnesBank') or name.startswith('SnesRam')) and name.endswith('.cpp'):
+        if (name.startswith('SnesBank') or name.startswith('SnesRam') or name.startswith('SnesSA1Bank')) \
+                and name.endswith('.cpp'):
             os.remove(os.path.join(outdir, name))
     by_bank = {}
     for ins in ana.insns.values():
@@ -643,11 +706,53 @@ def write_all(rom, ana, outdir):
     for i in range(0, 256, 8):
         out.append("    " + ", ".join(table[i:i + 8]) + ",")
     out.append("};")
-    out.append(f"extern const unsigned long kSnesTranslated = {len(ana.insns) + sum(len(r.insns) for r in ana.ram)}UL;")
+    out.append(f"extern const unsigned long kSnesTranslated = "
+               f"{len(ana.insns) + sum(len(r.insns) for r in ana.ram) + len(sa1.insns)}UL;")
     out += write_ram(rom, ana, outdir)
+    out += write_sa1(rom, sa1, outdir, parts)
     with open(os.path.join(outdir, "SnesGame.cpp"), 'w') as f:
         f.write("\n".join(out) + "\n")
     return parts
+
+
+def write_sa1(rom, sa1, outdir, parts):
+    """The SA-1's code: its functions (gen/SnesSA1Bank<BB>_<n>.cpp) and the
+    table SNESSA1::run finds them by (kSnesSa1Banks; all null for other
+    cartridges). Adds to parts; returns SnesGame.cpp's lines."""
+    by_bank = {}
+    for ins in sa1.insns.values():
+        by_bank.setdefault(ins.addr >> 16, []).append(ins)
+    mine = {}
+    for bank in sorted(by_bank):
+        for n, (lo, hi, insns) in enumerate(split_bank(by_bank[bank])):
+            mine[(bank, n)] = (lo, hi)
+            parts[('A', bank, n)] = (lo, hi)
+            write_part(os.path.join(outdir, f"SnesSA1Bank{bank:02X}_{n}.cpp"), rom, bank, n, lo, hi, insns, True)
+    out = [""]
+    for (bank, part) in sorted(mine):
+        out.append(f"bool {sa1_fn_name(bank, part)}(SNESSA1& e, uint32_t key);")
+    out.append("namespace")
+    out.append("{")
+    banks = sorted(by_bank)
+    for bank in banks:
+        fns = [(p, mine[(b, p)]) for (b, p) in sorted(mine) if b == bank]
+        out.append(f"bool sa1Bank{bank:02X}(SNESSA1& e, uint32_t key)")
+        out.append("{")
+        out.append("    uint32_t pc = key >> 3;")
+        out.append("    (void)pc;")
+        for p, (lo, hi) in fns[:-1]:
+            out.append(f"    if (pc <= 0x{hi:04x}) return {sa1_fn_name(bank, p)}(e, key);")
+        out.append(f"    return {sa1_fn_name(bank, fns[-1][0])}(e, key);")
+        out.append("}")
+    out.append("}")
+    table = ["nullptr"] * 256
+    for bank in banks:
+        table[bank] = f"sa1Bank{bank:02X}"
+    out.append("extern const SNESSA1::CodeFn kSnesSa1Banks[256] = {")
+    for i in range(0, 256, 8):
+        out.append("    " + ", ".join(table[i:i + 8]) + ",")
+    out.append("};")
+    return out
 
 
 # ---------------------------------------------------------------- code in RAM
@@ -741,9 +846,10 @@ def write_ram(rom, ana, outdir):
 
 
 # ---------------------------------------------------------------- code records
-def read_trace(path, rom, ana):
+def read_trace(path, rom, ana, sa1=None):
     """Lines "BBAAAA S" (S: mx, mX, Mx, MX or E): ROM code the game ran
-    interpreted; "# rom sha256 HEX" says which ROM it was made with"""
+    interpreted ("A BBAAAA S": the SA-1's, seeds for sa1); "# rom sha256
+    HEX" says which ROM it was made with"""
     n = 0
     with open(path) as f:
         for line in f:
@@ -757,6 +863,16 @@ def read_trace(path, rom, ana):
                 continue            # (D: ROM data the game read, for standalone builds: sfc2cpp.py)
             if line.startswith('R '):
                 if read_ram_line(line, ana):
+                    n += 1
+                continue
+            if line.startswith('A '):
+                parts = line.split()
+                try:
+                    addr, st = int(parts[1], 16), parse_state(parts[2])
+                except (ValueError, IndexError):
+                    continue
+                if sa1 is not None:
+                    sa1.seed(addr, st)
                     n += 1
                 continue
             parts = line.split()
@@ -804,24 +920,35 @@ def main():
         if t >= 0x8000 or rom.mapping != Rom.LOROM:
             for s in range(4):
                 ana.seed(t, s)
+    # (the SA-1's code: only what the code records have, for an SA-1 cartridge)
+    sa1 = Analysis(rom)
     traced = 0
     for t in args.trace + read_trace_list(args.trace_list):
         if os.path.exists(t):
-            traced += read_trace(t, rom, ana)
+            traced += read_trace(t, rom, ana, sa1 if rom.chip == 'SA-1' else None)
     ana.solve()
-    parts = write_all(rom, ana, args.outdir)
+    sa1.solve()
+    parts = write_all(rom, ana, args.outdir, sa1)
     per_state = [0] * 5
     for ins in ana.insns.values():
         per_state[ins.state] += 1
-    banks = sorted({b for b, _ in parts})
-    print(f"wrote {len(ana.insns)} instructions in {len(parts)} function(s), banks "
+    banks = sorted({k[0] for k in parts if len(k) == 2})
+    console = [k for k in parts if len(k) == 2]
+    print(f"wrote {len(ana.insns)} instructions in {len(console)} function(s), banks "
           + " ".join(f"${b:02X}" for b in banks))
     print("  by state: " + ", ".join(f"{state_name(s)} {per_state[s]}" for s in range(5) if per_state[s]))
     print(f"  {ana.tables} jump table(s) and {ana.inline_tables} table(s) after jump-engine calls guessed, "
           f"{len(ana.call_sites)} call(s)")
     if ana.ram:
         print(f"  {len(ana.ram)} piece(s) of code in RAM, {sum(len(r.insns) for r in ana.ram)} instructions")
-    for note in ana.notes:
+    if rom.chip == 'SA-1':
+        sa1_banks = sorted({k[1] for k in parts if len(k) == 3})
+        if sa1.insns:
+            print(f"  the SA-1's code: {len(sa1.insns)} instructions in {len(parts) - len(console)} function(s), "
+                  f"banks " + " ".join(f"${b:02X}" for b in sa1_banks))
+        else:
+            print("  the SA-1's code: none in the code records yet (it runs on the interpreter and is logged)")
+    for note in ana.notes + sa1.notes:
         print("  " + note)
     if traced:
         print(f"  {traced} entry point(s) from code records")

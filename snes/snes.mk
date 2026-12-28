@@ -12,6 +12,8 @@
 #                                     sessions on, to reach more code (see below)
 #   make ROM=game.sfc SNES_OPT=2      optimize the generated code harder (slower build)
 #   make ROM=game.sfc STANDALONE=1    no ROM and no interpreter in the program (see below)
+#   make asm ROM=game.sfc             ca65 source from the ROM and its code records (see below)
+#   make tbl ROM=game.sfc             a draft table file for the game's text
 #
 # snes/converter/snes2cpp.py finds the 65C816 code and writes one C++ function per
 # part of each bank (gen/SnesBank*.cpp); the runtime in snes/runtime is WarpSNES's
@@ -218,10 +220,34 @@ dos-run: dos
 	printf '[cpu]\ncore=dynamic\ncycles=max\n[dosbox]\nmachine=svga_s3\nmemsize=64\n[sblaster]\nsbtype=sb16\n[autoexec]\nmount c "$(abspath $(OUT)/dos/run)"\nc:\nSET BLASTER=A220 I7 D1 H5 T6\n$(DOS_NAME).EXE\n' > $(OUT)/dos/dosbox.conf
 	dosbox -conf $(OUT)/dos/dosbox.conf
 
-# ---------------------------------------------------------------- not for SNES games (yet)
-asm tbl:
-	@echo "make $@ is for NES games only so far; SNES games build with make, make windows, make dos and make trace"
-	@exit 1
+# ---------------------------------------------------------------- back to assembly
+# As for NES games: ca65 source from the ROM and its code records,
+# build/<game>/<game>.s and .cfg (snes/tools/snes2asm.py), which ca65 and ld65
+# turn back into the ROM byte for byte. The code is what the converter finds
+# and translates (the SA-1's too); the rest is .byte data, marked where the
+# records saw the game read it. ASM_OUT=path.s to put it elsewhere,
+# ASMFLAGS="--no-bytes" for a listing without the data, "--verify" to check it
+# rebuilds the ROM (without ca65). game.tbl next to the ROM (or TBL=file)
+# shows text in the data.
+#   make asm ROM=game.sfc
+#   make tbl ROM=game.sfc             draft table file from what make trace saw on the screen
+ASM_OUT  ?= $(OUT)/$(GAME).s
+TBL      ?= $(wildcard $(basename $(ROM)).tbl)
+asm: check-rom $(PLAY_LIST)
+	@mkdir -p $(dir $(ASM_OUT))
+	@test -n "$(wildcard $(TRACE))" || test -s $(PLAY_LIST) || \
+	    echo "no code record yet: only code reachable from the vectors is found. Play the game (or make trace ROM=$(ROM)) first."
+	$(PYTHON) snes/tools/snes2asm.py $(ROM) $(ASM_OUT) $(foreach t,$(wildcard $(TRACE)),--trace $(t)) \
+	    --trace-list $(PLAY_LIST) $(if $(TBL),--tbl $(call sq,$(TBL))) $(ASMFLAGS)
+	@echo "rebuild it: cd $(dir $(ASM_OUT)) && ca65 $(notdir $(ASM_OUT)) -o $(notdir $(basename $(ASM_OUT))).o && ld65 -C $(notdir $(basename $(ASM_OUT))).cfg $(notdir $(basename $(ASM_OUT))).o -o rebuilt.sfc"
+
+# Draft table file for text: every background tile make trace saw on the
+# screen, with its picture; fill in the characters and save it as game.tbl
+tbl: check-rom $(PLAY_LIST)
+	@mkdir -p $(OUT)
+	$(PYTHON) snes/tools/snes2asm.py $(ROM) --make-tbl $(OUT)/$(GAME).tbl.draft \
+	    $(foreach t,$(wildcard $(TRACE)),--trace $(t)) --trace-list $(PLAY_LIST)
+	@echo "fill in the characters in $(OUT)/$(GAME).tbl.draft and save it next to the ROM as $(basename $(ROM)).tbl"
 
 builder builder-cli:
 	@$(MAKE) --no-print-directory $@ ROM=
