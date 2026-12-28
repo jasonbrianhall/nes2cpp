@@ -14,6 +14,23 @@
 namespace nes2cpp
 {
 
+uint64_t availableMemory()
+{
+#ifdef _WIN32
+    MEMORYSTATUSEX m;
+    m.dwLength = sizeof(m);
+    return GlobalMemoryStatusEx(&m) ? (uint64_t)m.ullAvailPhys : 0;
+#else
+    std::ifstream f("/proc/meminfo");
+    std::string key;
+    uint64_t kb = 0;
+    std::string unit;
+    while (f >> key >> kb >> unit)
+        if (key == "MemAvailable:") return kb * 1024;
+    return 0;
+#endif
+}
+
 bool readFile(const std::string& path, std::vector<uint8_t>& data)
 {
     std::ifstream f(toPath(path), std::ios::binary);

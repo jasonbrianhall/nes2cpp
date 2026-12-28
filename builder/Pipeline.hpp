@@ -38,7 +38,7 @@ struct BuildOptions
     // Record every play session as a movie (<config>/<name>-sessions/), as
     // starting points for tools/fuzz.py. Off: only --record records
     bool recordSessions = false;
-    int jobs = 0;                     // parallel compiles (0: number of CPUs)
+    int jobs = 0;                     // parallel compiles (0: number of CPUs, fewer if memory is short)
 };
 
 struct Toolchain

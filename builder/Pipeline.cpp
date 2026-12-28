@@ -661,6 +661,38 @@ std::string defaultOutput(const BuildOptions& o)
     return joinPath(dirName(o.rom), name);
 }
 
+// ------------------------------------------------------------------ parallel compiles
+// Memory one g++ may take on a translated bank (1200 instructions): about 300 MB
+// with GCC 13; this leaves room for newer compilers and bigger code
+const uint64_t kMemoryPerCompile = 1024ull << 20;
+
+// How many compiles to run at once: one per CPU thread, but no more than the
+// free memory holds (a CPU with many threads and 16 GB of memory ran out)
+static unsigned compileJobs(int requested, uint64_t& freeMemory)
+{
+    freeMemory = availableMemory();
+    if (requested > 0) return (unsigned)requested;
+    unsigned jobs = std::max(1u, std::thread::hardware_concurrency());
+    if (freeMemory > 0) jobs = (unsigned)std::max<uint64_t>(1, std::min<uint64_t>(jobs, freeMemory / kMemoryPerCompile));
+    return jobs;
+}
+
+static std::string memoryNote(uint64_t freeMemory)
+{
+    return freeMemory ? format(" (%.1f GB of memory free)", freeMemory / 1073741824.0) : std::string();
+}
+
+// The compiler's output when it ran out of memory (GCC: "out of memory
+// allocating ...", "virtual memory exhausted"; the driver when the system
+// killed cc1plus: "Killed signal terminated program")
+static bool outOfMemory(const std::string& out)
+{
+    for (const char* s : {"out of memory", "virtual memory exhausted", "Cannot allocate memory", "Killed signal terminated",
+                          "std::bad_alloc", "not enough memory", "insufficient memory"})
+        if (out.find(s) != std::string::npos) return true;
+    return false;
+}
+
 // ------------------------------------------------------------------ toolchain
 static bool findRepo(const std::string& exeDir, std::string& repo)
 {
@@ -1087,9 +1119,14 @@ struct Builder
 
         if (o.lto)
         {
-            log(format("Compiling %lu files with link-time optimization (this takes a while)\n", (unsigned long)sources.size()));
+            // -flto alone runs one link-time job per CPU thread: as many as the
+            // memory holds (the same code either way)
+            uint64_t freeMemory = 0;
+            unsigned jobs = compileJobs(o.jobs, freeMemory);
+            log(format("Compiling %lu files with link-time optimization (this takes a while), %u job(s) at a time%s\n",
+                       (unsigned long)sources.size(), jobs, memoryNote(freeMemory).c_str()));
             std::vector<std::string> cmd = tc.cxx;
-            cmd.insert(cmd.end(), flags.begin(), flags.end());
+            for (const std::string& f : flags) cmd.push_back(f == "-flto" ? format("-flto=%u", jobs) : f);
             cmd.insert(cmd.end(), tc.cflags.begin(), tc.cflags.end());
             cmd.insert(cmd.end(), incFlags.begin(), incFlags.end());
             for (auto& s : sources) cmd.push_back(toolPath(s));
@@ -1282,20 +1319,28 @@ struct Builder
         }
         result.cached = (int)(sources.size() - todo.size());
         result.compiled = (int)todo.size();
-        log(format("Compiling %lu of %lu files (%d unchanged since an earlier build)\n", (unsigned long)todo.size(), (unsigned long)sources.size(),
-                   result.cached));
+        uint64_t freeMemory = 0;
+        unsigned jobs = compileJobs(o.jobs, freeMemory);
+        jobs = std::min<unsigned>(jobs, std::max<size_t>(1, todo.size()));
+        log(format("Compiling %lu of %lu files (%d unchanged since an earlier build), %u at a time%s\n",
+                   (unsigned long)todo.size(), (unsigned long)sources.size(), result.cached, jobs,
+                   memoryNote(freeMemory).c_str()));
 
         std::atomic<size_t> nextJob(0), done(0);
-        std::atomic<bool> failed(false);
+        std::atomic<bool> failed(false), memoryShort(false);
         std::mutex logMutex;
         std::string firstError;
-        unsigned jobs = o.jobs > 0 ? (unsigned)o.jobs : std::max(1u, std::thread::hardware_concurrency());
-        jobs = std::min<unsigned>(jobs, std::max<size_t>(1, todo.size()));
+        std::vector<size_t> queue(todo.size());
+        for (size_t k = 0; k < queue.size(); k++) queue[k] = k;
+        // compiles that ran out of memory while others ran: compiled again, one at a time
+        std::vector<size_t> again;
         auto worker = [&]() {
             for (;;)
             {
-                size_t k = nextJob++;
-                if (k >= todo.size() || failed || cancelled()) return;
+                if (memoryShort) return;   // (the rest waits for one at a time)
+                size_t q = nextJob++;
+                if (q >= queue.size() || failed || cancelled()) return;
+                size_t k = queue[q];
                 const Job& job = todo[k];
                 std::string tmp = job.obj + format(".%lu.tmp", (unsigned long)k);
                 std::vector<std::string> cmd = tc.cxx;
@@ -1312,6 +1357,14 @@ struct Builder
                 if (rc == 0) fs::rename(toPath(tmp), toPath(job.obj), ec);
                 else fs::remove(toPath(tmp), ec);
                 std::lock_guard<std::mutex> lock(logMutex);
+                if (rc != 0 && jobs > 1 && outOfMemory(out))
+                {
+                    if (!memoryShort)
+                        log("  out of memory with " + format("%u", jobs) + " compiles at once: the rest one at a time\n");
+                    memoryShort = true;
+                    again.push_back(k);
+                    continue;
+                }
                 size_t n = ++done;
                 log(format("  [%lu/%lu] %s %s\n", (unsigned long)n, (unsigned long)todo.size(), rc == 0 && !ec ? "compiled" : "FAILED",
                            baseName(job.src).c_str()));
@@ -1327,6 +1380,16 @@ struct Builder
         std::vector<std::thread> threads;
         for (unsigned t = 0; t < jobs; t++) threads.emplace_back(worker);
         for (auto& t : threads) t.join();
+        if (memoryShort && !failed && !cancelled())
+        {
+            for (size_t q = nextJob; q < queue.size(); q++) again.push_back(queue[q]);
+            std::sort(again.begin(), again.end());
+            queue = again;
+            nextJob = 0;
+            jobs = 1;
+            memoryShort = false;
+            worker();
+        }
         if (failed) return fail(firstError);
         if (cancelled()) return fail("cancelled");
         pruneCache(cache, std::set<std::string>(objects.begin(), objects.end()));

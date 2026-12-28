@@ -48,6 +48,9 @@ std::string format(const char* fmt, ...)
 #endif
     ;
 
+// physical memory free for new programs, in bytes (0: can't tell)
+uint64_t availableMemory();
+
 std::string sha1Hex(const void* data, size_t size);
 inline std::string sha1Hex(const std::string& s) { return sha1Hex(s.data(), s.size()); }
 
