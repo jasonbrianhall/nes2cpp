@@ -92,6 +92,7 @@ int snesHeadlessMain(int argc, char** argv);   // SnesTests.cpp: --headless runs
 #include "SimpleINI.hpp"
 #ifndef __DJGPP__
 #include "XBRZScaler.hpp"
+#include "CrtMask.hpp"
 #endif
 
 // rom_data.cpp (generated from the ROM at build time)
@@ -771,11 +772,19 @@ public:
     // fills the (resizable) window
     enum { SCALE_FIT, SCALE_INTEGER, SCALE_STRETCH, SCALE_COUNT };
     enum { SMOOTH_NEAREST, SMOOTH_SHARP, SMOOTH_LINEAR, SMOOTH_COUNT };
-    enum { FILTER_NONE, FILTER_XBRZ2, FILTER_XBRZ3, FILTER_XBRZ4, FILTER_COUNT };
+    enum { FILTER_NONE, FILTER_XBRZ2, FILTER_XBRZ3, FILTER_XBRZ4, FILTER_SCANLINES, FILTER_CRT, FILTER_COUNT };
     int scaleMode = SCALE_FIT, smoothing = SMOOTH_SHARP, filterMode = FILTER_NONE;
     SDL_Texture* prescaleTex = nullptr;  // sharp bilinear: whole-number nearest prescale
     int prescaleW = 0, prescaleH = 0;
     std::vector<uint32_t> filterBuffer;
+    // Scanlines and CRT (see CrtMask.hpp): the mask, and what it was made for
+    SDL_Texture* crtMaskTex = nullptr;
+    int crtMaskW = 0, crtMaskH = 0;
+    int crtMaskFor[5] = {-1, -1, -1, -1, -1};   // w, h, lines, nearest, look
+    bool crtMaskLost = false;                   // the renderer lost what textures held
+    std::vector<uint32_t> crtMaskBuffer;
+    // xBRZ's scale (texture pixels per picture pixel), 1 for the other filters
+    int xbrzFactor() const { return filterMode >= FILTER_XBRZ2 && filterMode <= FILTER_XBRZ4 ? filterMode + 1 : 1; }
 #endif
 
     FrontEnd(Engine& e, const std::string& cfg, const std::string& oldCfg,
@@ -1093,7 +1102,7 @@ public:
 #ifndef __DJGPP__
         static const char* const scaleNames[] = {"Fit", "Integer", "Stretch"};
         static const char* const smoothNames[] = {"Nearest", "Sharp bilinear", "Bilinear"};
-        static const char* const filterNames[] = {"None", "xBRZ 2x", "xBRZ 3x", "xBRZ 4x"};
+        static const char* const filterNames[] = {"None", "xBRZ 2x", "xBRZ 3x", "xBRZ 4x", "Scanlines", "CRT"};
 #endif
         static const char* const overscanNames[] = {"Off", "Top/bottom", "All edges"};
         switch (which)
@@ -1181,6 +1190,25 @@ public:
         return t != nullptr;
     }
     std::string videoError() override { const char* e = SDL_GetError(); return e ? e : ""; }
+
+    // Video > Filter "Scanlines" and "CRT": the mask over the picture just
+    // drawn into dst (see CrtMask.hpp)
+    void drawCrtMask(crt::Look look, const SDL_Rect& dst)
+    {
+        int key[5] = {dst.w, dst.h, visH(), smoothing == SMOOTH_NEAREST, (int)look};
+        if (crtMaskLost || !crtMaskTex || std::memcmp(key, crtMaskFor, sizeof(key)) != 0)
+        {
+            int mw, mh;
+            crt::mask(crtMaskBuffer, &mw, &mh, dst.w, dst.h, visH(), key[3] != 0, look);
+            if (!sizeTexture(crtMaskTex, crtMaskW, crtMaskH, mw, mh, SDL_TEXTUREACCESS_STATIC)) return;
+            SDL_UpdateTexture(crtMaskTex, nullptr, crtMaskBuffer.data(), mw * (int)sizeof(uint32_t));
+            std::memcpy(crtMaskFor, key, sizeof(key));
+            crtMaskLost = false;
+        }
+        SDL_SetTextureBlendMode(crtMaskTex, SDL_BLENDMODE_MOD);
+        SDL_SetTextureScaleMode(crtMaskTex, SDL_ScaleModeNearest);
+        SDL_RenderCopy(renderer, crtMaskTex, nullptr, &dst);
+    }
 #endif
 
     // ---- battery RAM (.sav)
@@ -1573,6 +1601,10 @@ public:
             else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
                 windowFocus(true);
             break;
+        case SDL_RENDER_TARGETS_RESET:
+        case SDL_RENDER_DEVICE_RESET:
+            crtMaskLost = true;   // the Scanlines/CRT mask is made again
+            break;
 #endif
 #endif
         case SDL_KEYDOWN:
@@ -1917,14 +1949,24 @@ public:
         SDL_GetRendererOutputSize(renderer, &outW, &outH);
         SDL_Rect dst = pictureRect(outW, outH);
 
-        // The game picture, through the filter (xBRZ 2x-4x) if one is chosen
+        // The game picture, through xBRZ (2x-4x) if it is the filter chosen,
+        // or brightened for Scanlines and CRT when the picture is big
+        // enough for them
         const uint32_t* pixels = engine.frameBuffer();
-        int f = filterMode == FILTER_NONE ? 1 : filterMode + 1;
+        int f = xbrzFactor();
         int tw = 256 * f, th = 240 * f;
+        bool crtOn = (filterMode == FILTER_SCANLINES || filterMode == FILTER_CRT) && crt::fits(dst.h, visH());
+        crt::Look look = filterMode == FILTER_CRT ? crt::CRT : crt::SCANLINES;
         if (f > 1)
         {
             filterBuffer.resize((size_t)tw * th);
             xbrzStyleScale(f, pixels, filterBuffer.data(), 256, 240);
+            pixels = filterBuffer.data();
+        }
+        else if (crtOn)
+        {
+            filterBuffer.resize((size_t)tw * th);
+            crt::brighten(pixels, filterBuffer.data(), filterBuffer.size(), look);
             pixels = filterBuffer.data();
         }
         if (!sizeTexture(texture, textureW, textureH, tw, th, SDL_TEXTUREACCESS_STREAMING)) return;
@@ -1960,6 +2002,7 @@ public:
         }
         SDL_SetTextureScaleMode(src, how);
         SDL_RenderCopy(renderer, src, &shown, &dst);
+        if (crtOn) drawCrtMask(look, dst);
 
         // Menus and crosshair over it, sharp
         if (overlay)
@@ -2534,6 +2577,7 @@ int main(int argc, char** argv)
 #ifndef __DJGPP__
     if (fe.overlayTex) SDL_DestroyTexture(fe.overlayTex);
     if (fe.prescaleTex) SDL_DestroyTexture(fe.prescaleTex);
+    if (fe.crtMaskTex) SDL_DestroyTexture(fe.crtMaskTex);
     if (fe.texture) SDL_DestroyTexture(fe.texture);
     SDL_DestroyRenderer(fe.renderer);
 #endif
