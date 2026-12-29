@@ -1,4 +1,5 @@
 #include "SPCBus.hpp"
+#include "SnesStats.hpp"
 #include <cstring>
 
 // The boot ROM at $FFC0: clears page 0, says it's ready ($AA $BB on ports
@@ -27,6 +28,7 @@ void SPCBus::reset()
 
 void SPCBus::dspSample()
 {
+    SnesStats::Scope stats(SnesStats::APU_DSP);
     int16_t l, r;
     dsp.sample(l, r);
     if (sampleCount == SAMPLE_CAP) return;     // not collected: drop

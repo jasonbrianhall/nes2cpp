@@ -1,4 +1,5 @@
 #include "Cartridge.hpp"
+#include "SnesStats.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
@@ -364,7 +365,10 @@ uint8_t SNESCartridge::read(uint32_t addr, bool& mapped) const
         if (b >= 0x60 && a < 0x8000) { mapped = false; return 0; }
     }
     if (chipType == SPC7110) {
-        if (bank == 0x50) return spc7110.ioRead(0x4800);   // (the decompressed data, all of the bank)
+        if (bank == 0x50) {               // (the decompressed data, all of the bank)
+            SnesStats::Scope stats(SnesStats::CHIP);
+            return spc7110.ioRead(0x4800);
+        }
         if (bank == 0x58) return 0;
         if (!(bank & 0x40) && a >= 0x6000 && a < 0x8000) {
             if (!spc7110.ramEnabled() || !gameRAM()) return 0;
@@ -416,6 +420,7 @@ uint8_t SNESCartridge::read(uint32_t addr, bool& mapped) const
         // for a DMA; $00-$3F/$80-$BF:$8000-$FFFF: the first 2 MB
         if (bank >= 0xC0) {
             uint8_t v;
+            SnesStats::Scope stats(SnesStats::CHIP);
             if (sdd1.decompressedRead(addr, v)) { lastRom = -1; return v; }
             return romAt(sdd1.bankedOffset(addr));
         }
@@ -450,10 +455,14 @@ void SNESCartridge::write(uint32_t addr, uint8_t value)
     uint8_t bank = addr >> 16;
     uint16_t a = addr & 0xFFFF;
     if (chipType == DSP1 && (bank & 0x7F) >= dspBanks && (bank & 0x7F) <= dspBanksEnd && a >= dspFrom && a <= dspTo) {
-        if (a < dspStatus) dsp1.writeDR(value);
+        if (a < dspStatus) { SnesStats::Scope stats(SnesStats::CHIP); dsp1.writeDR(value); }
         return;
     }
-    if (chipType == CX4 && !(bank & 0x40) && a >= 0x6000 && a < 0x8000) { cx4.write(a, value); return; }
+    if (chipType == CX4 && !(bank & 0x40) && a >= 0x6000 && a < 0x8000) {
+        SnesStats::Scope stats(SnesStats::CHIP);
+        cx4.write(a, value);
+        return;
+    }
     if (chipType >= DSP2 && chipType <= DSP4 && (bank & 0x7F) >= dspBanks && (bank & 0x7F) <= dspBanksEnd && a >= dspFrom) {
         if (a < dspStatus) necdsp.writeDR(value);
         return;

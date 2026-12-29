@@ -76,6 +76,7 @@ unsigned _stklen = 1024 * 1024;
 #ifdef SNES2CPP
 // SNES games (snes2cpp): the same front end around SnesEngine (SnesHost.hpp)
 #include "SnesHost.hpp"
+#include "SnesStats.hpp"
 extern const SnesEngine::BankFn kSnesBanks[256];
 extern const unsigned long kSnesTranslated;
 extern const SnesEngine::RamNative kSnesRam;
@@ -700,6 +701,12 @@ public:
     int framesSkipped = 0;                // in a row, up to the frame just run
     uint32_t lrHeldSince = 0;             // 0: not held
     bool lrArmed = true;                  // (let go of L+R before it can open again)
+    // Performance statistics (F10, Help > Statistics): off at every start;
+    // on, a few lines in the corner, new each second, and the same numbers
+    // added to snesstat.txt next to the save states
+    bool statsOn = false;
+    FILE* statsLog = nullptr;
+    uint32_t statsShownAt = 0;
 #endif
     bool rewindMenuPressed = false, rewindQuickPressed = false;   // seen as events (quick taps)
     // Battery RAM: what's in the .sav file now, and when it was last compared
@@ -899,6 +906,41 @@ public:
         framesSkipped = skip ? framesSkipped + 1 : 0;
         engine.setSkipDraw(skip);
         return skip;
+    }
+    int statsShown() override { return statsOn ? 1 : 0; }
+    void toggleStats() override
+    {
+        statsOn = !statsOn;
+        if (statsOn) {
+#ifdef __DJGPP__
+            // (SDL's clock: the TSC where the CPU has one, which keeps
+            // running under vmdos; uclock() otherwise)
+            SnesStats::setClock([]() { return (uint64_t)SDL_GetPerformanceCounter(); },
+                                (uint64_t)SDL_GetPerformanceFrequency());
+#endif
+            SnesStats::enable(true);
+            SnesStats::report();          // (from now)
+            statsShownAt = SDL_GetTicks();
+            gui.setStatsLines({ "Measuring..." });
+            statsLog = std::fopen((dataDir + "snesstat.txt").c_str(), "a");
+            if (statsLog) { std::fprintf(statsLog, "# %s\n", name.c_str()); std::fflush(statsLog); }
+        } else {
+            SnesStats::enable(false);
+            gui.setStatsLines({});
+            if (statsLog) std::fclose(statsLog);
+            statsLog = nullptr;
+        }
+    }
+    // Each second: the numbers since the last time, on the screen and in the log
+    void updateStats()
+    {
+        uint32_t now = SDL_GetTicks();
+        if (!statsOn || now - statsShownAt < 1000) return;
+        statsShownAt = now;
+        SnesStats::Report r = SnesStats::report();
+        if (!r.frames) return;            // (paused or in the menus: keep the last numbers)
+        gui.setStatsLines(SnesStats::screenLines(r, engine.framesPerSecond()));
+        if (statsLog) { std::fprintf(statsLog, "%s\n", SnesStats::logLine(r).c_str()); std::fflush(statsLog); }
     }
     bool lrRewind() override { return lrRewindOn; }
     void setLrRewind(bool on) override
@@ -1538,6 +1580,9 @@ public:
             return;
         }
         if (alt && sc == SDL_SCANCODE_X) { quitRequested = true; return; }
+#ifdef SNES2CPP
+        if (sc == SDL_SCANCODE_F10 && !ctrl && !alt) { toggleStats(); return; }
+#endif
         if (sc == SDL_SCANCODE_ESCAPE) { gui.open(); return; }
         if (ctrl && sc == SDL_SCANCODE_R) { resetGame(); return; }
         if (ctrl && sc == SDL_SCANCODE_P) { isPaused = !isPaused; return; }
@@ -2377,6 +2422,9 @@ int main(int argc, char** argv)
         fe.saveTrace(false);
         fe.pumpEvents();
         fe.checkRequests();
+#ifdef SNES2CPP
+        fe.updateStats();
+#endif
 
         // Menus open or paused: the game waits here (inside its frame)
         if (fe.waiting())
@@ -2385,6 +2433,9 @@ int main(int argc, char** argv)
             {
                 fe.updateZapper(false);
                 fe.present();
+#ifdef SNES2CPP
+                SnesStats::Scope idle(SnesStats::IDLE);
+#endif
                 SDL_Delay(16);
                 fe.pumpEvents();
                 fe.checkRequests();
@@ -2477,6 +2528,9 @@ int main(int argc, char** argv)
             nextFrame += ff ? frameSeconds / fe.ffSpeed : frameSeconds * slow;
             now = SDL_GetPerformanceCounter() / frequency;
             behind = now > nextFrame;
+#ifdef SNES2CPP
+            SnesStats::Scope idle(SnesStats::IDLE);   // (waiting for the frame's time, slow motion's too)
+#endif
             // Slow motion: wait a normal frame at a time, keeping the buttons
             // pressed meanwhile for the next frame, so a quick tap isn't missed
             while (slow > 1 && nextFrame - now > frameSeconds)

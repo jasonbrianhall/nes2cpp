@@ -14,6 +14,7 @@
  */
 
 #include <cstdint>
+#include "SnesStats.hpp"
 #include "Cartridge.hpp"
 #include "PPU.hpp"
 #include "APU.hpp"
@@ -42,7 +43,12 @@ public:
     // to now: before anything of the cartridge's is read or written, and
     // at each frame-loop event
     bool chipIRQ = false;
-    void syncChip();
+    void syncChip() { if (chipMode) runChip(); }
+    // (what syncChip does: 0 nothing, 1 run the chip, 2 run it with its time
+    // measured (SnesStats on); set at reset and each line)
+    uint8_t chipMode = 0;
+    void runChip();
+    void setChipMode() { chipMode = !cart.chipRuns() ? 0 : SnesStats::on ? 2 : 1; }
 
     // snes2cpp: translated code checks clock >= stopClock at every
     // instruction boundary. The engine sets it to the next frame-loop event;
@@ -63,7 +69,7 @@ public:
     // the H and V counters); hdmaInit at the top of the frame (line 0) and
     // hdmaRun each line from 0 through the last visible one, at H = 276;
     // the H/V timer IRQ when irqTime says.
-    void beginLine(int line, uint64_t start) { vcounter = line; lineStartClock = start; }
+    void beginLine(int line, uint64_t start) { vcounter = line; lineStartClock = start; setChipMode(); }
     void startVBlank();
     // The clock vblank starts at, set on the line before. The frame loop
     // starts vblank between instructions, but on the console an instruction

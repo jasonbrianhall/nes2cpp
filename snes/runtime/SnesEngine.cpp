@@ -1,6 +1,7 @@
 #include "SnesEngine.hpp"
 #include "SnesGen.hpp"
 #include "StateIO.hpp"
+#include "SnesStats.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -132,6 +133,7 @@ void SnesEngine::runEvents()
                 apu.endFrame(bus.clock);
                 frames++;
                 frameDone = true;
+                SnesStats::frameDone();
             }
             continue;
         }
@@ -176,6 +178,14 @@ void SnesEngine::interpretStep()
 void SnesEngine::runFrame()
 {
     if (!cart.loaded() || stopped()) return;
+    // (the interpreter's time unless a part says otherwise; the translated
+    // code's is CPU_NATIVE)
+    SnesStats::Scope stats(SnesStats::CPU);
+    frameLoop();
+}
+
+SNES_STATS_NOINLINE void SnesEngine::frameLoop()
+{
     CPU65816::Regs& r = cpu.r;
     beginFrame();
     for (;;) {
@@ -203,11 +213,17 @@ void SnesEngine::runFrame()
         if (native) {
             int nb = cart.codeBank(r.PB);  // (the bank itself, unless an S-DD1 game moved it)
             BankFn f = nb < 0 ? nullptr : native[nb];
-            if (f && f(*this, s2c::keyOf(r))) {
-                nativeEntries++;
-                continue;
+            if (f) {
+                SnesStats::Scope translated(SnesStats::CPU_NATIVE);
+                if (f(*this, s2c::keyOf(r))) {
+                    nativeEntries++;
+                    continue;
+                }
             }
-            if (ramNative && ramNative->insnCount && runRam()) continue;
+            if (ramNative && ramNative->insnCount) {
+                SnesStats::Scope translated(SnesStats::CPU_NATIVE);
+                if (runRam()) continue;
+            }
         }
         if (noInterpreter) {
             // (a standalone build: the code is logged, and the game stops here)

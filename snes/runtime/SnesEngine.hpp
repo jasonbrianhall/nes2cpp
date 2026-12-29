@@ -167,6 +167,7 @@ private:
         return bus.nmiPending || (bus.irqLine && !(cpu.r.P & CPU65816::FI));
     }
     void interpretStep();
+    void frameLoop();                     // runFrame(): the frame itself
     void noteTiles();
     std::unordered_set<uint64_t> tilesSeen;
     void logCode();                               // code with no translation, for the code record

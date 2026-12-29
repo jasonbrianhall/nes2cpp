@@ -35,6 +35,7 @@ public:
 
     // Catch up to the main CPU (master clocks since power on)
     void runTo(uint64_t masterClock);
+    void runMeasured();               // (runTo with SnesStats on)
     // At the end of a frame: catch up and hand the new sound to the ring
     void endFrame(uint64_t masterClock);
 

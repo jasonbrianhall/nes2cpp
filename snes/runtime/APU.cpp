@@ -1,4 +1,5 @@
 #include "APU.hpp"
+#include "SnesStats.hpp"
 #include <cstring>
 
 // The SPC700 clock: 32 cycles a DSP sample, and the DSP's real rate is
@@ -30,6 +31,14 @@ void SNESAPU::runTo(uint64_t masterClock)
     lastMaster = masterClock;
     target += frac / masterHz;
     frac %= masterHz;
+    if (spc.cycles >= target) return;
+    if (SnesStats::on) { runMeasured(); return; }
+    do smp.step(); while (spc.cycles < target);
+}
+
+SNES_STATS_COLD void SNESAPU::runMeasured()
+{
+    SnesStats::Scope stats(SnesStats::APU_SPC);
     while (spc.cycles < target) smp.step();
 }
 
@@ -49,6 +58,7 @@ void SNESAPU::setOutput(int rate, bool s16Stereo)
 // DSP samples to output frames, into the ring
 void SNESAPU::collect()
 {
+    SnesStats::Scope stats(SnesStats::APU_DSP);
     if (!step) setOutput(outRate, s16);
     int n = spc.sampleCount;
     spc.sampleCount = 0;

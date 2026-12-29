@@ -1,4 +1,5 @@
 #include "Bus.hpp"
+#include "SnesStats.hpp"
 #include <cstring>
 
 void SNESBus::reset()
@@ -6,6 +7,7 @@ void SNESBus::reset()
     memset(wram, 0x55, sizeof wram);
     clock = 0;
     nmiPending = irqLine = chipIRQ = false;
+    setChipMode();
     mdr = 0; wramAddr = 0;
     nmitimen = 0; wrio = 0xFF; memsel = 0; hdmaen = 0;
     nmiFlag = timeUp = vblank = autoReadBusy = false;
@@ -31,10 +33,19 @@ int SNESBus::speed(uint32_t addr) const
     return (bank & 0x80) && (memsel & 1) ? 6 : 8;    // FastROM in $80-$BF
 }
 
-void SNESBus::syncChip()
+// (the chip's time measured: kept out of syncChip, which every bus access
+// calls, so it stays as small as it was)
+SNES_STATS_COLD static void chipRunMeasured(SNESCartridge& cart, uint64_t clock)
 {
-    if (!cart.chipRuns()) return;
+    SnesStats::Scope stats(SnesStats::CHIP);
     cart.chipRun(clock);
+}
+
+void SNESBus::runChip()
+{
+    if (!cart.chipRuns()) return;         // (always true here; it lets the compiler see which chips)
+    if (chipMode == 1) cart.chipRun(clock);
+    else chipRunMeasured(cart, clock);
     bool i = cart.chipIRQ();
     if (i != chipIRQ) {
         chipIRQ = i;
@@ -249,6 +260,7 @@ void SNESBus::runDMA(uint8_t channels)
         {0,0,0,0}, {0,1,0,1}, {0,0,0,0}, {0,0,1,1},
         {0,1,2,3}, {0,1,0,1}, {0,0,0,0}, {0,0,1,1},
     };
+    SnesStats::Scope stats(SnesStats::DMA);
     clock += 8;
     for (int c = 0; c < 8; c++) {
         if (!(channels & (1 << c))) continue;
@@ -330,6 +342,7 @@ void SNESBus::hdmaLoadLine(DMAChannel& d)
 
 void SNESBus::hdmaInit()
 {
+    SnesStats::Scope stats(SnesStats::DMA);
     // Every channel starts the frame not ended (and with nothing to
     // transfer until a table line says so), so one the game turns on partway
     // down the screen runs from there, with the table address and line
@@ -351,6 +364,7 @@ void SNESBus::hdmaInit()
 
 void SNESBus::hdmaRun()
 {
+    SnesStats::Scope stats(SnesStats::DMA);
     bool any = false;
     for (int c = 0; c < 8; c++) {
         DMAChannel& d = dma[c];

@@ -1,4 +1,5 @@
 #include "PPU.hpp"
+#include "SnesStats.hpp"
 #include <algorithm>
 #include <cstring>
 #include <type_traits>
@@ -287,6 +288,8 @@ static const struct PlaneSpread {
 void SNESPPU::renderBG(int n, int bpp, int line, int width, bool hires, int x0, int x1,
                        uint8_t* outPri, uint16_t* outCol)
 {
+    SnesStats::Scope stats(SnesStats::PPU_BG);
+    SnesStats::count(SnesStats::BG_DRAWN);
     struct { uint8_t* pri; uint16_t* col; } L = { outPri, outCol };
     int mode = r.bgmode & 7;
     bool tile16 = (r.bgmode >> (4 + n)) & 1;
@@ -444,6 +447,8 @@ void SNESPPU::renderBG(int n, int bpp, int line, int width, bool hires, int x0, 
 
 void SNESPPU::renderMode7(int line, bool extbg, int x0, int x1, LayerLine::Out o0, LayerLine::Out o1)
 {
+    SnesStats::Scope stats(SnesStats::PPU_MODE7);
+    SnesStats::count(SnesStats::BG_DRAWN);
     auto clip = [](int v) { return (v & 0x2000) ? (v | ~1023) : (v & 1023); };
     int a = r.m7a, b = r.m7b, c = r.m7c, d = r.m7d;
     int cx = r.m7x, cy = r.m7y;
@@ -483,6 +488,7 @@ void SNESPPU::renderMode7(int line, bool extbg, int x0, int x1, LayerLine::Out o
 // a sprite, which is half as tall on the screen); -1: not
 void SNESPPU::renderOBJ(int line, int objField, int x0, int x1)
 {
+    SnesStats::Scope stats(SnesStats::PPU_OBJ);
     const int halve = objField >= 0 ? 1 : 0;
     static const uint8_t sizes[8][2][2] = {
         {{8, 8}, {16, 16}}, {{8, 8}, {32, 32}}, {{8, 8}, {64, 64}}, {{16, 16}, {32, 32}},
@@ -630,6 +636,7 @@ static void fillWindow(uint8_t* m, int x0, int x1, int left, int right, bool inv
 
 void SNESPPU::buildWindow(int layer, int x0, int x1)
 {
+    SnesStats::Scope stats(SnesStats::PPU_WINDOW);
     uint8_t sel = (layer < 4) ? (r.wsel[layer >> 1] >> ((layer & 1) * 4)) & 0x0F
                               : (r.wsel[2] >> ((layer - 4) * 4)) & 0x0F;
     int logic = (layer < 4) ? (r.wbglog >> (layer * 2)) & 3 : (r.wobjlog >> ((layer - 4) * 2)) & 3;
@@ -773,7 +780,9 @@ void SNESPPU::objFlags(int line)
 
 void SNESPPU::renderLine(int line, uint16_t* row)
 {
+    SnesStats::Scope stats(SnesStats::PPU_MIX);   // (the parts below say which are theirs)
     if (skipDraw) { objFlags(line); pendRow = nullptr; return; }
+    SnesStats::count(SnesStats::LINES);
     if (pendRow == row && pendLine == line && doneX > 0) {
         // (the start of the line was drawn already, before a change)
         if (doneX < WIDTH) drawFields(line, row, doneX, WIDTH);
@@ -807,6 +816,8 @@ void SNESPPU::catchUp(int h, uint8_t reg, uint8_t v)
     if (!pendRow || x <= doneX || skipDraw) return;
     if (!changesPicture(reg, v)) return;  // (the rest of the line looks the same either way)
     if (x > WIDTH) x = WIDTH;
+    SnesStats::Scope stats(SnesStats::PPU_MIX);
+    SnesStats::count(SnesStats::SEGMENTS);
     drawFields(pendLine, pendRow, doneX, x);   // only the part already sent
     doneX = x;
 }
@@ -866,7 +877,7 @@ void SNESPPU::drawLine(int line, uint16_t* row, int x0, int x1)
                     renderMode7(line, extbg, 0, WIDTH, o0, o1);
                     bgKey[0][slot] = k;
                     bgKey[1][slot].valid = false;   // (BG2's kept line: EXTBG's now, or untouched)
-                }
+                } else SnesStats::count(SnesStats::BG_KEPT);
                 lpri[0] = c0[slot].pri; lcol[0] = c0[slot].col;
                 if (extbg) { lpri[1] = c1[slot].pri; lcol[1] = c1[slot].col; }
             } else {
@@ -889,7 +900,7 @@ void SNESPPU::drawLine(int line, uint16_t* row, int x0, int x1)
                     bgKey[n][slot] = k;
                     // (BG2's line was also mode 7's EXTBG line: that one's gone)
                     if (n == 1 && bgKey[0][slot].regs[0] == 7) bgKey[0][slot].valid = false;
-                }
+                } else SnesStats::count(SnesStats::BG_KEPT);
                 lpri[n] = c[slot].pri; lcol[n] = c[slot].col;
             } else
                 renderBG(n, bpp, field2 >= 0 && (r.setini & 1) && trueHires ? line * 2 + field2 : line,

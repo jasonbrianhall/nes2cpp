@@ -1052,6 +1052,9 @@ public:
             "F11         Full screen",
 #endif
             "F12         Screenshot (PNG)",
+#ifdef SNES2CPP
+            "F10         Statistics",
+#endif
             "Controls: Input menu",
 #ifndef SNES2CPP
             "Zapper: mouse (Input > Zapper)",
@@ -1083,6 +1086,7 @@ enum MenuId {
     M_SPRLIMIT, M_FRAMESKIP,
     M_INPUT1, M_INPUT2, M_INPUT3, M_INPUT4, M_ZAPPER, M_FOURSCORE, M_LRREWIND,
     M_VOLUP, M_VOLDOWN, M_MUTE,
+    M_STATS,
     M_ABOUT
 };
 
@@ -1137,7 +1141,13 @@ static const std::vector<Menu>& menus()
                      { "Zapper (mouse)", "", M_ZAPPER },
                      { "Four Score (4 players)", "", M_FOURSCORE } } },
 #endif
+#ifdef SNES2CPP
+        { "Help", { { "About / Keys...", "", M_ABOUT },
+                    { nullptr, nullptr, 0 },
+                    { "Statistics (F10)", "", M_STATS } } },
+#else
         { "Help", { { "About / Keys...", "", M_ABOUT } } },
+#endif
     };
     return m;
 }
@@ -1154,6 +1164,7 @@ static const char* itemKeys(const MenuItem& it, GuiHost& host)
     }
     if (it.id == M_BGPAUSE) return host.pauseInBackground() ? "On" : "Off";
     if (it.id == M_LRREWIND) return host.lrRewind() ? "On" : "Off";
+    if (it.id == M_STATS) return host.statsShown() > 0 ? "On" : "Off";
     if (it.id == M_SPRLIMIT) return host.spriteLimit() ? "On" : "Off";
     if (it.id == M_AUTORESUME) return host.autoResume() ? "On" : "Off";
     if (it.id == M_FRAMESKIP) {
@@ -1244,6 +1255,7 @@ void Gui::showMessage(const std::string& title, const std::string& text)
 bool Gui::visible(uint32_t now) const
 {
     return barOpen || dialog || pendingMessage || pausedLabel || !ffLabel.empty() || !slowLabel.empty() || toastShowing(now) ||
+           !statsLines.empty() ||
            (mouseSeen && now - lastMouseMove < 2500);
 }
 
@@ -1314,7 +1326,7 @@ void Gui::menuBox(int menu, int& x, int& y, int& w, int& h) const
         if (!it.label) continue;
         labelW = std::max(labelW, textWidth(it.label));
         // settings shown on the right: room for the longest value
-        const char* widest = (it.id == M_ZAPPER || it.id == M_FOURSCORE) ? "Auto: off" : it.id == M_VOLUP ? "100%" : it.id == M_LRREWIND ? "Off"
+        const char* widest = (it.id == M_ZAPPER || it.id == M_FOURSCORE) ? "Auto: off" : it.id == M_VOLUP ? "100%" : (it.id == M_LRREWIND || it.id == M_STATS) ? "Off"
                            : (it.id >= M_SCALE && it.id <= M_OVERSCAN) ? "Sharp bilinear" : it.keys;
         keysW = std::max(keysW, textWidth(widest));
     }
@@ -1364,6 +1376,7 @@ void Gui::runMenuItem(int menu, int item)
         case M_PAUSE: host.setPaused(!host.paused()); close(); break;
         case M_BGPAUSE: host.setPauseInBackground(!host.pauseInBackground()); break;
         case M_LRREWIND: host.setLrRewind(!host.lrRewind()); break;
+        case M_STATS: host.toggleStats(); break;
         case M_FFSPEED: {
             // 2x -> 3x -> 4x -> Max -> 2x; the menu stays open to show it
             int v = host.fastForwardSpeed();
@@ -1636,6 +1649,21 @@ void Gui::draw(uint16_t* pixels, int w, int h, int y0, int y1, uint32_t now, int
             hline(bx + 4, by + 2 + r, len, C_WHITE);
         }
         text(bx + 11, by + 2, slowLabel, C_WHITE);
+    }
+
+    // Statistics: top left, under the menu bar when it shows
+    if (!statsLines.empty() && !barOpen && !dialog) {
+        int sw = 0;
+        for (const std::string& l : statsLines) sw = std::max(sw, textWidth(l));
+        int sx = 4, sy = top + 4 + (recentMouse ? BAR_H : 0);
+        int sh = (int)statsLines.size() * LINE_H + 4;
+        if (sy + sh > bottom) sh = bottom - sy;
+        fill(sx, sy, sw + 6, sh, C_DARK);
+        for (size_t i = 0; i < statsLines.size(); i++) {
+            int ly = sy + 2 + (int)i * LINE_H;
+            if (ly + LINE_H > sy + sh) break;
+            text(sx + 3, ly, statsLines[i], i == 0 ? rgb(255, 255, 96) : C_WHITE);
+        }
     }
 
     if (toastShowing(now)) drawToast(now);

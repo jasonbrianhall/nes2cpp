@@ -133,6 +133,21 @@ use `cycles=max` (`make dos-run` does) and the dynamic core; Video > Display
 Mode 320x240 (or `SET WARPNES_VIDEO=320x240x16`) copies a quarter of the
 pixels of the default 640x480 and is noticeably faster there.
 
+Statistics (F10, or Help > Statistics; SNES games, every build): where
+each frame's time goes, in milliseconds and percent, updated every second in
+the top left corner: the game's code (translated, and interpreted where it
+ran), DMA/HDMA, the PPU (backgrounds, mode 7, sprites, windows, and mixing
+the layers: priorities, colour math, brightness), the SPC700, the sound DSP
+and a cartridge chip, then the front end's own time, how many pieces of
+lines a frame draws for changes partway along a line (mid-line) and how many
+background lines are the same as the frame before (kept). The same numbers
+go into `snesstat.txt` next to the save states, a line a second. It's off at
+every start. On the desktop a second thread looks at what's running about
+every 30 microseconds, so it costs the game nothing; on DOS the clock is
+read at each change (the TSC where the CPU has one, as SDL's clock). Off,
+it's a test of a flag where each part starts; a build with
+`-DSNES_NO_STATS` has none of it.
+
 DOS keeps the code record next to the EXE as `GAME.TRC` (the program's name,
 8.3). To translate what a DOS session ran, copy it back and build with it:
 
