@@ -124,7 +124,10 @@ to buttons 3 and 2 (X and Y on a SNES-style pad). Esc opens
 the menus (WarpNES style): change keys and joystick buttons for both players
 under Input, the window size or DOS video mode under Video (on the desktop
 also how the picture fills the window, Fit, Integer or Stretch, its smoothing,
-Nearest, Sharp bilinear or Bilinear, and an xBRZ 2x-4x filter), the volume (apart
+Nearest, Sharp bilinear or Bilinear, and an xBRZ 2x-4x filter; on every build
+Overscan, which crops the edges a TV hid and stretches the rest back to the full
+picture: Off, Top/bottom, 8 lines off the top and bottom, or All edges, also 8
+columns off each side), the volume (apart
 from the system's) under Sound, Reset/Pause/Exit under Game. Ctrl+= and
 Ctrl+- change the volume, Ctrl+M mutes. The mouse pointer hides while you
 play and shows again when you move the mouse. The game pauses (and goes quiet) while its window is in the

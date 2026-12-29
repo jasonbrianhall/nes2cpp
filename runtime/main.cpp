@@ -651,6 +651,22 @@ public:
     bool spriteLimitOn = true;            // [video] sprite_limit: 8 sprites per line
     int cursorShown = -1;                 // what SDL_ShowCursor was last set to
     int mouseX = -1, mouseY = -1;         // picture coordinates, -1 = none yet
+
+    // Overscan correction (Video > Overscan): the edges of the picture that
+    // a TV hid are cropped off, and what is left is stretched back to the
+    // 256x240 shape, as a TV filled its screen with it. NES and SNES games
+    // alike: Top/bottom takes 8 lines off the top and the bottom (on the
+    // SNES, the black bands around its 224 lines, or the last lines of a
+    // 239-line game); All edges also takes 8 columns off each side, where
+    // NES games scroll new tiles in. The window sizes, the menus and the
+    // mouse stay as they are. [video] overscan = 0, 1 or 2.
+    enum { OVERSCAN_OFF, OVERSCAN_TOPBOTTOM, OVERSCAN_ALL, OVERSCAN_COUNT };
+    static constexpr int OVERSCAN_LINES = 8, OVERSCAN_COLUMNS = 8;
+    int overscanMode = OVERSCAN_OFF;
+    int cropX() const { return overscanMode == OVERSCAN_ALL ? OVERSCAN_COLUMNS : 0; }
+    int cropY() const { return overscanMode != OVERSCAN_OFF ? OVERSCAN_LINES : 0; }
+    int visW() const { return 256 - 2 * cropX(); }    // the part of the frame shown
+    int visH() const { return 240 - 2 * cropY(); }
     // Keys pressed with Ctrl (shortcuts such as Ctrl+M): kept from the game until
     // they are let go, so a shortcut doesn't also press a button (M is Turbo A)
     bool shortcutHeld[SDL_NUM_SCANCODES] = {};
@@ -720,6 +736,8 @@ public:
 #endif
         spriteLimitOn = settings.getInt("video", "sprite_limit", 1) != 0;
         engine.setSpriteLimit(spriteLimitOn);
+        overscanMode = settings.getInt("video", "overscan", OVERSCAN_OFF);
+        if (overscanMode < 0 || overscanMode >= OVERSCAN_COUNT) overscanMode = OVERSCAN_OFF;
 #ifndef __DJGPP__
         gui.setSoftwareCursor(false);     // the system pointer shows
 #endif
@@ -879,7 +897,9 @@ public:
         bool onPicture = mouseX >= 0 && mouseX < 256 && mouseY >= 0 && mouseY < 240;
         bool trigger = playing && (mouseLeftDown || triggerHold > 0);
         if (playing && triggerHold > 0) triggerHold--;
-        engine.setZapper(true, onPicture ? mouseX : -1, onPicture ? mouseY : -1, trigger);
+        // Video > Overscan: the spot on the screen -> the spot in the frame
+        int zx = cropX() + mouseX * visW() / 256, zy = cropY() + mouseY * visH() / 240;
+        engine.setZapper(true, onPicture ? zx : -1, onPicture ? zy : -1, trigger);
     }
 
     // Crosshair on what is shown (the Zapper itself looks at the PPU's picture)
@@ -954,16 +974,24 @@ public:
         return true;
     }
 
+#endif
+
     const char* videoOption(int which) override
     {
+#ifndef __DJGPP__
         static const char* const scaleNames[] = {"Fit", "Integer", "Stretch"};
         static const char* const smoothNames[] = {"Nearest", "Sharp bilinear", "Bilinear"};
         static const char* const filterNames[] = {"None", "xBRZ 2x", "xBRZ 3x", "xBRZ 4x"};
+#endif
+        static const char* const overscanNames[] = {"Off", "Top/bottom", "All edges"};
         switch (which)
         {
+#ifndef __DJGPP__
         case 0: return scaleNames[scaleMode];
         case 1: return smoothNames[smoothing];
         case 2: return filterNames[filterMode];
+#endif
+        case 3: return overscanNames[overscanMode];
         }
         return nullptr;
     }
@@ -971,12 +999,37 @@ public:
     {
         switch (which)
         {
+#ifndef __DJGPP__
         case 0: scaleMode = (scaleMode + 1) % SCALE_COUNT; settings.setInt("video", "scale_mode", scaleMode); break;
         case 1: smoothing = (smoothing + 1) % SMOOTH_COUNT; settings.setInt("video", "smoothing", smoothing); break;
         case 2: filterMode = (filterMode + 1) % FILTER_COUNT; settings.setInt("video", "filter", filterMode); break;
+#endif
+        case 3: overscanMode = (overscanMode + 1) % OVERSCAN_COUNT; settings.setInt("video", "overscan", overscanMode); break;
         }
         save();
     }
+
+#ifdef __DJGPP__
+    // MS-DOS: the frame with the overscan edges cropped off and the rest
+    // stretched back to 256x240 (nearest neighbour: some lines and columns
+    // are shown twice); the frame itself when nothing is cropped. The other
+    // builds crop and stretch when they draw the texture.
+    const uint16_t* overscanFrame(const uint16_t* frame)
+    {
+        if (overscanMode == OVERSCAN_OFF) return frame;
+        static uint16_t buf[256 * 240];
+        int mapX[256];
+        int w = visW(), h = visH();
+        for (int x = 0; x < 256; x++) mapX[x] = cropX() + x * w / 256;
+        for (int y = 0; y < 240; y++)
+        {
+            const uint16_t* s = frame + (cropY() + y * h / 240) * 256;
+            uint16_t* d = buf + y * 256;
+            for (int x = 0; x < 256; x++) d[x] = s[mapX[x]];
+        }
+        return buf;
+    }
+#else
     void loadVideoOptions()
     {
         scaleMode = settings.getInt("video", "scale_mode", SCALE_FIT);
@@ -1645,7 +1698,7 @@ public:
         bool aiming = zapperActive() && !gui.active() && mouseX >= 0;
         bool overlay = gui.visible(now) || aiming;
 #ifdef __DJGPP__
-        const uint16_t* fb = engine.frameBuffer565();
+        const uint16_t* fb = overscanFrame(engine.frameBuffer565());
         if (overlay)
         {
             int y0 = 0, y1 = 240;
@@ -1676,6 +1729,11 @@ public:
 
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         SDL_RenderClear(renderer);
+        // The part of the texture shown: all of it but the overscan edges
+        // (texture pixels per picture pixel: f, then the prescale's k), drawn
+        // into the 256x240-shaped dst all the same
+        int sw = visW() * f, sh = visH() * f;
+        SDL_Rect shown = { cropX() * f, cropY() * f, sw, sh };
         SDL_Texture* src = texture;
         SDL_ScaleMode how = smoothing == SMOOTH_NEAREST ? SDL_ScaleModeNearest : SDL_ScaleModeLinear;
         if (smoothing == SMOOTH_SHARP)
@@ -1683,8 +1741,8 @@ public:
             // Sharp bilinear: the largest whole-number scale with nearest
             // neighbour, then bilinear for the rest. Crisp pixels, all the
             // same size, at any window size.
-            int k = std::min(dst.w / tw, dst.h / th);
-            if (dst.w % tw == 0 && dst.h % th == 0 && dst.w / tw == dst.h / th)
+            int k = std::min(dst.w / sw, dst.h / sh);
+            if (dst.w % sw == 0 && dst.h % sh == 0 && dst.w / sw == dst.h / sh)
                 how = SDL_ScaleModeNearest;          // exact multiple: nearest is perfect
             else if (k >= 2 && SDL_RenderTargetSupported(renderer) &&
                      sizeTexture(prescaleTex, prescaleW, prescaleH, tw * k, th * k, SDL_TEXTUREACCESS_TARGET))
@@ -1694,10 +1752,11 @@ public:
                 SDL_RenderCopy(renderer, texture, nullptr, nullptr);
                 SDL_SetRenderTarget(renderer, nullptr);
                 src = prescaleTex;
+                shown = { cropX() * f * k, cropY() * f * k, sw * k, sh * k };
             }
         }
         SDL_SetTextureScaleMode(src, how);
-        SDL_RenderCopy(renderer, src, nullptr, &dst);
+        SDL_RenderCopy(renderer, src, &shown, &dst);
 
         // Menus and crosshair over it, sharp
         if (overlay)

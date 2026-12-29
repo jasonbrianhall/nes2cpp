@@ -1077,7 +1077,8 @@ private:
 enum MenuId {
     M_RESET = 1, M_PAUSE, M_EXIT, M_BGPAUSE, M_AUTORESUME, M_FFSPEED,
     M_SAVEPICK, M_LOADPICK,
-    M_VIDEO, M_SCALE, M_SMOOTH, M_FILTER, M_SPRLIMIT, M_FRAMESKIP,
+    M_VIDEO, M_SCALE, M_SMOOTH, M_FILTER, M_OVERSCAN,   // (host.videoOption(id - M_SCALE))
+    M_SPRLIMIT, M_FRAMESKIP,
     M_INPUT1, M_INPUT2, M_ZAPPER, M_LRREWIND,
     M_VOLUP, M_VOLDOWN, M_MUTE,
     M_ABOUT
@@ -1107,9 +1108,12 @@ static const std::vector<Menu>& menus()
 #else
                      { "Frame Skip", "", M_FRAMESKIP },
 #endif
-#ifndef __DJGPP__
                      { nullptr, nullptr, 0 },
+#ifndef __DJGPP__
                      { "Scaling", "", M_SCALE },
+#endif
+                     { "Overscan", "", M_OVERSCAN },
+#ifndef __DJGPP__
                      { "Smoothing", "", M_SMOOTH },
                      { "Filter", "", M_FILTER },
 #endif
@@ -1138,7 +1142,7 @@ static bool needsGame(int) { return false; }
 static const char* itemKeys(const MenuItem& it, GuiHost& host)
 {
     if (it.id == M_PAUSE) return host.paused() ? "On" : "Ctrl+P";
-    if (it.id >= M_SCALE && it.id <= M_FILTER) {
+    if (it.id >= M_SCALE && it.id <= M_OVERSCAN) {
         const char* v = host.videoOption(it.id - M_SCALE);
         return v ? v : "";
     }
@@ -1294,7 +1298,7 @@ void Gui::menuBox(int menu, int& x, int& y, int& w, int& h) const
         labelW = std::max(labelW, textWidth(it.label));
         // settings shown on the right: room for the longest value
         const char* widest = it.id == M_ZAPPER ? "Auto: off" : it.id == M_VOLUP ? "100%" : it.id == M_LRREWIND ? "Off"
-                           : (it.id >= M_SCALE && it.id <= M_FILTER) ? "Sharp bilinear" : it.keys;
+                           : (it.id >= M_SCALE && it.id <= M_OVERSCAN) ? "Sharp bilinear" : it.keys;
         keysW = std::max(keysW, textWidth(widest));
     }
     w = labelW + (keysW ? keysW + 18 : 0) + 16;
@@ -1373,7 +1377,7 @@ void Gui::runMenuItem(int menu, int item)
             openMenu = menu;
             hotItem = item;
             break;
-        case M_SCALE: case M_SMOOTH: case M_FILTER:
+        case M_SCALE: case M_SMOOTH: case M_FILTER: case M_OVERSCAN:
             // next choice; the menu stays open to show it
             host.cycleVideoOption(it.id - M_SCALE);
             openMenu = menu;

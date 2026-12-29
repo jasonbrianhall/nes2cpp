@@ -86,9 +86,9 @@ public:
     virtual int currentVideoMode() = 0;
     virtual bool setVideoMode(int index) = 0;
     virtual std::string videoError() { return ""; }  // why setVideoMode failed
-    // Picture options of the desktop builds (0 scaling, 1 smoothing,
-    // 2 filter): the current choice's name, or null when there are none
-    // (MS-DOS); cycle: next choice
+    // Picture options (0 scaling, 1 smoothing, 2 filter: the desktop
+    // builds; 3 overscan: every build): the current choice's name, or null
+    // when there are none (MS-DOS: 0-2); cycle: next choice
     virtual const char* videoOption(int) { return nullptr; }
     virtual void cycleVideoOption(int) {}
     // The 8-sprites-per-line limit (off: no flicker, all sprites drawn)
