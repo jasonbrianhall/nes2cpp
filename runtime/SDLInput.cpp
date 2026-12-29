@@ -27,8 +27,7 @@ static const int JOY_DEADZONE = 8000;
 InputConfig::InputConfig() : joyCount(0)
 {
     for (int i = 0; i < MAX_JOYSTICKS; i++) joy[i] = nullptr;
-    setDefaults(0);
-    setDefaults(1);
+    for (int p = 0; p < INPUT_PLAYERS; p++) setDefaults(p);
 }
 
 void InputConfig::setDefaults(int p)
@@ -75,7 +74,7 @@ void InputConfig::setDefaults(int p)
             SDL_SCANCODE_BACKSPACE, SDL_SCANCODE_BACKSLASH
         };
         memcpy(in.key, keys, sizeof(keys));
-    } else {
+    } else if (p == 1) {
         // (turbo: below B and A, J K = B A, N M = TurboB TurboA)
         const int keys[INPUT_BINDINGS] = {
             SDL_SCANCODE_K, SDL_SCANCODE_J, SDL_SCANCODE_U, SDL_SCANCODE_I,
@@ -84,8 +83,21 @@ void InputConfig::setDefaults(int p)
             0, 0
         };
         memcpy(in.key, keys, sizeof(keys));
+    } else if (p == 2) {
+        // Player 3 (Four Score): the numeric keypad, 8 5 4 6 the directions,
+        // 0 = B, . = A, 7 9 = Select Start, no turbo
+        const int keys[INPUT_BINDINGS] = {
+            SDL_SCANCODE_KP_PERIOD, SDL_SCANCODE_KP_0, SDL_SCANCODE_KP_7, SDL_SCANCODE_KP_9,
+            SDL_SCANCODE_KP_8, SDL_SCANCODE_KP_5, SDL_SCANCODE_KP_4, SDL_SCANCODE_KP_6,
+            0, 0,
+            0, 0
+        };
+        memcpy(in.key, keys, sizeof(keys));
+    } else {
+        // Player 4: no keys (a keyboard has no room left); its joystick
+        memset(in.key, 0, sizeof(in.key));
     }
-    in.joystick = p;  // player 1: first joystick, player 2: second
+    in.joystick = p;  // player 1: first joystick, player 2: second, and so on
     // A on button 1, B on button 0 (the old defaults), Select 8, Start 9;
     // directions on the stick/hat; Turbo A on 3, Turbo B on 2 (a SNES-style
     // pad's X and Y; a Gravis GamePad Pro's X and Y; a 4-button stick's 4, 3);
@@ -98,7 +110,7 @@ void InputConfig::setDefaults(int p)
 
 void InputConfig::load(SimpleINI& ini)
 {
-    for (int p = 0; p < 2; p++) {
+    for (int p = 0; p < INPUT_PLAYERS; p++) {
         char name[48];
         PlayerInput& in = player[p];
         snprintf(name, sizeof(name), "p%d_joystick", p + 1);
@@ -117,7 +129,7 @@ void InputConfig::load(SimpleINI& ini)
 
 void InputConfig::save(SimpleINI& ini) const
 {
-    for (int p = 0; p < 2; p++) {
+    for (int p = 0; p < INPUT_PLAYERS; p++) {
         char name[48];
         const PlayerInput& in = player[p];
         snprintf(name, sizeof(name), "p%d_joystick", p + 1);
@@ -180,13 +192,15 @@ bool InputConfig::joyButtonHeld(int j, int b) const
 bool InputConfig::keyIs(int scancode, int b) const
 {
     if (b < 0 || b >= INPUT_BINDINGS || scancode <= 0) return false;
-    return player[0].key[b] == scancode || player[1].key[b] == scancode;
+    for (int p = 0; p < INPUT_PLAYERS; p++)
+        if (player[p].key[b] == scancode) return true;
+    return false;
 }
 
 bool InputConfig::joyButtonIs(int j, int button, int b) const
 {
     if (b < 0 || b >= INPUT_BINDINGS || j < 0 || button < 0) return false;
-    for (int p = 0; p < 2; p++)
+    for (int p = 0; p < INPUT_PLAYERS; p++)
         if (player[p].joystick == j && player[p].joyButton[b] == button) return true;
     return false;
 }

@@ -5,8 +5,9 @@
 // from power-on. Playback feeds them to the game frame by frame.
 //
 // Supported: text and binary input logs, a gamepad (or nothing) in each
-// port, the Soft Reset and Hard Reset commands. Not supported (load() says
-// so): movies that start from a savestate, the Four Score, the Zapper.
+// port, the Four Score (four gamepads, fourscore 1), the Soft Reset and Hard
+// Reset commands. Not supported (load() says so): movies that start from a
+// savestate, the Zapper.
 //
 // nes2cpp isn't cycle-exact, so a movie made on FCEUX can drift out of step
 // with the game (most often when the game reads input on a lag frame, or
@@ -41,7 +42,8 @@ public:
     // setButtons() layout: A $80, B $40, Select $20, Start $10, Up $08,
     // Down $04, Left $02, Right $01 (SNES: SnesHostEngine's, A $8000 B
     // Select Start Up Down Left Right X Y L R $0010). Past the end: 0.
-    uint16_t buttons(size_t frame, int pad) const;
+    uint16_t buttons(size_t frame, int pad) const;   // pad 0-1; 2-3 with the Four Score
+    bool fourScore() const { return fourscore; }  // the movie was made with the Four Score
     bool resetAt(size_t frame) const;            // Soft or Hard Reset on this frame
 
     // Header facts for messages
@@ -63,8 +65,9 @@ public:
 private:
     friend class MovieRecorder;
     bool loadSnes(const std::vector<uint8_t>& data, std::string& error);
-    struct Frame { uint16_t pad[2]; uint8_t commands; };
+    struct Frame { uint16_t pad[4]; uint8_t commands; };   // pad 2-3: the Four Score's
     std::vector<Frame> pads;
+    bool fourscore = false;
     std::string checksum;                        // the header's value, as written
 };
 
@@ -74,7 +77,10 @@ public:
     // The buttons the game gets at frame f, set where a playing movie sets
     // them (Engine::onFrame). Anything recorded after f is dropped (a state
     // was loaded: the run goes on from there).
-    void frame(uint64_t f, uint16_t pad0, uint16_t pad1);
+    void frame(uint64_t f, uint16_t pad0, uint16_t pad1, uint16_t pad2 = 0, uint16_t pad3 = 0);
+    // Recorded with the Four Score (all four pads go in the movie); a movie
+    // goes on with it as it started
+    bool fourScore = false;
     void reset(uint64_t f);                       // the Reset button, at frame f
     // Go on from a save state's own recording (the movie saved next to it)
     void continueFrom(const Movie& movie);

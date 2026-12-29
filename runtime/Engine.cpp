@@ -23,6 +23,7 @@ Engine::Engine(const std::vector<uint8_t>& rom)
     size_t prgSize = (rom[4] | (nes2 ? (rom[9] & 0x0f) << 8 : 0)) * (size_t)0x4000;
     size_t chrSize = (rom[5] | (nes2 ? (rom[9] & 0xf0) << 4 : 0)) * (size_t)0x2000;
     mapper = (rom[6] >> 4) | (rom[7] & 0xf0);
+    romExpansionDevice = nes2 ? (rom[15] & 0x3f) : 0;
     size_t offset = 16 + ((rom[6] & 0x04) ? 512 : 0);
     if (!mapperSupported(mapper))
         throw std::runtime_error("unsupported mapper " + std::to_string(mapper));
@@ -849,7 +850,7 @@ void Engine::endFrame()
 
 void Engine::setButtons(int pad, uint8_t value)
 {
-    buttons[pad & 1] = value;
+    buttons[pad & 3] = value;
 }
 
 void Engine::compare(uint8_t lhs, uint8_t rhs)
@@ -889,6 +890,15 @@ uint8_t Engine::readData(uint16_t address)
         bool light = ppu->lightAt(zapperX, zapperY, cycle);
         return 0x40 | (light ? 0 : 0x08) | (zapperTrigger ? 0x10 : 0);
     }
+    if ((address == 0x4016 || address == 0x4017) && fourScoreOn)
+    {
+        // Four Score: pad, pad 3 or 4, then the signature (nesdev wiki)
+        int port = address & 1;
+        if (strobe) return 0x40 | (buttons[port] >> 7);
+        uint32_t bitValue = (fourScoreShift[port] >> 23) & 1;
+        fourScoreShift[port] = ((fourScoreShift[port] << 1) | 1) & 0xffffff;
+        return (uint8_t)(0x40 | bitValue);
+    }
     if (address == 0x4016 || address == 0x4017)
     {
         int pad = address & 1;
@@ -923,7 +933,11 @@ void Engine::writeData(uint16_t address, uint8_t value)
     else if (address == 0x4016)
     {
         strobe = value & 1;
-        if (strobe) { shiftRegister[0] = buttons[0]; shiftRegister[1] = buttons[1]; }
+        if (strobe)
+        {
+            shiftRegister[0] = buttons[0]; shiftRegister[1] = buttons[1];
+            fourScoreShift[0] = fourScoreReport(0); fourScoreShift[1] = fourScoreReport(1);
+        }
     }
     else if (address < 0x4018) apu.write(address, value);
     else if (ext) { if (address >= 0x4020) extWrite(address, value); }

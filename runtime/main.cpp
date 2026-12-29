@@ -377,6 +377,14 @@ static int runHeadless(Engine& engine, unsigned long long frames, const char* ou
 {
     if (movie && frames == 0) frames = movie->frames();
     if (movie) { engine.setButtons(0, movie->buttons(0, 0)); engine.setButtons(1, movie->buttons(0, 1)); }
+#ifndef SNES2CPP
+    if (movie && movie->fourScore())
+    {
+        engine.setFourScore(true);
+        engine.setButtons(2, movie->buttons(0, 2));
+        engine.setButtons(3, movie->buttons(0, 3));
+    }
+#endif
     if (movie && !movie->battery.empty() && engine.hasBattery())   // the save the movie started from
     {
         std::vector<uint8_t> ram = movie->battery;
@@ -458,6 +466,13 @@ static int runHeadless(Engine& engine, unsigned long long frames, const char* ou
         buttonsAfter(f, b, b1);
         engine.setButtons(0, b);
         engine.setButtons(1, b1);
+#ifndef SNES2CPP
+        if (movie && movie->fourScore())
+        {
+            engine.setButtons(2, movie->buttons(f, 2));
+            engine.setButtons(3, movie->buttons(f, 3));
+        }
+#endif
         if (wavFile) sound.insert(sound.end(), engine.audio().begin(), engine.audio().end());
         engine.audio().clear();
         if (engine.frameCount() >= frames)
@@ -595,6 +610,24 @@ bool isLightGunGame(std::string n)
     return false;
 }
 
+// Games known to use the Four Score (nesdev wiki's list), by name
+bool isFourScoreGame(std::string n)
+{
+    for (auto& c : n) c = (char)std::tolower((unsigned char)c);
+    static const char* names[] = {
+        "gauntlet ii", "gauntlet 2", "nightmare on elm street", "bomberman ii", "bomberman 2",
+        "golf power", "harlem globetrotters", "indy heat", "kings of the beach", "m.u.l.e",
+        "fast break", "monster truck rally", "play action football", "nintendo world cup",
+        "pro-am ii", "pro am ii", "pro-am 2", "rackets & rivals", "rackets and rivals", "roundball",
+        "smash t.v", "smash tv", "super jeopardy", "super off road", "super off-road",
+        "swords and serpents", "swords & serpents", "top players", "spike v", "championship v",
+        "spot - the video game", "spot the video game", "wit's",
+    };
+    for (const char* k : names)
+        if (n.find(k) != std::string::npos) return true;
+    return false;
+}
+
 class FrontEnd : public GuiHost
 {
 public:
@@ -628,7 +661,7 @@ public:
     int slowFactor = 1;                   // 1 (off), 2 or 4
     int slowJoyButton = -1;
     bool slowJoyWas = false;
-    PadBits slowLatch[2] = {0, 0};        // buttons pressed while waiting for the next slow frame
+    PadBits slowLatch[4] = {0, 0, 0, 0};  // buttons pressed while waiting for the next slow frame (2, 3: the Four Score's)
     unsigned ffCount = 0;                 // frames run fast (every ffSpeed-th is shown)
     double ffShown = 0;                   // Max: when a frame was last shown
     bool resumeChecked = false;           // (looked for slot 0 at the start)
@@ -648,7 +681,7 @@ public:
     bool rewindClearPending = false;      // a state file is being loaded: the history is another timeline
     bool rewindWaitRelease = false;       // after a rewind: buttons ignored until let go
     std::vector<uint16_t> rewindNowThumb; // the screen when the rewind menu opened
-    bool rewindWasHeld[2][INPUT_BINDINGS] = {}, rewindPadWas[2][INPUT_BINDINGS] = {};
+    bool rewindWasHeld[INPUT_PLAYERS][INPUT_BINDINGS] = {}, rewindPadWas[INPUT_PLAYERS][INPUT_BINDINGS] = {};
     uint32_t rewindRepeatAt = 0;
 #ifdef SNES2CPP
     // Holding L and R together for about a second (without Select or Start)
@@ -685,6 +718,10 @@ public:
     // Zapper: aimed with the mouse, left button fires
     int zapper = 0;                       // 0 auto, 1 on, 2 off ([input] zapper)
     bool lightGunGame = false;
+    // Four Score: players 3 and 4 ([input] four_score: 0 auto, 1 on, 2 off).
+    // Auto: on for games known to use it (NES 2.0 header, or the name).
+    int fourScore = 0;
+    bool fourScoreGame = false;
     int volumePercent = 100;              // [sound] volume, 0-100
     bool soundMuted = false;              // [sound] mute
     bool spriteLimitOn = true;            // [video] sprite_limit: 8 sprites per line
@@ -752,6 +789,11 @@ public:
         zapper = settings.getInt("input", "zapper", 0);
         if (zapper < 0 || zapper > 2) zapper = 0;
         lightGunGame = isLightGunGame(kGameTitle) || isLightGunGame(kRomName);
+#ifndef SNES2CPP
+        fourScore = settings.getInt("input", "four_score", 0);
+        if (fourScore < 0 || fourScore > 2) fourScore = 0;
+        fourScoreGame = engine.romWantsFourScore() || isFourScoreGame(kGameTitle) || isFourScoreGame(kRomName);
+#endif
         volumePercent = std::max(0, std::min(100, settings.getInt("sound", "volume", 100)));
         {
             int every = std::max(1, std::min(60, settings.getInt("rewind", "interval_seconds", 1)));
@@ -891,6 +933,26 @@ public:
     bool zapperActive() override { return false; }
 #else
     bool zapperActive() override { return zapper == 1 || (zapper == 0 && lightGunGame); }
+
+    int fourScoreSetting() override { return fourScore; }
+    void setFourScoreSetting(int v) override
+    {
+        fourScore = v;
+        settings.setInt("input", "four_score", v);
+        save();
+        if (!moviePlaying) applyFourScore(fourScoreActive());
+    }
+    bool fourScoreActive() override { return fourScore == 1 || (fourScore == 0 && fourScoreGame); }
+    bool moviePlaying = false;            // a movie has the controllers (and the Four Score as it was made)
+    // Plug the Four Score in or out. A movie is made with it or without it
+    // all through, so a recording stops when it changes.
+    void applyFourScore(bool on)
+    {
+        if (engine.fourScore() == on) return;
+        if (recorder && recorder->frames() > 0) stopRecording("the Four Score was switched during the recording");
+        engine.setFourScore(on);
+        if (recorder) recorder->fourScore = on;
+    }
 #endif
 
     int volume() override { return volumePercent; }
@@ -1343,6 +1405,10 @@ public:
             std::string movieError;
             if (saved.load(stateMoviePath(dataDir, name, slot), movieError)) recorder->continueFrom(saved);
             else stopRecording("state " + std::to_string(slot) + " was saved without a recording");
+#ifndef SNES2CPP
+            if (recorder && recorder->fourScore != engine.fourScore())
+                stopRecording("state " + std::to_string(slot) + " was recorded with the Four Score set the other way");
+#endif
         }
         rewindClearPending = true;
         rewindSnapPending = false;
@@ -1702,21 +1768,28 @@ public:
             gui.showToast("Couldn't rewind: " + error, Gui::TOAST_ERROR, now);
     }
 
-    // Rewind buttons (either player's): the menu and quick rewind while
+    // Rewind buttons (any player's): the menu and quick rewind while
     // playing; in the menu, the pad's directions, A, B and the rewind
     // button work it (the keyboard's come in as key events)
     void rewindButtons(uint32_t now)
     {
         int count = 0;
         const Uint8* keys = SDL_GetKeyboardState(&count);
-        bool held[2][INPUT_BINDINGS], pad[2][INPUT_BINDINGS];
-        for (int p = 0; p < 2; p++)
+        bool held[INPUT_PLAYERS][INPUT_BINDINGS], pad[INPUT_PLAYERS][INPUT_BINDINGS];
+        for (int p = 0; p < INPUT_PLAYERS; p++)
         {
             inputConfig.held(p, keys, held[p]);
             inputConfig.held(p, nullptr, pad[p]);
         }
         auto pressed = [](bool (*cur)[INPUT_BINDINGS], bool (*was)[INPUT_BINDINGS], int b) {
-            return (cur[0][b] && !was[0][b]) || (cur[1][b] && !was[1][b]);
+            for (int p = 0; p < INPUT_PLAYERS; p++)
+                if (cur[p][b] && !was[p][b]) return true;
+            return false;
+        };
+        auto anyPad = [&](int b) {
+            for (int p = 0; p < INPUT_PLAYERS; p++)
+                if (pad[p][b]) return true;
+            return false;
         };
         if (gui.rewinding())
         {
@@ -1729,10 +1802,10 @@ public:
             };
             // left/right: 1 second, up/down: 10; once, then repeating while held
             int sc = 0;
-            if (pad[0][6] || pad[1][6]) sc = SDL_SCANCODE_LEFT;
-            else if (pad[0][7] || pad[1][7]) sc = SDL_SCANCODE_RIGHT;
-            else if (pad[0][4] || pad[1][4]) sc = SDL_SCANCODE_UP;
-            else if (pad[0][5] || pad[1][5]) sc = SDL_SCANCODE_DOWN;
+            if (anyPad(6)) sc = SDL_SCANCODE_LEFT;
+            else if (anyPad(7)) sc = SDL_SCANCODE_RIGHT;
+            else if (anyPad(4)) sc = SDL_SCANCODE_UP;
+            else if (anyPad(5)) sc = SDL_SCANCODE_DOWN;
             bool newDir = pressed(pad, rewindPadWas, 4) || pressed(pad, rewindPadWas, 5) ||
                           pressed(pad, rewindPadWas, 6) || pressed(pad, rewindPadWas, 7);
             if (sc && newDir) { send(sc, false); rewindRepeatAt = now + 350; }
@@ -2228,6 +2301,12 @@ int main(int argc, char** argv)
     // (a standalone build's in a normal build, to log the code it reaches)
     // and tools/fuzz.py can go on from any point of it
     MovieRecorder recorder;
+#ifndef SNES2CPP
+    // The Four Score: as the movie was made, or the player's setting
+    fe.moviePlaying = movie != nullptr;
+    engine.setFourScore(movie ? movie->fourScore() : fe.fourScoreActive());
+    recorder.fourScore = engine.fourScore();
+#endif
     std::string recordPath = recordFile ? recordFile : std::string();
 #if !defined(__DJGPP__) && !defined(NES2CPP_NO_SESSIONS)
     if (recordPath.empty() && !dataDir.empty()) recordPath = sessionMoviePath(dataDir, name);
@@ -2245,6 +2324,9 @@ int main(int argc, char** argv)
 
     bool movieEnded = false;
     if (movie) { engine.setButtons(0, movie->buttons(0, 0)); engine.setButtons(1, movie->buttons(0, 1)); }
+#ifndef SNES2CPP
+    if (movie) { engine.setButtons(2, movie->buttons(0, 2)); engine.setButtons(3, movie->buttons(0, 3)); }
+#endif
 
     engine.onFrame = [&]() {
         fe.finishSave();
@@ -2270,12 +2352,14 @@ int main(int argc, char** argv)
         fe.resumeAtStart();
         fe.rewindFrame();
         uint64_t f = engine.frameCount();
-        PadBits pad0, pad1;
+        PadBits pad0, pad1, pad2 = 0, pad3 = 0;   // (2, 3: the Four Score's)
         if (movie && f < movie->frames())
         {
             // The movie plays both controllers until it ends, then they're the player's again
             pad0 = movie->buttons(f, 0);
             pad1 = movie->buttons(f, 1);
+            pad2 = (PadBits)movie->buttons(f, 2);
+            pad3 = (PadBits)movie->buttons(f, 3);
             if (f > 0 && movie->resetAt(f))
             {
                 if (fe.recorder) fe.recorder->reset(f);
@@ -2288,25 +2372,36 @@ int main(int argc, char** argv)
             {
                 movieEnded = true;
                 std::printf("movie ended at frame %llu; the controllers are yours\n", (unsigned long long)f);
+#ifndef SNES2CPP
+                fe.moviePlaying = false;
+                fe.applyFourScore(fe.fourScoreActive());
+#endif
             }
             fe.nextInputFrame();   // turbo A/B
             pad0 = fe.buttons(0) | fe.slowLatch[0];
             pad1 = fe.buttons(1) | fe.slowLatch[1];
+#ifndef SNES2CPP
+            if (engine.fourScore()) { pad2 = fe.buttons(2) | fe.slowLatch[2]; pad3 = fe.buttons(3) | fe.slowLatch[3]; }
+#endif
             // Just back from a rewind: wait for the buttons to be let go
             if (fe.rewindWaitRelease)
             {
-                if (pad0 | pad1) pad0 = pad1 = 0;
+                if (pad0 | pad1 | pad2 | pad3) pad0 = pad1 = pad2 = pad3 = 0;
                 else fe.rewindWaitRelease = false;
             }
         }
         engine.setButtons(0, pad0);
         engine.setButtons(1, pad1);
+#ifndef SNES2CPP
+        engine.setButtons(2, pad2);
+        engine.setButtons(3, pad3);
+#endif
         if (fe.recorder)
         {
             if (fe.zapperActive()) fe.stopRecording("the Zapper can't be recorded in a movie");
-            else fe.recorder->frame(f, pad0, pad1);
+            else fe.recorder->frame(f, pad0, pad1, pad2, pad3);
         }
-        fe.slowLatch[0] = fe.slowLatch[1] = 0;
+        fe.slowLatch[0] = fe.slowLatch[1] = fe.slowLatch[2] = fe.slowLatch[3] = 0;
         fe.updateZapper(true);
         // Fast forward: the frames come faster and only about 60 a second are
         // shown. (The sound can't keep up and drops out: pushAudio() keeps it
@@ -2348,6 +2443,9 @@ int main(int argc, char** argv)
                 if (fe.waiting()) break;
                 fe.slowLatch[0] |= fe.buttons(0);
                 fe.slowLatch[1] |= fe.buttons(1);
+#ifndef SNES2CPP
+                if (engine.fourScore()) { fe.slowLatch[2] |= fe.buttons(2); fe.slowLatch[3] |= fe.buttons(3); }
+#endif
                 now = SDL_GetPerformanceCounter() / frequency;
             }
             if (nextFrame > now) SDL_Delay((Uint32)((nextFrame - now) * 1000.0));

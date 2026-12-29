@@ -118,7 +118,13 @@ Sound Blaster via `BLASTER`). Pick a video mode with `SET WARPNES_VIDEO=320x240x
 
 Controls: arrows, X = A, Z = B, Enter = Start, Right Shift = Select, V = Turbo A,
 C = Turbo B (player 2: WASD, K = A, J = B, I = Start, U = Select, M = Turbo A,
-N = Turbo B). Turbo A/B press and release A or B by themselves while held (30, 15,
+N = Turbo B). Four-player games (Gauntlet II, Super Spike V'Ball, R.C. Pro-Am II
+and the rest of the Four Score games) get players 3 and 4 through the Four Score,
+under Input > Four Score: Auto (on for games known to use it, by the NES 2.0
+header or the game's name), On or Off. Player 3 is on the keypad (8 5 4 6,
+0 = B, . = A, 7 = Select, 9 = Start) and joystick 3, player 4 on joystick 4;
+change them under Input > Player 3 and Player 4. With the Zapper on, the Zapper
+keeps port 2. Turbo A/B press and release A or B by themselves while held (30, 15,
 10 or 7.5 times a second, set per player under Input); on a joystick they default
 to buttons 3 and 2 (X and Y on a SNES-style pad). Esc opens
 the menus (WarpNES style): change keys and joystick buttons for both players
@@ -410,6 +416,8 @@ build translates it. Recordings start from power-on with the battery save the
 session started with (kept in the movie; the replay leaves your `.sav` alone).
 Loading a save state goes on from the recording saved with it; a state saved
 without one (not recording) ends the recording. Zapper games aren't recorded.
+With the Four Score on, the movie has all four pads (FM2's `fourscore 1`);
+switching it on or off in the menu ends the recording.
 
 Or let FCEUX play it, where a movie always stays in step: open Debug > Code/Data
 Logger, press Start, play the movie, Save, and turn the `.cdl` into a code record
@@ -419,9 +427,9 @@ Logger, press Start, play the movie, Save, and turn the `.cdl` into a code recor
 python3 tools/cdl2trace.py game.nes game.cdl -o game.trace
 ```
 
-Text and binary logs, gamepads in ports 1 and 2, and the Soft/Hard Reset
-commands are supported; movies that start from a savestate, the Four Score
-and the Zapper aren't. The ROM is checked against the movie's MD5 and a
+Text and binary logs, gamepads in ports 1 and 2, the Four Score's four
+gamepads, and the Soft/Hard Reset commands are supported; movies that start
+from a savestate and the Zapper aren't. The ROM is checked against the movie's MD5 and a
 mismatch is reported. nes2cpp isn't cycle-exact, so a movie made on FCEUX can
 drift out of step (lag frames, randomness seeded from timing); movies made
 from a nes2cpp session replay exactly.

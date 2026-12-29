@@ -184,7 +184,8 @@ bool Movie::load(const std::string& path, std::string& error)
 #endif
     // Header: "key value" lines up to the first line that starts with '|'
     int port[2] = {1, 0};
-    bool binary = false, fourscore = false;
+    bool binary = false;
+    fourscore = false;
     long length = -1;
     size_t pos = 0;
     bool sawVersion = false;
@@ -217,7 +218,8 @@ bool Movie::load(const std::string& path, std::string& error)
         }
     }
     if (!sawVersion) { error = "not an FM2 movie (no version line)"; return false; }
-    if (fourscore) { error = "Four Score movies are not supported"; return false; }
+    // (the Four Score: four gamepads, whatever port0 and port1 say)
+    if (fourscore) port[0] = port[1] = 1;
     for (int p = 0; p < 2; p++)
         if (port[p] == 2) { error = "Zapper movies are not supported"; return false; }
         else if (port[p] != 0 && port[p] != 1) { error = "unknown device on port " + std::to_string(p); return false; }
@@ -227,20 +229,20 @@ bool Movie::load(const std::string& path, std::string& error)
     {
         // After the '|': fixed-size records (commands byte, then one byte per gamepad)
         pos++;
-        size_t record = 1 + (port[0] == 1) + (port[1] == 1);
+        size_t record = fourscore ? 5 : 1 + (port[0] == 1) + (port[1] == 1);
         while (pos + record <= data.size() && (length < 0 || (long)pads.size() < length))
         {
-            Frame fr{{0, 0}, data[pos]};
+            Frame fr{{0, 0, 0, 0}, data[pos]};
             size_t at = pos + 1;
-            for (int p = 0; p < 2; p++)
-                if (port[p] == 1) fr.pad[p] = gamepadBinary(data[at++]);
+            for (int p = 0; p < (fourscore ? 4 : 2); p++)
+                if (fourscore || port[p] == 1) fr.pad[p] = gamepadBinary(data[at++]);
             pads.push_back(fr);
             pos += record;
         }
         return true;
     }
 
-    // Text: |commands|port0|port1|port2|
+    // Text: |commands|port0|port1|port2| (Four Score: |commands|pad 1|pad 2|pad 3|pad 4|port2|)
     while (pos < data.size() && (length < 0 || (long)pads.size() < length))
     {
         size_t end = pos;
@@ -251,10 +253,10 @@ bool Movie::load(const std::string& path, std::string& error)
         std::vector<std::string> field;
         size_t a = 1;
         for (size_t b; (b = line.find('|', a)) != std::string::npos; a = b + 1) field.push_back(line.substr(a, b - a));
-        if (field.size() < 3) continue;
-        Frame fr{{0, 0}, (uint8_t)std::atoi(field[0].c_str())};
-        for (int p = 0; p < 2; p++)
-            if (port[p] == 1) fr.pad[p] = gamepadText(field[1 + p]);
+        if (field.size() < (fourscore ? 5u : 3u)) continue;
+        Frame fr{{0, 0, 0, 0}, (uint8_t)std::atoi(field[0].c_str())};
+        for (int p = 0; p < (fourscore ? 4 : 2); p++)
+            if (fourscore || port[p] == 1) fr.pad[p] = gamepadText(field[1 + p]);
         pads.push_back(fr);
     }
     return true;
@@ -324,7 +326,7 @@ const char* Movie::extension()
 
 uint16_t Movie::buttons(size_t frame, int pad) const
 {
-    return frame < pads.size() ? pads[frame].pad[pad & 1] : 0;
+    return frame < pads.size() ? pads[frame].pad[pad & 3] : 0;
 }
 
 bool Movie::resetAt(size_t frame) const
@@ -361,21 +363,22 @@ std::string Movie::checksumOf(const std::vector<uint8_t>& ines)
 }
 
 // ---------------------------------------------------------------- recording
-void MovieRecorder::frame(uint64_t f, uint16_t pad0, uint16_t pad1)
+void MovieRecorder::frame(uint64_t f, uint16_t pad0, uint16_t pad1, uint16_t pad2, uint16_t pad3)
 {
-    lines.resize((size_t)f, Movie::Frame{{0, 0}, 0});
-    lines.push_back(Movie::Frame{{pad0, pad1}, 0});
+    lines.resize((size_t)f, Movie::Frame{{0, 0, 0, 0}, 0});
+    lines.push_back(Movie::Frame{{pad0, pad1, pad2, pad3}, 0});
 }
 
 void MovieRecorder::reset(uint64_t f)
 {
-    lines.resize((size_t)f, Movie::Frame{{0, 0}, 0});
-    lines.push_back(Movie::Frame{{0, 0}, 1});      // 1: Soft Reset
+    lines.resize((size_t)f, Movie::Frame{{0, 0, 0, 0}, 0});
+    lines.push_back(Movie::Frame{{0, 0, 0, 0}, 1});      // 1: Soft Reset
 }
 
 void MovieRecorder::continueFrom(const Movie& movie)
 {
     lines = movie.pads;
+    fourScore = movie.fourscore;
     battery = movie.battery;                      // (the state may be from an earlier session)
     rerecords++;
 }
@@ -391,8 +394,8 @@ bool MovieRecorder::save(const std::string& path, std::string& error) const
     std::string text = "version 3\nemuVersion 22020\nrerecordCount " + std::to_string(rerecords) +
                        "\npalFlag 0\nromFilename " + romFilename + "\n";
     if (!romChecksum.empty()) text += "romChecksum " + romChecksum + "\n";
-    text += "guid 00000000-0000-0000-0000-000000000000\nfourscore 0\nmicrophone 0\nport0 1\nport1 1\n"
-            "port2 0\nFDS 0\nNewPPU 0\ncomment author nes2cpp\n";
+    text += std::string("guid 00000000-0000-0000-0000-000000000000\nfourscore ") + (fourScore ? "1" : "0") +
+            "\nmicrophone 0\nport0 1\nport1 1\nport2 0\nFDS 0\nNewPPU 0\ncomment author nes2cpp\n";
 #endif
     if (!battery.empty())
     {
@@ -414,12 +417,13 @@ bool MovieRecorder::save(const std::string& path, std::string& error) const
         text += "\n";
     }
 #else
-    // |commands|RLDUTSBA|RLDUTSBA||  (character k: bit k of the setButtons() layout)
+    // |commands|RLDUTSBA|RLDUTSBA||  (character k: bit k of the setButtons() layout;
+    // the Four Score: four of them)
     static const char* names = "RLDUTSBA";
     for (const Movie::Frame& fr : lines)
     {
         text += "|" + std::to_string(fr.commands) + "|";
-        for (int p = 0; p < 2; p++)
+        for (int p = 0; p < (fourScore ? 4 : 2); p++)
         {
             for (int k = 0; k < 8; k++) text += (fr.pad[p] >> k) & 1 ? names[k] : '.';
             text += "|";

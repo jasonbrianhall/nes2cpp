@@ -114,6 +114,12 @@ public:
     virtual int zapperSetting() { return 0; }
     virtual void setZapperSetting(int) {}
     virtual bool zapperActive() { return false; }
+
+    // Four Score (players 3 and 4): 0 = auto (games known to use it),
+    // 1 = on, 2 = off; fourScoreActive: in use for this game
+    virtual int fourScoreSetting() { return 0; }
+    virtual void setFourScoreSetting(int) {}
+    virtual bool fourScoreActive() { return false; }
 };
 
 class GuiDialog;

@@ -35,6 +35,14 @@ public:
 
     void run();                                   // does not return until Quit
     void setButtons(int pad, uint8_t buttons);    // bit order: A B Select Start Up Down Left Right
+    // Four Score (the NES 4-player adapter) in both ports: pads 2 and 3
+    // (setButtons) are players 3 and 4. After a strobe $4016 gives 24 bits
+    // (pad 0, pad 2, the adapter's signature) and $4017 the same for pads 1
+    // and 3. With the Zapper on, it keeps port 2.
+    void setFourScore(bool on) { fourScoreOn = on; }
+    bool fourScore() const { return fourScoreOn; }
+    // The ROM's NES 2.0 header says it's played with the Four Score
+    bool romWantsFourScore() const { return romExpansionDevice == 0x03; }
     // Zapper (light gun) in port 2: aim at picture pixel (x, y), or -1 when
     // off the picture; trigger pulled or not
     void setZapper(bool enabled, int x = -1, int y = -1, bool trigger = false)
@@ -403,11 +411,21 @@ private:
     bool inNmi = false;                           // inside an NMI handler (nmiDepth > 0)
     int nmiDepth = 0;                             // NMIs nest when a handler runs past VBlank
 
-    uint8_t buttons[2] = {0, 0};
+    uint8_t buttons[4] = {0, 0, 0, 0};
     bool zapperOn = false, zapperTrigger = false;
     int zapperX = -1, zapperY = -1;
     uint8_t shiftRegister[2] = {0, 0};
     bool strobe = false;
+    // Four Score: each port's 24-bit report, read from the top bit (ones come
+    // in at the bottom, so reads past 24 give 1). Not in save states: they
+    // are made between frames, and the game strobes before it reads again.
+    bool fourScoreOn = false;
+    uint32_t fourScoreShift[2] = {0, 0};
+    uint8_t romExpansionDevice = 0;               // NES 2.0 header byte 15
+    uint32_t fourScoreReport(int port) const
+    {
+        return ((uint32_t)buttons[port] << 16) | ((uint32_t)buttons[port + 2] << 8) | (port ? 0x20u : 0x10u);
+    }
 
     void endFrame();
     void powerOnMapping();
