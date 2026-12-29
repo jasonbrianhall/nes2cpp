@@ -514,16 +514,38 @@ static void audioCallback(void*, Uint8* stream, int len)
     }
 }
 
-// gain: 0-256 (256 = the game's own level)
-static void pushAudio(std::vector<int16_t>& samples, bool enabled, int gain = 256)
+// Slow motion: each sample becomes slow of them (straight lines from the
+// one before), so the sound plays slower and lower instead of breaking up
+static void stretchAudio(std::vector<int16_t>& samples, int slow)
+{
+    static int16_t prev[AUDIO_CHANNELS] = {};
+    static std::vector<int16_t> out;
+    size_t frames = samples.size() / AUDIO_CHANNELS;
+    out.resize(frames * slow * AUDIO_CHANNELS);
+    int16_t* o = out.data();
+    for (size_t i = 0; i < frames; i++)
+        for (int j = 1; j <= slow; j++)
+            for (int c = 0; c < AUDIO_CHANNELS; c++)
+            {
+                int cur = samples[i * AUDIO_CHANNELS + c];
+                *o++ = (int16_t)(prev[c] + (cur - prev[c]) * j / slow);
+            }
+    for (int c = 0; c < AUDIO_CHANNELS && frames; c++) prev[c] = samples[(frames - 1) * AUDIO_CHANNELS + c];
+    samples.swap(out);
+}
+
+// gain: 0-256 (256 = the game's own level); slow: slow motion's 2 or 4
+static void pushAudio(std::vector<int16_t>& samples, bool enabled, int gain = 256, int slow = 1)
 {
     if (enabled && gain < 256)
         for (int16_t& s : samples) s = (int16_t)((s * gain) / 256);
+    if (enabled && slow > 1) stretchAudio(samples, slow);
     if (enabled)
     {
         SDL_LockAudio();
-        // keep latency bounded: drop the frame if more than ~6 frames are queued
-        if (ringFill() < SAMPLE_RATE / 60 * 6 * AUDIO_CHANNELS)
+        // keep latency bounded: drop the frame if more than ~6 frames are
+        // queued (slow motion: a frame's sound is 2 or 4 frames long)
+        if (ringFill() < SAMPLE_RATE / 60 * (5 + slow) * AUDIO_CHANNELS)
             for (int16_t s : samples)
             {
                 int next = (ringWrite + 1) % RING_SIZE;
@@ -599,6 +621,14 @@ public:
     // fast as it goes
     int ffSpeed = 3;
     int ffJoyButton = -1;
+    // Slow motion: ` (the key left of 1), Game > Slow Motion or [input]
+    // slow_motion_joy (a button of player 1's joystick) goes Off -> 1/2 ->
+    // 1/4 -> Off. The frames come 2 or 4 times as far apart and the sound is
+    // stretched to match. Not saved: the game always starts at normal speed.
+    int slowFactor = 1;                   // 1 (off), 2 or 4
+    int slowJoyButton = -1;
+    bool slowJoyWas = false;
+    PadBits slowLatch[2] = {0, 0};        // buttons pressed while waiting for the next slow frame
     unsigned ffCount = 0;                 // frames run fast (every ffSpeed-th is shown)
     double ffShown = 0;                   // Max: when a frame was last shown
     bool resumeChecked = false;           // (looked for slot 0 at the start)
@@ -739,6 +769,7 @@ public:
         ffSpeed = settings.getInt("general", "fast_forward_speed", 3);
         if (ffSpeed != 0 && (ffSpeed < 2 || ffSpeed > 4)) ffSpeed = 3;
         ffJoyButton = settings.getInt("input", "fast_forward_joy", -1);
+        slowJoyButton = settings.getInt("input", "slow_motion_joy", -1);
 #ifdef SNES2CPP
         lrRewindOn = settings.getInt("input", "lr_rewind", 1) != 0;
         frameSkipSetting = settings.getInt("video", "frame_skip", frameSkipSetting);
@@ -762,6 +793,15 @@ public:
         ffSpeed = v;
         settings.setInt("general", "fast_forward_speed", v);
         save();
+    }
+    int slowMotion() override { return slowFactor; }
+    void cycleSlowMotion() override { slowFactor = slowFactor == 1 ? 2 : slowFactor == 2 ? 4 : 1; }
+    // Slow motion's joystick button: a press goes to the next speed
+    void slowMotionButton()
+    {
+        bool held = inputConfig.joyButtonHeld(inputConfig.player[0].joystick, slowJoyButton);
+        if (held && !slowJoyWas && !waiting()) cycleSlowMotion();
+        slowJoyWas = held;
     }
     bool fastForwardHeld()
     {
@@ -1420,6 +1460,7 @@ public:
             return;
         }
         if (ctrl && sc == SDL_SCANCODE_M) { setMuted(!soundMuted); volumeNotice(); return; }
+        if (!ctrl && !alt && sc == SDL_SCANCODE_GRAVE) { cycleSlowMotion(); return; }
 #ifndef __DJGPP__
         if (sc == SDL_SCANCODE_F11) { setVideoMode(fullscreen ? windowScale - 1 : 4); return; }
 #endif
@@ -2249,8 +2290,8 @@ int main(int argc, char** argv)
                 std::printf("movie ended at frame %llu; the controllers are yours\n", (unsigned long long)f);
             }
             fe.nextInputFrame();   // turbo A/B
-            pad0 = fe.buttons(0);
-            pad1 = fe.buttons(1);
+            pad0 = fe.buttons(0) | fe.slowLatch[0];
+            pad1 = fe.buttons(1) | fe.slowLatch[1];
             // Just back from a rewind: wait for the buttons to be let go
             if (fe.rewindWaitRelease)
             {
@@ -2265,6 +2306,7 @@ int main(int argc, char** argv)
             if (fe.zapperActive()) fe.stopRecording("the Zapper can't be recorded in a movie");
             else fe.recorder->frame(f, pad0, pad1);
         }
+        fe.slowLatch[0] = fe.slowLatch[1] = 0;
         fe.updateZapper(true);
         // Fast forward: the frames come faster and only about 60 a second are
         // shown. (The sound can't keep up and drops out: pushAudio() keeps it
@@ -2280,20 +2322,34 @@ int main(int argc, char** argv)
         }
         else
             fe.gui.setFastForwardLabel("");
+        fe.slowMotionButton();
+        int slow = !ff ? fe.slowFactor : 1;
+        fe.gui.setSlowMotionLabel(slow > 1 ? "1/" + std::to_string(slow) : "");
 #ifdef SNES2CPP
         if (fe.framesSkipped > 0) show = false;   // (frame skip: this one wasn't drawn)
 #endif
         if (show) { fe.present(); fe.ffShown = now; }
-        pushAudio(engine.audio(), audioOn && !fe.quitSaving, fe.audioGain());
+        pushAudio(engine.audio(), audioOn && !fe.quitSaving, fe.audioGain(), slow);
 
         // Pace to 60.1 Hz (fast forward: that many times as fast, or not at all)
         bool behind = false;
         if (ff && fe.ffSpeed <= 0) nextFrame = now;
         else
         {
-            nextFrame += ff ? frameSeconds / fe.ffSpeed : frameSeconds;
+            nextFrame += ff ? frameSeconds / fe.ffSpeed : frameSeconds * slow;
             now = SDL_GetPerformanceCounter() / frequency;
             behind = now > nextFrame;
+            // Slow motion: wait a normal frame at a time, keeping the buttons
+            // pressed meanwhile for the next frame, so a quick tap isn't missed
+            while (slow > 1 && nextFrame - now > frameSeconds)
+            {
+                SDL_Delay((Uint32)(frameSeconds * 1000.0));
+                fe.pumpEvents();
+                if (fe.waiting()) break;
+                fe.slowLatch[0] |= fe.buttons(0);
+                fe.slowLatch[1] |= fe.buttons(1);
+                now = SDL_GetPerformanceCounter() / frequency;
+            }
             if (nextFrame > now) SDL_Delay((Uint32)((nextFrame - now) * 1000.0));
             else if (now - nextFrame > frameSeconds * 5) nextFrame = now;
         }

@@ -134,7 +134,10 @@ play and shows again when you move the mouse. The game pauses (and goes quiet) w
 background; Game > Pause in Background turns that off. F5-F8 save the game state to slot 1-4, Ctrl+F5-F8 load it;
 Game > Save State... and Load State... show each slot's picture and when it was saved.
 Hold Tab to fast-forward (Game > Fast Forward: 2x, 3x, 4x or Max; a pad button can be set with
-`[input] fast_forward_joy`).
+`[input] fast_forward_joy`). The `` ` `` key (left of 1) or Game > Slow Motion slows the game
+to 1/2, then 1/4, then back to normal speed, for presses that need precise timing such as the
+swing meter in NES Open; the sound slows down with it, an octave lower at 1/2 (a pad button:
+`[input] slow_motion_joy`). It isn't saved, so the game always starts at normal speed.
 F12 (or Game > Screenshot) saves the game's picture as a PNG, at the size it is drawn
 (256x240; with Overscan on, without the cropped edges), without the menus. Screenshots go in
 a `screenshots` folder next to the save states (`~/.config/nes2cpp/screenshots`),

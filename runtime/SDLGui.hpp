@@ -67,6 +67,9 @@ public:
     // Fast forward (hold Tab): 2, 3 or 4 times as fast, or 0 for as fast as it goes
     virtual int fastForwardSpeed() { return 3; }
     virtual void setFastForwardSpeed(int) {}
+    // Slow motion (`): 1 (off), 2 (half speed) or 4 (quarter); cycle: the next one
+    virtual int slowMotion() { return 1; }
+    virtual void cycleSlowMotion() {}
     virtual bool autoResume() { return false; }
     virtual void setAutoResume(bool) {}
     virtual void saveState(int) {}
@@ -147,6 +150,8 @@ public:
     void setPausedLabel(bool on) { pausedLabel = on; }
     // Fast forward running: its speed ("3x", "Max"), empty when it isn't
     void setFastForwardLabel(const std::string& s) { ffLabel = s; }
+    // Slow motion on: its speed ("1/2", "1/4"), empty when it's off
+    void setSlowMotionLabel(const std::string& s) { slowLabel = s; }
 
     // Short on-screen notice for save/load state ("State 1 saved"), shown
     // for a couple of seconds with an icon and a shrinking time bar
@@ -187,7 +192,7 @@ private:
     uint32_t lastMouseMove = 0;
     bool mouseSeen = false;
     bool pausedLabel = false;
-    std::string ffLabel;
+    std::string ffLabel, slowLabel;
     bool zapperMode = false;
     bool softwareCursor = true;
     std::string toastText;
