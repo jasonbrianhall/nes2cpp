@@ -135,6 +135,12 @@ background; Game > Pause in Background turns that off. F5-F8 save the game state
 Game > Save State... and Load State... show each slot's picture and when it was saved.
 Hold Tab to fast-forward (Game > Fast Forward: 2x, 3x, 4x or Max; a pad button can be set with
 `[input] fast_forward_joy`).
+F12 (or Game > Screenshot) saves the game's picture as a PNG, at the size it is drawn
+(256x240; with Overscan on, without the cropped edges), without the menus. Screenshots go in
+a `screenshots` folder next to the save states (`~/.config/nes2cpp/screenshots`),
+named after the program and the time (`smb-20261229-104512.png`); on MS-DOS next to the
+program, as `SMB0001.PNG`, `SMB0002.PNG` and so on. `[general] screenshot_folder` in
+`<program>.cfg` picks another folder.
 
 Rewind: Backspace (L1 on a pad) opens a menu of the last 5 minutes, one point a
 second (left/right 1 second, up/down 10, A to go back, B to cancel); `\` (R1)

@@ -71,6 +71,8 @@ public:
     virtual void setAutoResume(bool) {}
     virtual void saveState(int) {}
     virtual void loadState(int) {}
+    // Save the game's picture as a PNG (F12)
+    virtual void screenshot() {}
     virtual bool stateExists(int) { return false; }
     // Save/load state pickers: slot s (1-4) saved at (seconds since 1970,
     // 0 = empty) and its picture (128x120 RGB565, or null); read again when

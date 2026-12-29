@@ -379,8 +379,8 @@ The window is nes2cpp's front end, the same as for NES games: Esc opens the
 menus (Input for both pads' keys and buttons on two pages, Video, Sound,
 Game), rewind (Backspace for the menu of the last 5 minutes, `\` back about
 5 seconds), F5-F8 save to slot 1-4 and Ctrl+F5-F8 load (Game > Save State...
-and Load State... show each slot's picture), Tab fast-forwards, and quitting
-saves where you are for the next start. Settings are in `<program>.cfg`.
+and Load State... show each slot's picture), Tab fast-forwards, F12 saves a
+screenshot (PNG), and quitting saves where you are for the next start. Settings are in `<program>.cfg`.
 
 Default keys, player 1: arrows, X = A, Z = B, S = X, A = Y, Q = L, W = R,
 Enter = Start, Right Shift = Select, V / C turbo A / B. Player 2: I K J L for

@@ -88,6 +88,7 @@ int snesHeadlessMain(int argc, char** argv);   // SnesTests.cpp: --headless runs
 #include "SDLGui.hpp"
 #include "SDLInput.hpp"
 #include "Rewind.hpp"
+#include "PngWriter.hpp"
 #include "SimpleINI.hpp"
 #ifndef __DJGPP__
 #include "XBRZScaler.hpp"
@@ -585,6 +586,14 @@ public:
     // Resume at start ([general] auto_resume): quitting saves the game to
     // slot 0 (<program>0.sav), and the next start goes on from there
     bool autoResumeOn = true;
+    // Screenshots (F12, or Game > Screenshot): the game's picture as a PNG,
+    // at the size it is drawn (256x240; with Video > Overscan on, the edges
+    // it crops are left out too), without the menus or the Zapper's
+    // crosshair. In a "screenshots" folder next to the save states, named
+    // after the program and the time: smb-20261229-104512.png. DOS: next to
+    // the program, as SMB0001.PNG, SMB0002.PNG... [general] screenshot_folder:
+    // another folder.
+    std::string screenshotFolder;
     // Fast forward while Tab (or [input] fast_forward_joy, a button of player
     // 1's joystick) is held: [general] fast_forward_speed 2-4 times, 0 = as
     // fast as it goes
@@ -726,6 +735,7 @@ public:
         }
         soundMuted = settings.getInt("sound", "mute", 0) != 0;
         autoResumeOn = settings.getInt("general", "auto_resume", 1) != 0;
+        screenshotFolder = settings.getString("general", "screenshot_folder", "");
         ffSpeed = settings.getInt("general", "fast_forward_speed", 3);
         if (ffSpeed != 0 && (ffSpeed < 2 || ffSpeed > 4)) ffSpeed = 3;
         ffJoyButton = settings.getInt("input", "fast_forward_joy", -1);
@@ -1305,6 +1315,84 @@ public:
         }
     }
 
+    // ---- screenshots
+    std::string screenshotPath()
+    {
+        std::string dir = screenshotFolder;
+        struct stat st;
+#ifdef __DJGPP__
+        if (dir.empty()) dir = dataDir;
+        else if (dir.back() != '/' && dir.back() != '\\') dir += "\\";
+        std::string stem;
+        for (char c : name)
+        {
+            if (stem.size() >= 4) break;
+            if (std::isalnum((unsigned char)c)) stem += (char)std::toupper((unsigned char)c);
+        }
+        if (stem.empty()) stem = "SHOT";
+        for (int n = 1; n <= 9999; n++)
+        {
+            char num[8];
+            std::snprintf(num, sizeof(num), "%04d", n);
+            std::string p = dir + stem + num + ".PNG";
+            if (stat(p.c_str(), &st) != 0) return p;
+        }
+        return "";
+#else
+        if (dir.empty()) dir = dataDir + "screenshots";
+        while (dir.size() > 1 && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
+        makeDir(dir);
+        dir += "/";
+        char stamp[32];
+        std::time_t now = std::time(nullptr);
+        std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
+        std::string p = dir + name + "-" + stamp + ".png";
+        for (int n = 2; stat(p.c_str(), &st) == 0 && n < 100; n++)   // two in the same second
+            p = dir + name + "-" + stamp + "-" + std::to_string(n) + ".png";
+        return p;
+#endif
+    }
+
+    void screenshot() override
+    {
+        uint32_t now = SDL_GetTicks();
+        int x0 = cropX(), y0 = cropY(), w = visW(), h = visH();
+        std::vector<uint8_t> rgb((size_t)w * h * 3);
+#ifdef __DJGPP__
+        const uint16_t* fb = engine.frameBuffer565();
+#else
+        const uint32_t* fb = engine.frameBuffer();
+#endif
+        for (int y = 0; y < h; y++)
+        {
+            uint8_t* dst = &rgb[(size_t)y * w * 3];
+            for (int x = 0; x < w; x++)
+            {
+#ifdef __DJGPP__
+                uint16_t c = fb[(y0 + y) * 256 + x0 + x];
+                int r = (c >> 11) & 0x1F, g = (c >> 5) & 0x3F, b = c & 0x1F;
+                *dst++ = (uint8_t)((r << 3) | (r >> 2));
+                *dst++ = (uint8_t)((g << 2) | (g >> 4));
+                *dst++ = (uint8_t)((b << 3) | (b >> 2));
+#else
+                uint32_t c = fb[(y0 + y) * 256 + x0 + x];
+                *dst++ = (uint8_t)(c >> 16);
+                *dst++ = (uint8_t)(c >> 8);
+                *dst++ = (uint8_t)c;
+#endif
+            }
+        }
+        std::string path = screenshotPath();
+        if (path.empty() || !writePNG(path.c_str(), w, h, rgb.data()))
+        {
+            std::fprintf(stderr, "couldn't save the screenshot %s\n", path.c_str());
+            gui.showToast("Couldn't save the screenshot", Gui::TOAST_ERROR, now);
+            return;
+        }
+        std::printf("Screenshot saved: %s\n", path.c_str());
+        gui.showToast("Screenshot saved", Gui::TOAST_SAVE, now);
+    }
+
     // ---- events
     void hotkey(int sc, bool ctrl, bool alt)
     {
@@ -1335,6 +1423,7 @@ public:
 #ifndef __DJGPP__
         if (sc == SDL_SCANCODE_F11) { setVideoMode(fullscreen ? windowScale - 1 : 4); return; }
 #endif
+        if (sc == SDL_SCANCODE_F12 && !ctrl && !alt) { screenshot(); return; }
     }
 
     void mouseToPicture(float x, float y, int* px, int* py)

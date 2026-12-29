@@ -1050,6 +1050,7 @@ public:
 #ifndef __DJGPP__
             "F11         Full screen",
 #endif
+            "F12         Screenshot (PNG)",
             "Controls: Input menu",
 #ifndef SNES2CPP
             "Zapper: mouse (Input > Zapper)",
@@ -1076,7 +1077,7 @@ private:
 // ---------------------------------------------------------------- menus
 enum MenuId {
     M_RESET = 1, M_PAUSE, M_EXIT, M_BGPAUSE, M_AUTORESUME, M_FFSPEED,
-    M_SAVEPICK, M_LOADPICK,
+    M_SAVEPICK, M_LOADPICK, M_SCREENSHOT,
     M_VIDEO, M_SCALE, M_SMOOTH, M_FILTER, M_OVERSCAN,   // (host.videoOption(id - M_SCALE))
     M_SPRLIMIT, M_FRAMESKIP,
     M_INPUT1, M_INPUT2, M_ZAPPER, M_LRREWIND,
@@ -1100,6 +1101,7 @@ static const std::vector<Menu>& menus()
                     { nullptr, nullptr, 0 },
                     { "Save State...", "F5-F8", M_SAVEPICK },
                     { "Load State...", "Ctrl+F5-F8", M_LOADPICK },
+                    { "Screenshot", "F12", M_SCREENSHOT },
                     { nullptr, nullptr, 0 },
                     { "Exit", "Alt+X", M_EXIT } } },
         { "Video", { { "Display Mode...", "", M_VIDEO },
@@ -1371,6 +1373,7 @@ void Gui::runMenuItem(int menu, int item)
             break;
         case M_SAVEPICK: dialog.reset(new StateSlotsDialog(*this, true)); break;
         case M_LOADPICK: dialog.reset(new StateSlotsDialog(*this, false)); break;
+        case M_SCREENSHOT: close(); host.screenshot(); break;
         case M_VIDEO: dialog.reset(new VideoDialog(*this)); break;
         case M_SPRLIMIT:
             host.setSpriteLimit(!host.spriteLimit());   // the menu stays open to show it
