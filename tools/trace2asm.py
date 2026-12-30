@@ -1002,6 +1002,11 @@ def local_labels(plans, dis):
             elif ins.mode in ('abs', 'abx', 'aby', 'ind') and ins.operand in plan.labels:
                 pinned.add(ins.operand)        # used as data or through JSR: keep it global
         overlapped = {a for a in plan.code if a not in plan.kept}
+        # an overlapped start inside a kept instruction's bytes prints no label,
+        # so it starts no ca65 scope (one between two @skip targets made them
+        # the same name in one scope)
+        covered = {pc + i for pc, ins in plan.kept.items() for i in range(1, ins.size)}
+        overlapped -= covered
         # The address after a JSR is where its RTS comes back: the code record
         # logs it as an entry (the converter needs that), but nothing in the
         # listing names it, so it gets no label
