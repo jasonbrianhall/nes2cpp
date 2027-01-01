@@ -10,7 +10,9 @@
  * D-pad), 8-11 X, Y, L and R (SDLInput's SNES bindings).
  */
 
+#include <cctype>
 #include <cstdint>
+#include <string>
 #include "StateIO.hpp"
 
 // The same enums ControllerSDL.hpp has (and guards), so the core builds
@@ -66,6 +68,7 @@ public:
 
     // Serial port ($4016 strobe, $4016/$4017 data bit 0)
     void strobe(bool on) { latching = on; if (on) shift = held; }
+    bool latched() const { return latching; }
     // The joypad auto-read latches the pad and clocks its 16 bits out, so a
     // read of $4016/$4017 after it gets the 1s a standard pad shifts in after
     // its buttons (games check that bit to see whether a pad is plugged in:
@@ -85,5 +88,21 @@ private:
     uint16_t held = 0, shift = 0;
     bool latching = false;
 };
+
+// Games known to take four or more players through the Super Multitap, by
+// a piece of the ROM's file name or of its header title (either will do)
+inline bool snesMultitapGame(std::string n)
+{
+    for (auto& c : n) c = (char)tolower((unsigned char)c);
+    static const char* const names[] = {
+        "super tetris 3", "super bomberman", "bomberman b-daman", "b-daman", "secret of mana",
+        "seiken densetsu", "nba jam", "nba hang time", "nba hangtime", "nba give", "fifa",
+        "saturday night slam", "muscle bomber", "micro machines", "street racer", "top gear 3000",
+        "barkley", "wacky sports", "smash tennis", "super family tennis",
+    };
+    for (const char* k : names)
+        if (n.find(k) != std::string::npos) return true;
+    return false;
+}
 
 #endif

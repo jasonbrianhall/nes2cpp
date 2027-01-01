@@ -68,9 +68,15 @@ public:
     bool pal() const { return core.pal(); }
     double framesPerSecond() const { return core.pal() ? 50.007 : 60.0988; }
 
-    // Buttons, player 0/1: bit 15 down = A B Select Start Up Down Left Right X Y L R
-    // (SDLInput's order)
+    // Buttons, player 0-3: bit 15 down = A B Select Start Up Down Left Right X Y L R
+    // (SDLInput's order); players 2 and 3 play through the Multitap
     void setButtons(int pad, uint16_t buttons);
+    // The front end's four-player switch (the NES build's Four Score): the
+    // Super Multitap here. romWantsFourScore: a game known to take four
+    // players, by its header title (the front end also tries the file name).
+    void setFourScore(bool on) { core.setMultitap(on); }
+    bool fourScore() const { return core.multitapOn(); }
+    bool romWantsFourScore() const { return snesMultitapGame(core.cartridge().title()); }
     // (RAM code and the SA-1's too; make trace's --interpret notes the
     // background tiles for make tbl, make fuzz's runs don't)
     void setInterpretAll(bool on)

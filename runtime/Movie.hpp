@@ -26,7 +26,8 @@
 // (s Select, S Start, l and r the shoulder buttons; '.' not pressed). The
 // header starts with "snes2cpp movie 1" and names the ROM by its SHA-256
 // (romSha256); batteryRam is the cartridge's SRAM. Command 1 or 2 in the
-// first field: the Reset button.
+// first field: the Reset button. "multitap 1": made with the Super Multitap,
+// four pad fields a frame (fourScore() is true for it).
 
 #include <cstdint>
 #include <string>

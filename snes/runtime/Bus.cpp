@@ -156,7 +156,7 @@ void SNESBus::writeB(uint8_t reg, uint8_t v)
 uint8_t SNESBus::readIO(uint16_t a)
 {
     if (a == 0x4016) return (mdr & 0xFC) | pad1.serialBit();
-    if (a == 0x4017) return (mdr & 0xE0) | 0x1C | pad2.serialBit();
+    if (a == 0x4017) return (mdr & 0xE0) | 0x1C | port2Bits();
     if (a >= 0x4300) {
         DMAChannel& d = dma[(a >> 4) & 7];
         switch (a & 0x0F) {
@@ -204,7 +204,11 @@ uint8_t SNESBus::readIO(uint16_t a)
 
 void SNESBus::writeIO(uint16_t a, uint8_t v)
 {
-    if (a == 0x4016) { pad1.strobe(v & 1); pad2.strobe(v & 1); return; }
+    if (a == 0x4016) {
+        pad1.strobe(v & 1); pad2.strobe(v & 1);
+        pad3.strobe(v & 1); pad4.strobe(v & 1);      // (the Multitap's: latched all together)
+        return;
+    }
     if (a >= 0x4300) {
         cart.dmaRegWrite(a, v);                      // (the S-DD1 watches these)
         DMAChannel& d = dma[(a >> 4) & 7];
@@ -293,13 +297,45 @@ void SNESBus::startVBlank()
     vblankClock = ~(uint64_t)0;
     if (nmitimen & 0x80) { nmiPending = true; stopClock = 0; }
     if (nmitimen & 0x01) {   // joypad auto-read: about 3 lines, $4212 bit 0 meanwhile
-        joy[0] = pad1.bits();
-        joy[1] = pad2.bits();
-        pad1.autoRead();
-        pad2.autoRead();
-        joy[2] = joy[3] = 0;
+        autoReadPads();
         autoReadBusy = true;
     }
+}
+
+// The auto-read: each port's two data lines, 16 bits each, into $4218-$421F
+// (JOY1/JOY3 port 1, JOY2/JOY4 port 2). It latches every pad, then clocks
+// the ones on the lines: through the Multitap, the pair WRIO bit 7 picks
+// (the other pair stays latched, for the game to read from $4017).
+void SNESBus::autoReadPads()
+{
+    joy[0] = pad1.bits();
+    pad1.autoRead();
+    joy[2] = 0;
+    if (!multitap) {
+        joy[1] = pad2.bits();
+        joy[3] = 0;
+        pad2.autoRead();
+    } else if (wrio & 0x80) {
+        joy[1] = pad2.bits();
+        joy[3] = pad3.bits();
+        pad2.autoRead(); pad3.autoRead();
+        pad4.strobe(true); pad4.strobe(false);
+    } else {
+        joy[1] = pad4.bits();
+        joy[3] = 0;                                   // (controller 5: none)
+        pad4.autoRead();
+        pad2.strobe(true); pad2.strobe(false);
+        pad3.strobe(true); pad3.strobe(false);
+    }
+}
+
+// $4017's data lines (bit 0, bit 1): pad 2, or the Multitap's as above
+uint8_t SNESBus::port2Bits()
+{
+    if (!multitap) return pad2.serialBit();
+    if (pad2.latched()) return 2;                    // latch held: line 2 high, the Multitap is there
+    if (wrio & 0x80) return pad2.serialBit() | (pad3.serialBit() << 1);
+    return pad4.serialBit();                         // (line 2: controller 5, none)
 }
 
 void SNESBus::endVBlank()

@@ -1132,7 +1132,9 @@ static const std::vector<Menu>& menus()
                      { "Mute", "Ctrl+M", M_MUTE } } },
 #ifdef SNES2CPP
         { "Input", { { "Player 1...", "", M_INPUT1 }, { "Player 2...", "", M_INPUT2 },
+                     { "Player 3...", "", M_INPUT3 }, { "Player 4...", "", M_INPUT4 },
                      { nullptr, nullptr, 0 },
+                     { "Multitap (4 players)", "", M_FOURSCORE },
                      { "Hold L+R to Rewind", "", M_LRREWIND } } },
 #else
         { "Input", { { "Player 1...", "", M_INPUT1 }, { "Player 2...", "", M_INPUT2 },

@@ -38,7 +38,11 @@ void InputConfig::setDefaults(int p)
     // Select, Enter = Start) and S A = X Y, Q W = L R, the arrows; turbo on
     // V C, rewind on Backspace and Backslash. Player 2 (as WarpSNES): I J K L
     // the directions, N M = B A, H U = Y X, Y O = L R, 7 8 = Select Start.
-    if (p == 0) {
+    // Players 3 and 4 (the Multitap): their joysticks only, no keys (they
+    // can be given some in the Input menu).
+    if (p >= 2) {
+        memset(in.key, 0, sizeof(in.key));
+    } else if (p == 0) {
         const int keys[INPUT_BINDINGS] = {
             SDL_SCANCODE_X, SDL_SCANCODE_Z, SDL_SCANCODE_RSHIFT, SDL_SCANCODE_RETURN,
             SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,

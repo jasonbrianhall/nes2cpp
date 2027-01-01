@@ -406,6 +406,15 @@ Start) opens the rewind menu, as on the Switch; a short press of both still
 goes to the game. Input > Hold L+R to Rewind (`[input] lr_rewind = 0`)
 turns that off. Battery RAM is kept in `<program>.srm`.
 
+Four players: games that take them through the Super Multitap (Super
+Tetris 3, Super Bomberman, Secret of Mana, NBA Jam and so on) get players 3
+and 4 under Input > Multitap: Auto (on for games known to use it, by the
+ROM's header title or the file name; `[input] multitap`), On or Off. Players
+3 and 4 play on joysticks 3 and 4, with no keys unless you give them some
+under Input > Player 3 and Player 4. Pad 2 goes through the Multitap's first
+port, so two-player games are the same with it on. A movie made with it on
+has four pad fields a frame (`multitap 1` in its header).
+
 ## Not yet
 
 - The ST018 (an ARM chip, one Shogi game), the Super Game Boy (a Game Boy inside) and the

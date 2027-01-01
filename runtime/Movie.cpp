@@ -267,6 +267,7 @@ bool Movie::loadSnes(const std::vector<uint8_t>& data, std::string& error)
 {
     size_t pos = 0;
     bool first = true;
+    fourscore = false;
     while (pos < data.size() && data[pos] != '|')
     {
         size_t end = pos;
@@ -294,6 +295,7 @@ bool Movie::loadSnes(const std::vector<uint8_t>& data, std::string& error)
         else if (key == "romSha256") checksum = value;
         else if (key == "comment" && value.compare(0, 7, "author ") == 0) author = value.substr(7);
         else if (key == "batteryRam") battery = hexDecode(value);
+        else if (key == "multitap") fourscore = std::atoi(value.c_str()) != 0;
     }
     if (first) { error = "not a snes2cpp movie (.snesmovie)"; return false; }
     pads.clear();
@@ -308,7 +310,10 @@ bool Movie::loadSnes(const std::vector<uint8_t>& data, std::string& error)
         size_t a = 1;
         for (size_t b; (b = line.find('|', a)) != std::string::npos; a = b + 1) field.push_back(line.substr(a, b - a));
         if (field.size() < 2) continue;
-        Frame fr{{snesPadText(field[1]), field.size() > 2 ? snesPadText(field[2]) : (uint16_t)0},
+        // (the Multitap: pads 3 and 4 follow)
+        Frame fr{{snesPadText(field[1]), field.size() > 2 ? snesPadText(field[2]) : (uint16_t)0,
+                  fourscore && field.size() > 3 ? snesPadText(field[3]) : (uint16_t)0,
+                  fourscore && field.size() > 4 ? snesPadText(field[4]) : (uint16_t)0},
                  (uint8_t)std::atoi(field[0].c_str())};
         pads.push_back(fr);
     }
@@ -389,6 +394,7 @@ bool MovieRecorder::save(const std::string& path, std::string& error) const
     std::string text = "snes2cpp movie 1\nrerecordCount " + std::to_string(rerecords) +
                        "\npalFlag 0\nromFilename " + romFilename + "\n";
     if (!romChecksum.empty()) text += "romSha256 " + romChecksum + "\n";
+    if (fourScore) text += "multitap 1\n";      // (four pads a frame)
     text += "comment author nes2cpp\n";
 #else
     std::string text = "version 3\nemuVersion 22020\nrerecordCount " + std::to_string(rerecords) +
@@ -405,11 +411,11 @@ bool MovieRecorder::save(const std::string& path, std::string& error) const
         text += "\n";
     }
 #ifdef SNES2CPP
-    // |commands|UDLRsSYBXAlr|UDLRsSYBXAlr|
+    // |commands|UDLRsSYBXAlr|UDLRsSYBXAlr|  (the Multitap: four of them)
     for (const Movie::Frame& fr : lines)
     {
         text += "|" + std::to_string(fr.commands) + "|";
-        for (int p = 0; p < 2; p++)
+        for (int p = 0; p < (fourScore ? 4 : 2); p++)
         {
             for (int k = 0; k < 12; k++) text += fr.pad[p] & kSnesBits[k] ? kSnesNames[k] : '.';
             text += "|";

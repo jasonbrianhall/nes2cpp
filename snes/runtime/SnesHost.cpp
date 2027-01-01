@@ -54,7 +54,7 @@ void snesStandaloneRom(std::vector<uint8_t>* rom, std::vector<uint8_t>* present)
 
 void SnesHostEngine::setButtons(int pad, uint16_t buttons)
 {
-    SNESPad& p = core.pad(pad);
+    SNESPad& p = core.pad(pad & 3);
     for (int k = 0; k < 12; k++)
         p.setButtonState(Player(pad), (ControllerButton)k, (buttons & (0x8000 >> k)) != 0);
 }

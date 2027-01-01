@@ -85,7 +85,11 @@ public:
     void audioCallback(uint8_t* stream, int length) { apu.mix(stream, length); }
     void takeAudio(std::vector<int16_t>& out) { apu.drain(out); }   // 16-bit stereo, at the rate set
     bool pal() const { return cart.pal(); }
-    SNESPad& pad(int n) { return n ? pad2 : pad1; }
+    // Pads 0 and 1, and 2 and 3: players 3 and 4, through the Super
+    // Multitap in port 2 while it's on (see SNESBus)
+    SNESPad& pad(int n) { return n == 0 ? pad1 : n == 1 ? pad2 : bus.multitapPad(n - 2); }
+    void setMultitap(bool on) { bus.setMultitap(on); }
+    bool multitapOn() const { return bus.multitapOn(); }
     SNESCartridge& cartridge() { return cart; }
     const SNESCartridge& cartridge() const { return cart; }
     uint64_t frameCount() const { return frames; }

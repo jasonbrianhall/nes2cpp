@@ -113,12 +113,26 @@ public:
         if (ramWatch && ramWatch[i]) ramChanged();
     }
 
+    // The Super Multitap in port 2 (off: pad 2 alone, as a plain port).
+    // Its ports are controllers 2 to 5: pad 2, then multitapPad(0) and (1)
+    // for players 3 and 4; the fifth is left empty. WRIO bit 7 ($4201, the
+    // port's I/O line) picks which pair its two data lines carry: 1 pads 2
+    // and 3, 0 pads 4 and 5. With the latch held, data line 2 reads 1:
+    // that's how games see it's there. (A setting, so not in save states.)
+    void setMultitap(bool on) { multitap = on; }
+    bool multitapOn() const { return multitap; }
+    SNESPad& multitapPad(int n) { return n ? pad4 : pad3; }
+
 private:
     SNESCartridge& cart;
     SNESPPU& ppu;
     SNESAPU& apu;
     SNESPad& pad1;
     SNESPad& pad2;
+    SNESPad pad3, pad4;                  // the Multitap's
+    bool multitap = false;
+    uint8_t port2Bits();                 // $4017 bits 0-1
+    void autoReadPads();
 
     uint8_t mdr = 0;                     // open bus: the last value on the data bus
     uint32_t wramAddr = 0;               // $2181-$2183

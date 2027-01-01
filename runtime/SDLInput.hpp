@@ -33,13 +33,9 @@ enum { PAD_X = 12, PAD_Y = 13, PAD_L = 14, PAD_R = 15, INPUT_BINDINGS = 16, PAD_
 enum { INPUT_BINDINGS = 12, PAD_BUTTONS = NES_BUTTONS };
 #endif
 enum { TURBO_RATE_MIN = 1, TURBO_RATE_MAX = 4 };
-// Players with their own controls: NES games have 4 (players 3 and 4
-// play through the Four Score), SNES games 2
-#ifdef SNES2CPP
-enum { INPUT_PLAYERS = 2 };
-#else
+// Players with their own controls: 4 (players 3 and 4 play through the
+// Four Score in NES games, the Super Multitap in SNES games)
 enum { INPUT_PLAYERS = 4 };
-#endif
 
 struct PlayerInput
 {
