@@ -180,6 +180,7 @@ public:
 
 private:
     std::string exeDir;
+    std::string knownTraces;                    // the folder of records that come with nes2cpp
     std::unique_ptr<wxFileConfig> config;
     wxFileHistory history;
 
@@ -311,7 +312,7 @@ bool DropTarget::OnDropFiles(wxCoord, wxCoord, const wxArrayString& files)
 }
 
 BuilderFrame::BuilderFrame(const std::string& dir, const wxString& startRom)
-    : wxFrame(nullptr, wxID_ANY, "nes2cpp Builder"), exeDir(dir), history(9), timer(this, ID_TIMER)
+    : wxFrame(nullptr, wxID_ANY, "nes2cpp Builder"), exeDir(dir), knownTraces(knownTracesDir(dir)), history(9), timer(this, ID_TIMER)
 {
     pollTimer.SetOwner(this, ID_POLL);
 #ifdef _WIN32
@@ -791,7 +792,7 @@ void BuilderFrame::refreshRecords()
     std::vector<std::pair<std::string, std::string>> rows;   // path, where from
     if (!rom.empty())
     {
-        for (const FoundTrace& t : findTraces(rom, programName(), romSha))
+        for (const FoundTrace& t : findTraces(rom, programName(), knownTraces, romSha))
             if (!hiddenRecords.count(t.path)) rows.push_back({t.path, t.from});
         for (auto& e : extraRecords)
             if (std::find_if(rows.begin(), rows.end(), [&](auto& r) { return r.first == e; }) == rows.end())

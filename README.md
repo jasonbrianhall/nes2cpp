@@ -323,7 +323,10 @@ or on the command line (`nes2cpp-builder game.nes a.trace --trace b.trace`),
 e.g. a record a friend made by playing. Records say which ROM they're for (`# rom
 sha256 HEX`: SHA-256 of the ROM after its iNES header), so the builder also finds
 every record in the settings folder made with this ROM, whatever the game was
-called when it was played, and never takes one made with another ROM. (A game
+called when it was played, and never takes one made with another ROM. The records
+in this repo's `traces/` folder are used the same way, but only when their `# rom
+sha256` line names the ROM being built: one without that line can't be checked, so
+it's only used if you add it yourself. (A game
 that finds another ROM's record under its name moves it to `NAME-<hash>.trace`
 and starts a new one.) After you play, the builder sees the new
 code in the record and offers to build again. Settings are kept per ROM, by

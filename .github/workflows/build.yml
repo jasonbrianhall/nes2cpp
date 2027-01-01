@@ -205,9 +205,10 @@ jobs:
         $version = "${{ needs.version.outputs.msi_version }}"
         $src = "stage\nes2cpp-windows"
         # every folder of the portable zip: runtime\, snes\ (the SNES runtime), tools\ and converter\
-        # (the builder's Tools), examples\ and toolchain\ (MinGW-w64, SDL2): thousands of files, harvested
+        # (the builder's Tools), traces\ (known code records), examples\ and toolchain\ (MinGW-w64, SDL2): thousands of files, harvested
         $dirs = @(@("runtime", "RuntimeFiles", "RuntimeDir"), @("snes", "SnesFiles", "SnesDir"),
                   @("tools", "ToolFiles", "ToolsDir"), @("converter", "ConverterFiles", "ConverterDir"),
+                  @("traces", "TraceFiles", "TracesDir"),
                   @("examples", "ExampleFiles", "ExamplesDir"), @("toolchain", "ToolchainFiles", "ToolchainDir"))
         # a folder the zip has and this list doesn't would be left out of the MSI
         $missing = Get-ChildItem $src -Directory | Where-Object { $_.Name -notin ($dirs | ForEach-Object { $_[0] }) }
@@ -220,11 +221,12 @@ jobs:
         & candle.exe -nologo -arch x64 `
           "-dVersion=$version" "-dSourceDir=$src" "-dResDir=res" "-dInstallerDir=installer" `
           "-dRuntimeDir=$src\runtime" "-dSnesDir=$src\snes" "-dToolsDir=$src\tools" "-dConverterDir=$src\converter" `
+          "-dTracesDir=$src\traces" `
           "-dExamplesDir=$src\examples" "-dToolchainDir=$src\toolchain" `
-          installer\nes2cpp.wxs runtime.wxs snes.wxs tools.wxs converter.wxs examples.wxs toolchain.wxs
+          installer\nes2cpp.wxs runtime.wxs snes.wxs tools.wxs converter.wxs traces.wxs examples.wxs toolchain.wxs
         if ($LASTEXITCODE -ne 0) { Write-Error "candle failed"; exit 1 }
         & light.exe -nologo -ext WixUIExtension -out nes2cpp-Windows-x64.msi `
-          nes2cpp.wixobj runtime.wixobj snes.wixobj tools.wixobj converter.wixobj examples.wixobj toolchain.wixobj
+          nes2cpp.wixobj runtime.wixobj snes.wixobj tools.wixobj converter.wixobj traces.wixobj examples.wixobj toolchain.wixobj
         if ($LASTEXITCODE -ne 0) { Write-Error "light failed"; exit 1 }
         Get-Item nes2cpp-Windows-x64.msi | Format-Table Name, Length
 

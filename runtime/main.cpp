@@ -2219,6 +2219,27 @@ int main(int argc, char** argv)
                         "Keys: F5-F8 save state 1-4, Ctrl+F5-F8 load it, Backspace rewind, \\ back 5s, Esc menus\n", argv[0], argv[0]);
             return 0;
         }
+        // A mistyped option (---no-resume) must not start the game without it.
+        // (-psn_...: what older versions of macOS pass a program opened from the Finder)
+        else if (arg.size() > 1 && arg[0] == '-' && arg.compare(0, 5, "-psn_") != 0)
+        {
+            static const char* const known[] = {
+                "--scale", "--mute", "--no-resume", "--no-sprite-limit", "--headless", "--save-every", "--save-state",
+                "--load-state", "--wav", "--movie", "--record", "--press", "--help",
+#ifdef SNES2CPP
+                "--interpret",
+#endif
+            };
+            size_t word = arg.find_first_not_of('-');
+            std::string meant = word == std::string::npos ? std::string() : "--" + arg.substr(word);
+            bool isKnown = false;
+            for (const char* o : known) isKnown = isKnown || meant == o;
+            if (isKnown && meant == arg) std::fprintf(stderr, "%s: a value is missing after it", arg.c_str());
+            else if (isKnown) std::fprintf(stderr, "unknown option %s (did you mean %s?)", arg.c_str(), meant.c_str());
+            else std::fprintf(stderr, "unknown option %s", arg.c_str());
+            std::fprintf(stderr, "; --help lists the options\n");
+            return 2;
+        }
     }
 
 #ifdef NES2CPP_STANDALONE

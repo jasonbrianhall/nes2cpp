@@ -35,6 +35,9 @@ static int usage()
                  "--standalone: a fully converted game. The program has no ROM and no 6502\n"
                  "    interpreter: the graphics and data tables are built in (GameRom.cpp), and if\n"
                  "    the game reaches code that wasn't translated, it exits with a warning.\n"
+                 "Code records are found by themselves: next to the ROM, the ones the game wrote\n"
+                 "    while you played, and those in nes2cpp's traces folder that name this ROM's\n"
+                 "    SHA-256. --no-auto-traces: only the --trace ones.\n"
                  "--record-sessions: the game records every session as a movie\n"
                  "    (<config>/<name>-sessions/), as starting points for tools/fuzz.py. Without\n"
                  "    it, only GAME --record FILE records.\n");
@@ -120,7 +123,12 @@ static int buildCommand(int argc, char** argv)
     }
     if (o.rom.empty()) return usage();
     if (o.name.empty()) o.name = stem(o.rom);
-    if (autoTraces) o.traces = autoFoundTraces(o.rom, o.name);
+    if (autoTraces)
+        for (const FoundTrace& t : findTraces(o.rom, o.name, knownTracesDir(executableDir(argv[0]))))
+        {
+            std::printf("code record %s: %s\n", t.path.c_str(), t.from.c_str());
+            o.traces.push_back(t.path);
+        }
     for (auto& t : extraTraces) o.traces.push_back(t);
     if (o.ini.empty() && fileExists(withoutExtension(o.rom) + ".ini")) o.ini = withoutExtension(o.rom) + ".ini";
 

@@ -126,10 +126,12 @@ struct FoundTrace
 // records under any of playedTraceNames(), and every record in the data
 // directory that names this ROM's SHA-256 whatever it's called. A record
 // that names another ROM is never taken.
+// knownDir (knownTracesDir(), or empty): also the records that come with nes2cpp,
+// but only those that name this ROM's SHA-256; one that doesn't say is left out.
 // (romSha: romSha256(rom), if the caller has it already)
-std::vector<FoundTrace> findTraces(const std::string& rom, const std::string& name,
+std::vector<FoundTrace> findTraces(const std::string& rom, const std::string& name, const std::string& knownDir,
                                    const std::string& romSha = std::string());
-std::vector<std::string> autoFoundTraces(const std::string& rom, const std::string& name);  // their paths
+std::string knownTracesDir(const std::string& exeDir);  // traces/ in the nes2cpp sources, empty if there is none
 std::vector<std::string> readTraceList(const std::string& listFile);  // tools/playtraces.py format
 // distinct "C chunk address" lines (SNES records: ROM entry points and pieces of code in RAM)
 long countTraceInstructions(const std::string& trace);

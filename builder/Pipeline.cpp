@@ -462,7 +462,31 @@ std::string traceRomSha256(const std::string& trace)
     return std::string();
 }
 
-std::vector<FoundTrace> findTraces(const std::string& rom, const std::string& name, const std::string& romSha)
+// The records in the folder that come with nes2cpp, with the ROM each names.
+// The builder window asks every 2 seconds, so the headers are read again only
+// when the folder changed.
+static const std::vector<std::pair<std::string, std::string>>& knownTraces(const std::string& dir)
+{
+    static std::string readDir;
+    static fs::file_time_type readTime;
+    static std::vector<std::pair<std::string, std::string>> traces;   // path, sha256
+    std::error_code ec;
+    fs::file_time_type time = fs::last_write_time(toPath(dir), ec);
+    if (!ec && dir == readDir && time == readTime) return traces;
+    readDir = ec ? std::string() : dir;
+    readTime = time;
+    traces.clear();
+    for (const std::string& p : listFiles(dir, ".trace"))
+    {
+        std::string h = traceRomSha256(p);
+        if (!h.empty()) traces.push_back({p, h});
+    }
+    std::sort(traces.begin(), traces.end());
+    return traces;
+}
+
+std::vector<FoundTrace> findTraces(const std::string& rom, const std::string& name, const std::string& knownDir,
+                                   const std::string& romSha)
 {
     std::vector<FoundTrace> out;
     std::string mine = romSha.empty() ? romSha256(rom) : romSha;
@@ -508,13 +532,9 @@ std::vector<FoundTrace> findTraces(const std::string& rom, const std::string& na
             out.push_back({p, std::string(fuzz ? "fuzzed" : "played") + " as " + n + " (same ROM)"});
         }
     }
-    return out;
-}
-
-std::vector<std::string> autoFoundTraces(const std::string& rom, const std::string& name)
-{
-    std::vector<std::string> out;
-    for (const FoundTrace& t : findTraces(rom, name)) out.push_back(t.path);
+    if (!mine.empty() && !knownDir.empty())
+        for (const auto& t : knownTraces(knownDir))
+            if (t.second == mine && !known(t.first)) out.push_back({t.first, "comes with nes2cpp (same ROM)"});
     return out;
 }
 
@@ -712,6 +732,14 @@ static bool findRepo(const std::string& exeDir, std::string& repo)
             return true;
         }
     return false;
+}
+
+std::string knownTracesDir(const std::string& exeDir)
+{
+    std::string repo;
+    if (!findRepo(exeDir, repo)) return std::string();
+    std::string dir = joinPath(repo, "traces");
+    return isDirectory(dir) ? dir : std::string();
 }
 
 bool findToolchain(Target target, const std::string& exeDir, Toolchain& tc, std::string& error)

@@ -7,6 +7,7 @@
 #   nes2cpp-builder.exe     the GUI           nes2cpp.exe   the same from a command line
 #   runtime/                the game runtime sources every build compiles
 #   snes/runtime/           the SNES runtime (snes2cpp), for .sfc / .smc games
+#   traces/                 code records of known ROMs (by SHA-256), used when you build one
 #   examples/hello/         a small homebrew ROM to try (and snes_hello, a SNES one)
 #   toolchain/mingw64/      MinGW-w64 (WinLibs GCC, POSIX threads, MSVCRT)
 #   toolchain/SDL2/         SDL2's static library and headers
@@ -61,6 +62,12 @@ cp tools/tracer/Recorder.cpp "$dist/tools/tracer/"
 cp tools/tracer/stub/*.hpp "$dist/tools/tracer/stub/"
 cp tools/fuzz.py tools/playtraces.py tools/trace2asm.py "$dist/tools/"
 cp converter/*.py "$dist/converter/"
+# The code records that say which ROM they're for: the builder uses the ones that
+# name the SHA-256 of the ROM it builds (it can't check the others, so they stay out)
+mkdir -p "$dist/traces"
+for f in traces/*.trace; do
+    if head -n 20 "$f" | grep -q '^# rom sha256 '; then cp "$f" "$dist/traces/"; fi
+done
 cp -r "$sdl/include" "$dist/toolchain/SDL2/"
 cp "$sdl/lib/libSDL2.a" "$sdl/lib/libSDL2main.a" "$dist/toolchain/SDL2/lib/"
 unzip -q "$zipfile" -d "$dist/toolchain"

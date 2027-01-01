@@ -2,18 +2,19 @@
 <!--
   WiX 3 installer for nes2cpp on Windows: the builder, the command line, and
   everything they compile games with (runtime\, snes\runtime\ for SNES games,
-  toolchain\: MinGW-w64 and SDL2) and the builder's Tools use (tools\, converter\).
+  toolchain\: MinGW-w64 and SDL2) and the builder's Tools use (tools\, converter\), and traces\ (known code records).
   It installs the same files as the portable zip.
   Built by .github/workflows/build.yml from tools/package-windows.sh's folder:
     heat dir <folder>\runtime   -cg RuntimeFiles   -dr INSTALLFOLDER -var var.RuntimeDir   -ag ...
     heat dir <folder>\snes      -cg SnesFiles      -dr INSTALLFOLDER -var var.SnesDir      -ag ...
     heat dir <folder>\tools     -cg ToolFiles      -dr INSTALLFOLDER -var var.ToolsDir     -ag ...
     heat dir <folder>\converter -cg ConverterFiles -dr INSTALLFOLDER -var var.ConverterDir -ag ...
+    heat dir <folder>\traces    -cg TraceFiles     -dr INSTALLFOLDER -var var.TracesDir    -ag ...
     heat dir <folder>\examples  -cg ExampleFiles   -dr INSTALLFOLDER -var var.ExamplesDir  -ag ...
     heat dir <folder>\toolchain -cg ToolchainFiles -dr INSTALLFOLDER -var var.ToolchainDir -ag ...
     candle -arch x64 -dVersion=26.12.1000 -dSourceDir=<folder> -dResDir=res -dInstallerDir=installer
-           -dRuntimeDir=... -dSnesDir=... -dToolsDir=... -dConverterDir=... -dExamplesDir=... -dToolchainDir=...
-           nes2cpp.wxs runtime.wxs snes.wxs tools.wxs converter.wxs examples.wxs toolchain.wxs
+           -dRuntimeDir=... -dSnesDir=... -dToolsDir=... -dConverterDir=... -dTracesDir=... -dExamplesDir=... -dToolchainDir=...
+           nes2cpp.wxs runtime.wxs snes.wxs tools.wxs converter.wxs traces.wxs examples.wxs toolchain.wxs
     light -ext WixUIExtension *.wixobj -out nes2cpp.msi
   Keep UpgradeCode the same forever: it is what lets a new MSI replace an old install.
 -->
@@ -116,6 +117,7 @@
       <ComponentGroupRef Id="SnesFiles" />
       <ComponentGroupRef Id="ToolFiles" />
       <ComponentGroupRef Id="ConverterFiles" />
+      <ComponentGroupRef Id="TraceFiles" />
       <ComponentGroupRef Id="ExampleFiles" />
       <ComponentGroupRef Id="ToolchainFiles" />
     </Feature>
