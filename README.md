@@ -13,6 +13,14 @@ Namco 163 expansion sound (VRC7's FM sound isn't emulated):
 game.nes ──converter──► Game.cpp ──+ runtime + embedded ROM──► game / game.exe
 ```
 
+[![nes2cpp trailer: the Builder turns an NES and a SNES game into native programs](docs/nes2cpp-trailer.gif)](docs/nes2cpp-trailer.mp4)
+
+The full trailer ([MP4](docs/nes2cpp-trailer.mp4), 1:40, with sound): the
+nes2cpp Builder on Linux builds and plays Willy the Worm (NES) and Dizworld
+(SNES), recorded from the screen as they ran. Only the title cards and the text
+scroll were drawn for it. Dizworld is by Brad Smith (rainwarrior), CC BY 4.0,
+with art by Sharm, KnoblePersona and bluecarrot16 from OpenGameArt.org.
+
 ## Windows: install and go
 
 Download `nes2cpp-Windows-x64.msi` from the
