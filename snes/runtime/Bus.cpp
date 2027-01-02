@@ -23,14 +23,23 @@ int SNESBus::speed(uint32_t addr) const
     uint8_t bank = addr >> 16;
     uint16_t a = addr & 0xFFFF;
     if (bank & 0x40) {                               // $40-$7F, $C0-$FF
-        return (bank & 0x80) && (memsel & 1) ? 6 : 8;
+        return (bank & 0x80) && (memsel & 1) ? cpuFast : cpuSlow;
     }
-    if (a < 0x2000) return 8;
-    if (a < 0x4000) return 6;
-    if (a < 0x4200) return 12;                       // the old joypad ports
-    if (a < 0x6000) return 6;
-    if (a < 0x8000) return 8;
-    return (bank & 0x80) && (memsel & 1) ? 6 : 8;    // FastROM in $80-$BF
+    if (a < 0x2000) return cpuSlow;
+    if (a < 0x4000) return cpuFast;
+    if (a < 0x4200) return cpuXSlow;                 // the old joypad ports
+    if (a < 0x6000) return cpuFast;
+    if (a < 0x8000) return cpuSlow;
+    return (bank & 0x80) && (memsel & 1) ? cpuFast : cpuSlow;   // FastROM in $80-$BF
+}
+
+void SNESBus::setCpuTurbo(int n)
+{
+    // (6, 8 and 12 clocks divided by n; 8 / 3 rounds to 3)
+    turbo = n == 2 || n == 3 ? n : 1;
+    cpuFast = (uint8_t)(6 / turbo);
+    cpuSlow = (uint8_t)((8 + turbo / 2) / turbo);
+    cpuXSlow = (uint8_t)(12 / turbo);
 }
 
 // (the chip's time measured: kept out of syncChip, which every bus access
@@ -265,6 +274,7 @@ void SNESBus::runDMA(uint8_t channels)
         {0,1,2,3}, {0,1,0,1}, {0,0,0,0}, {0,0,1,1},
     };
     SnesStats::Scope stats(SnesStats::DMA);
+    RealSpeed real(*this);
     clock += 8;
     for (int c = 0; c < 8; c++) {
         if (!(channels & (1 << c))) continue;
@@ -379,6 +389,7 @@ void SNESBus::hdmaLoadLine(DMAChannel& d)
 void SNESBus::hdmaInit()
 {
     SnesStats::Scope stats(SnesStats::DMA);
+    RealSpeed real(*this);
     // Every channel starts the frame not ended (and with nothing to
     // transfer until a table line says so), so one the game turns on partway
     // down the screen runs from there, with the table address and line
@@ -401,6 +412,7 @@ void SNESBus::hdmaInit()
 void SNESBus::hdmaRun()
 {
     SnesStats::Scope stats(SnesStats::DMA);
+    RealSpeed real(*this);
     bool any = false;
     for (int c = 0; c < 8; c++) {
         DMAChannel& d = dma[c];

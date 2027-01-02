@@ -4,7 +4,7 @@
 // SNES2CPP, see SnesHost.hpp), which comes here for --headless:
 //
 //   game --headless N [--shot F file.png] [--hash] [--hash-every] [--press F:D:BUTTONS] [--stats]
-//        [--interpret] [--state-check F] [--frame-skip N]
+//        [--interpret] [--state-check F] [--frame-skip N] [--cpu-turbo N]
 //
 // --interpret runs every instruction on the interpreter (WarpSNES's 65C816),
 // none of the translation: the two must play the same, frame for frame.
@@ -14,6 +14,7 @@
 // state, runs them again and says whether the pictures came out the same.
 // --frame-skip N draws only every (N+1)th frame, as the front end's frame
 // skip does: the game must run the same (the frames drawn are the same).
+// --cpu-turbo N runs it with the CPU turbo (2 or 3; Game > CPU Turbo).
 // The code the run interpreted goes to the code record like a played one's.
 #include "SnesEngine.hpp"
 #include "SnesGen.hpp"
@@ -279,7 +280,7 @@ static int runHeadless(SnesEngine& engine, int frames, const std::vector<std::pa
 
 int snesHeadlessMain(int argc, char** argv)
 {
-    int headless = -1, stateCheck = -1, frameSkip = 0;
+    int headless = -1, stateCheck = -1, frameSkip = 0, cpuTurbo = 1;
     bool interpret = false, hash = false, hashEvery = false, stats = false;
     std::vector<std::pair<int, std::string>> shots;
     std::vector<Press> presses;
@@ -294,12 +295,13 @@ int snesHeadlessMain(int argc, char** argv)
         else if (a == "--stats") stats = true;
         else if (a == "--state-check" && i + 1 < argc) stateCheck = atoi(argv[++i]);
         else if (a == "--frame-skip" && i + 1 < argc) frameSkip = atoi(argv[++i]);
+        else if (a == "--cpu-turbo" && i + 1 < argc) cpuTurbo = atoi(argv[++i]);
         else if (a == "--press" && i + 1 < argc) {
             Press p; char b[64] = {};
             if (sscanf(argv[++i], "%d:%d:%63s", &p.from, &p.len, b) == 3) { p.buttons = b; presses.push_back(p); }
         } else {
             fprintf(stderr, "usage: %s --headless FRAMES [--shot F file.png] [--hash] [--hash-every] "
-                            "[--press F:D:BUTTONS] [--stats] [--interpret] [--state-check F] [--frame-skip N]\n", argv[0]);
+                            "[--press F:D:BUTTONS] [--stats] [--interpret] [--state-check F] [--frame-skip N] [--cpu-turbo N]\n", argv[0]);
             return 2;
         }
     }
@@ -316,6 +318,7 @@ int snesHeadlessMain(int argc, char** argv)
     engine.setNative(interpret ? nullptr : kSnesBanks);
     engine.trackTiles = interpret;
     engine.setRamNative(&kSnesRam);
+    engine.setCpuTurbo(cpuTurbo);
 #ifdef SNES2CPP_STANDALONE
     if (interpret) { fprintf(stderr, "a standalone build has no interpreter: --interpret isn't there\n"); return 2; }
     engine.setNoInterpreter(true);

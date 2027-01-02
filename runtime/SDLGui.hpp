@@ -73,6 +73,9 @@ public:
     // Fast forward (hold Tab): 2, 3 or 4 times as fast, or 0 for as fast as it goes
     virtual int fastForwardSpeed() { return 3; }
     virtual void setFastForwardSpeed(int) {}
+    // CPU turbo (SNES games): 1 (off), 2 or 3 times the CPU's speed
+    virtual int cpuTurbo() { return 1; }
+    virtual void setCpuTurbo(int) {}
     // Slow motion (`): 1 (off), 2 (half speed) or 4 (quarter); cycle: the next one
     virtual int slowMotion() { return 1; }
     virtual void cycleSlowMotion() {}

@@ -31,10 +31,24 @@ public:
 
     uint8_t read(uint32_t addr);
     void write(uint32_t addr, uint8_t value);
-    void idle() { clock += 6; }          // an internal CPU cycle
+    void idle() { clock += cpuFast; }    // an internal CPU cycle
     void idleClocks(int n) { clock += n; }   // the CPU held (DRAM refresh)
 
     uint64_t clock = 0;                  // master clocks since power on
+
+    // CPU turbo (an overclock; the front end's Game > CPU Turbo): 1 off, 2
+    // or 3. The CPU's own bus cycles take that many times fewer master
+    // clocks (6, 8, 12 become 3, 4, 6 or 2, 3, 4), so it runs that many
+    // more instructions in a frame, while the picture, the sound, DMA and
+    // the frame's timing stay the console's. A game that slows down when
+    // the screen gets busy (its code not done by the next frame) then keeps
+    // up. Games timed to the cycle can go wrong, so it's off unless asked
+    // for. A setting, so not in save states.
+    void setCpuTurbo(int n);
+    int cpuTurbo() const { return turbo; }
+    // (what one CPU cycle costs now: 6-, 8- and 12-clock cycles; translated
+    // code's FETCH and IOS add these too)
+    uint8_t cpuFast = 6, cpuSlow = 8, cpuXSlow = 12;
 
     // Set by the frame loop; the CPU takes them between instructions
     bool nmiPending = false;
@@ -59,7 +73,7 @@ public:
     // same clock and open-bus value as read() of that byte. Translated code
     // only runs from ROM, whose speed is 8 clocks, or 6 for FastROM in
     // banks $80-$FF with MEMSEL bit 0 set.
-    int fastRomSpeed() const { return (memsel & 1) ? 6 : 8; }
+    int fastRomSpeed() const { return (memsel & 1) ? cpuFast : cpuSlow; }
     void setOpenBus(uint8_t v) { mdr = v; }
     // The interpreter fetching an opcode or operand (not data: see
     // SNESCartridge::noteData)
@@ -165,6 +179,17 @@ private:
     void hdmaLoadLine(DMAChannel& d);
 
     int speed(uint32_t addr) const;
+    int turbo = 1;
+    // DMA and HDMA keep the console's speed with the CPU turbo on: their
+    // bus accesses (read() and write()) cost what they always do meanwhile
+    struct RealSpeed
+    {
+        SNESBus& b;
+        uint8_t f, s, x;
+        explicit RealSpeed(SNESBus& bus) : b(bus), f(bus.cpuFast), s(bus.cpuSlow), x(bus.cpuXSlow)
+        { b.cpuFast = 6; b.cpuSlow = 8; b.cpuXSlow = 12; }
+        ~RealSpeed() { b.cpuFast = f; b.cpuSlow = s; b.cpuXSlow = x; }
+    };
     uint8_t readIO(uint16_t a);
     void writeIO(uint16_t a, uint8_t v);
     uint8_t readB(uint8_t reg);          // B bus: $21xx

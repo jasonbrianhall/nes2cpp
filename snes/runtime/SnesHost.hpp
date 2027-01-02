@@ -111,6 +111,9 @@ public:
 
     // Frame skipping: the next frames aren't drawn (see SnesEngine)
     void setSkipDraw(bool on) { core.setSkipDraw(on); }
+    // CPU turbo: 1 off, 2 or 3 (see SnesEngine)
+    void setCpuTurbo(int n) { core.setCpuTurbo(n); }
+    int cpuTurbo() const { return core.cpuTurbo(); }
 
     // NES things the front end asks for: nothing on the SNES
     void setSpriteLimit(bool) {}

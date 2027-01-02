@@ -258,11 +258,15 @@ inline uint32_t next24(uint32_t a) { return (a + 1) & 0xFFFFFF; }
 #define SLOW_PATH() slow: r.PC = (uint16_t)(key >> 3); if (e.service()) return true; S2C_UNCOUNT(); ran = true; goto dispatch;
 
 // n fetches from ROM (the last byte fetched is v; bank $80-$FF: FastROM
-// speed) plus m internal cycles
-#define FETCH(n, m, v) do { bus.clock += (uint64_t)(n) * 8 + (uint64_t)(m) * 6; bus.setOpenBus(v); } while (0)
-#define FETCHF(n, m, v) do { bus.clock += (uint64_t)(n) * bus.fastRomSpeed() + (uint64_t)(m) * 6; bus.setOpenBus(v); } while (0)
+// speed) plus m internal cycles: 8 and 6 clocks each, or with the CPU turbo
+// on (bus.cpuFast isn't 6) bus.cpuSlow and cpuFast. (The constant stays
+// when it's off: the check costs less than working it out every time.)
+#define S2C_CLOCKS(n, m) (__builtin_expect(bus.cpuFast == 6, 1) ? (uint64_t)((n) * 8 + (m) * 6) \
+                          : (uint64_t)(n) * bus.cpuSlow + (uint64_t)(m) * bus.cpuFast)
+#define FETCH(n, m, v) do { bus.clock += S2C_CLOCKS(n, m); bus.setOpenBus(v); } while (0)
+#define FETCHF(n, m, v) do { bus.clock += (uint64_t)(n) * bus.fastRomSpeed() + (uint64_t)(m) * bus.cpuFast; bus.setOpenBus(v); } while (0)
 #define IO() bus.idle()
-#define IOS(m) (bus.clock += (uint64_t)(m) * 6)
+#define IOS(m) (bus.clock += S2C_CLOCKS(0, m))
 // After an instruction that can clear I: an IRQ that's waiting is taken
 // before the next instruction
 #define IRQCHK() do { if (bus.irqLine && !(r.P & s2c::FI)) bus.stopClock = 0; } while (0)

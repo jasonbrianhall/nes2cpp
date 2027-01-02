@@ -133,6 +133,19 @@ use `cycles=max` (`make dos-run` does) and the dynamic core; Video > Display
 Mode 320x240 (or `SET WARPNES_VIDEO=320x240x16`) copies a quarter of the
 pixels of the default 640x480 and is noticeably faster there.
 
+Game > CPU Turbo (`[general] cpu_turbo`: Off, 2x or 3x; Off unless you turn
+it on) is an overclock: the 65C816 runs 2 or 3 times as fast, while the
+picture, the sound, DMA and the frame's timing stay the console's. A game
+that slows down when the screen gets busy, like Super Mario World with a lot
+of enemies, does so on the console too: its code isn't done by the next
+frame. With the turbo it is, so it doesn't slow down. It doesn't speed up the
+Super FX or the SA-1, so Star Fox and Yoshi's Island slow down as before. A
+few games count on the CPU's exact timing and can go wrong with it on. A
+movie plays back with the turbo it was recorded with (`cpuTurbo 2` in its
+header), and switching it in the middle of a session ends that session's
+recording, as switching the Multitap does. (`--headless N --cpu-turbo 2`:
+a test run with it.)
+
 Statistics (F10, or Help > Statistics; SNES games, every build): where
 each frame's time goes, in milliseconds and percent, updated every second in
 the top left corner: the game's code (translated, and interpreted where it

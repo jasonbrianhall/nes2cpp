@@ -384,6 +384,9 @@ static int runHeadless(Engine& engine, unsigned long long frames, const char* ou
 {
     if (movie && frames == 0) frames = movie->frames();
     if (movie) { engine.setButtons(0, movie->buttons(0, 0)); engine.setButtons(1, movie->buttons(0, 1)); }
+#ifdef SNES2CPP
+    if (movie) engine.setCpuTurbo(movie->cpuTurbo());   // (as it was made)
+#endif
     if (movie && movie->fourScore())
     {
         engine.setFourScore(true);
@@ -709,6 +712,11 @@ public:
     int frameSkipSetting = 0;
 #endif
     int framesSkipped = 0;                // in a row, up to the frame just run
+    // CPU turbo ([general] cpu_turbo; Game > CPU Turbo): 1 off, 2 or 3 times
+    // the CPU's speed, so a game that slows down when the screen is busy
+    // keeps up (see SNESBus::setCpuTurbo). Off unless asked for: games
+    // timed to the cycle can go wrong with it.
+    int cpuTurboSetting = 1;
     uint32_t lrHeldSince = 0;             // 0: not held
     bool lrArmed = true;                  // (let go of L+R before it can open again)
     // Performance statistics (F10, Help > Statistics): off at every start;
@@ -842,6 +850,8 @@ public:
         lrRewindOn = settings.getInt("input", "lr_rewind", 1) != 0;
         frameSkipSetting = settings.getInt("video", "frame_skip", frameSkipSetting);
         if (frameSkipSetting < -1 || frameSkipSetting > 3) frameSkipSetting = -1;
+        cpuTurboSetting = settings.getInt("general", "cpu_turbo", 1);
+        if (cpuTurboSetting != 2 && cpuTurboSetting != 3) cpuTurboSetting = 1;
 #endif
         spriteLimitOn = settings.getInt("video", "sprite_limit", 1) != 0;
         engine.setSpriteLimit(spriteLimitOn);
@@ -903,6 +913,23 @@ public:
         frameSkipSetting = v;
         settings.setInt("video", "frame_skip", v);
         save();
+    }
+    int cpuTurbo() override { return cpuTurboSetting; }
+    void setCpuTurbo(int n) override
+    {
+        cpuTurboSetting = n == 2 || n == 3 ? n : 1;
+        settings.setInt("general", "cpu_turbo", cpuTurboSetting);
+        save();
+        if (!moviePlaying) applyCpuTurbo(cpuTurboSetting);
+    }
+    // A movie is made with one CPU turbo all through (it plays back with
+    // it), so a recording stops when it changes
+    void applyCpuTurbo(int n)
+    {
+        if (engine.cpuTurbo() == n) return;
+        if (recorder && recorder->frames() > 0) stopRecording("CPU Turbo was switched during the recording");
+        engine.setCpuTurbo(n);
+        if (recorder) recorder->cpuTurbo = n;
     }
     // Whether the next frame is drawn: late (now past the time it's due,
     // behind) with auto, or the fixed pattern; menus and fast forward show
@@ -1487,6 +1514,10 @@ public:
             else stopRecording("state " + std::to_string(slot) + " was saved without a recording");
             if (recorder && recorder->fourScore != engine.fourScore())
                 stopRecording("state " + std::to_string(slot) + " was recorded with " FOUR_PLAYER_NAME " set the other way");
+#ifdef SNES2CPP
+            if (recorder && recorder->cpuTurbo != engine.cpuTurbo())
+                stopRecording("state " + std::to_string(slot) + " was recorded with CPU Turbo set another way");
+#endif
         }
         rewindClearPending = true;
         rewindSnapPending = false;
@@ -2422,6 +2453,11 @@ int main(int argc, char** argv)
     fe.moviePlaying = movie != nullptr;
     engine.setFourScore(movie ? movie->fourScore() : fe.fourScoreActive());
     recorder.fourScore = engine.fourScore();
+#ifdef SNES2CPP
+    // The CPU turbo: as the movie was made, or the player's setting
+    engine.setCpuTurbo(movie ? movie->cpuTurbo() : fe.cpuTurboSetting);
+    recorder.cpuTurbo = engine.cpuTurbo();
+#endif
     std::string recordPath = recordFile ? recordFile : std::string();
 #if !defined(__DJGPP__) && !defined(NES2CPP_NO_SESSIONS)
     if (recordPath.empty() && !dataDir.empty()) recordPath = sessionMoviePath(dataDir, name);
@@ -2493,6 +2529,9 @@ int main(int argc, char** argv)
                 std::printf("movie ended at frame %llu; the controllers are yours\n", (unsigned long long)f);
                 fe.moviePlaying = false;
                 fe.applyFourScore(fe.fourScoreActive());
+#ifdef SNES2CPP
+                fe.applyCpuTurbo(fe.cpuTurboSetting);
+#endif
             }
             fe.nextInputFrame();   // turbo A/B
             pad0 = fe.buttons(0) | fe.slowLatch[0];

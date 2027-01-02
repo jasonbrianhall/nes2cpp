@@ -27,7 +27,9 @@
 // header starts with "snes2cpp movie 1" and names the ROM by its SHA-256
 // (romSha256); batteryRam is the cartridge's SRAM. Command 1 or 2 in the
 // first field: the Reset button. "multitap 1": made with the Super Multitap,
-// four pad fields a frame (fourScore() is true for it).
+// four pad fields a frame (fourScore() is true for it). "cpuTurbo 2" (or 3):
+// made with Game > CPU Turbo on, which plays it back with the same turbo
+// (cpuTurbo()); a movie is made with one turbo all through.
 
 #include <cstdint>
 #include <string>
@@ -45,6 +47,7 @@ public:
     // Select Start Up Down Left Right X Y L R $0010). Past the end: 0.
     uint16_t buttons(size_t frame, int pad) const;   // pad 0-1; 2-3 with the Four Score
     bool fourScore() const { return fourscore; }  // the movie was made with the Four Score
+    int cpuTurbo() const { return turbo; }        // SNES: the CPU turbo it was made with (1: off)
     bool resetAt(size_t frame) const;            // Soft or Hard Reset on this frame
 
     // Header facts for messages
@@ -69,6 +72,7 @@ private:
     struct Frame { uint16_t pad[4]; uint8_t commands; };   // pad 2-3: the Four Score's
     std::vector<Frame> pads;
     bool fourscore = false;
+    int turbo = 1;
     std::string checksum;                        // the header's value, as written
 };
 
@@ -82,6 +86,8 @@ public:
     // Recorded with the Four Score (all four pads go in the movie); a movie
     // goes on with it as it started
     bool fourScore = false;
+    // SNES: made with the CPU turbo (2 or 3; 1 off), the same all through
+    int cpuTurbo = 1;
     void reset(uint64_t f);                       // the Reset button, at frame f
     // Go on from a save state's own recording (the movie saved next to it)
     void continueFrom(const Movie& movie);

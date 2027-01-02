@@ -1083,7 +1083,7 @@ enum MenuId {
     M_RESET = 1, M_PAUSE, M_EXIT, M_BGPAUSE, M_AUTORESUME, M_FFSPEED, M_SLOWMO,
     M_SAVEPICK, M_LOADPICK, M_SCREENSHOT,
     M_VIDEO, M_SCALE, M_SMOOTH, M_FILTER, M_OVERSCAN,   // (host.videoOption(id - M_SCALE))
-    M_SPRLIMIT, M_FRAMESKIP,
+    M_SPRLIMIT, M_FRAMESKIP, M_TURBO,
     M_INPUT1, M_INPUT2, M_INPUT3, M_INPUT4, M_ZAPPER, M_FOURSCORE, M_LRREWIND,
     M_VOLUP, M_VOLDOWN, M_MUTE,
     M_STATS,
@@ -1104,6 +1104,9 @@ static const std::vector<Menu>& menus()
                     { "Resume at Start", "", M_AUTORESUME },
                     { "Fast Forward (Tab)", "", M_FFSPEED },
                     { "Slow Motion (`)", "", M_SLOWMO },
+#ifdef SNES2CPP
+                    { "CPU Turbo", "", M_TURBO },
+#endif
                     { nullptr, nullptr, 0 },
                     { "Save State...", "F5-F8", M_SAVEPICK },
                     { "Load State...", "Ctrl+F5-F8", M_LOADPICK },
@@ -1176,6 +1179,10 @@ static const char* itemKeys(const MenuItem& it, GuiHost& host)
         if (v == 0) return "Off";
         std::snprintf(fs, sizeof(fs), "%d", v);
         return fs;
+    }
+    if (it.id == M_TURBO) {
+        int v = host.cpuTurbo();
+        return v == 2 ? "2x" : v == 3 ? "3x" : "Off";
     }
     if (it.id == M_SLOWMO) {
         int v = host.slowMotion();
@@ -1393,6 +1400,14 @@ void Gui::runMenuItem(int menu, int item)
             openMenu = menu;
             hotItem = item;
             break;
+        case M_TURBO: {
+            // Off -> 2x -> 3x -> Off; the menu stays open to show it
+            int v = host.cpuTurbo();
+            host.setCpuTurbo(v == 1 ? 2 : v == 2 ? 3 : 1);
+            openMenu = menu;
+            hotItem = item;
+            break;
+        }
         case M_FRAMESKIP: {
             // Off -> Auto -> 1 -> 2 -> 3 -> Off; the menu stays open to show it
             int v = host.frameSkip();

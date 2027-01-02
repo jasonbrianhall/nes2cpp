@@ -268,6 +268,7 @@ bool Movie::loadSnes(const std::vector<uint8_t>& data, std::string& error)
     size_t pos = 0;
     bool first = true;
     fourscore = false;
+    turbo = 1;
     while (pos < data.size() && data[pos] != '|')
     {
         size_t end = pos;
@@ -296,6 +297,7 @@ bool Movie::loadSnes(const std::vector<uint8_t>& data, std::string& error)
         else if (key == "comment" && value.compare(0, 7, "author ") == 0) author = value.substr(7);
         else if (key == "batteryRam") battery = hexDecode(value);
         else if (key == "multitap") fourscore = std::atoi(value.c_str()) != 0;
+        else if (key == "cpuTurbo") { turbo = std::atoi(value.c_str()); if (turbo != 2 && turbo != 3) turbo = 1; }
     }
     if (first) { error = "not a snes2cpp movie (.snesmovie)"; return false; }
     pads.clear();
@@ -384,6 +386,7 @@ void MovieRecorder::continueFrom(const Movie& movie)
 {
     lines = movie.pads;
     fourScore = movie.fourscore;
+    cpuTurbo = movie.turbo;
     battery = movie.battery;                      // (the state may be from an earlier session)
     rerecords++;
 }
@@ -395,6 +398,7 @@ bool MovieRecorder::save(const std::string& path, std::string& error) const
                        "\npalFlag 0\nromFilename " + romFilename + "\n";
     if (!romChecksum.empty()) text += "romSha256 " + romChecksum + "\n";
     if (fourScore) text += "multitap 1\n";      // (four pads a frame)
+    if (cpuTurbo > 1) text += "cpuTurbo " + std::to_string(cpuTurbo) + "\n";
     text += "comment author nes2cpp\n";
 #else
     std::string text = "version 3\nemuVersion 22020\nrerecordCount " + std::to_string(rerecords) +

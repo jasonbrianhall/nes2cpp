@@ -81,6 +81,10 @@ public:
     // picture stays the last one drawn); the game runs the same
     void setSkipDraw(bool on) { ppu.setSkipDraw(on); }
     bool skippingDraw() const { return ppu.skippingDraw(); }
+    // CPU turbo, an overclock: 1 off, 2 or 3 times the CPU's speed, the
+    // rest of the console as it is (see SNESBus::setCpuTurbo)
+    void setCpuTurbo(int n) { bus.setCpuTurbo(n); }
+    int cpuTurbo() const { return bus.cpuTurbo(); }
     void setAudioFormat(int rate, bool s16Stereo) { apu.setOutput(rate, s16Stereo); }
     void audioCallback(uint8_t* stream, int length) { apu.mix(stream, length); }
     void takeAudio(std::vector<int16_t>& out) { apu.drain(out); }   // 16-bit stereo, at the rate set

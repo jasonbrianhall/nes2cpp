@@ -188,6 +188,8 @@ def read_snes_movie(path):
             continue
         if line.startswith('batteryRam '):
             battery = line.split()[1] if len(line.split()) > 1 else '00'
+        if line.startswith('cpuTurbo ') and line.split()[1:] != ['1']:
+            return None, None              # played with the CPU turbo: the runs here don't use it
         if not line.startswith('|'):
             continue
         f = line.split('|')

@@ -77,6 +77,7 @@ public:
     void idle() { clock += 2; }
 #endif
     int fastRomSpeed() const { return (memsel & 1) ? 6 : 8; }
+    uint8_t cpuFast = 6, cpuSlow = 8;    // (SNESBus's, for FETCH: no CPU turbo here)
     void setOpenBus(uint8_t v) { mdr = v; }
     // (SNESSA1's side for translated code)
     bool due() const { return clock >= stopClock; }
